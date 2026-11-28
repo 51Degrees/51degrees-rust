@@ -680,3 +680,89 @@ fn its_element_data_is_read_only_once_processed() {
         ),
     }
 }
+
+// A sealed Human Confidence result can't be redeemed by this element, so on a
+// request that carries one, HumanConfidence is Medium and
+// HumanConfidenceSource Active, never the script's value. See
+// https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
+
+/// The derived element data of a request carrying this evidence, through
+/// `pipeline`.
+fn derived_with(pipeline: &Arc<Pipeline>, evidence: &[(&str, &str)]) -> FlowData {
+    let mut builder = fiftyone_pipeline_core::Evidence::builder();
+    for (key, value) in evidence {
+        builder = builder.add(*key, *value);
+    }
+    let mut data = pipeline.create_flow_data_with(builder.build());
+    data.process().unwrap();
+    data
+}
+
+fn read(data: &FlowData, name: &str) -> std::result::Result<PropertyValue, String> {
+    data.get_str(DERIVED_DEFAULT_ELEMENT_DATA_KEY)
+        .expect("the derived element data")
+        .get(name)
+        .map_err(|no_value| no_value.message)
+}
+
+#[test]
+fn a_sealed_result_gives_medium_and_active_not_the_scripts_value() {
+    let pipeline = pipeline_with(device_data(), ip_data());
+    let data = derived_with(
+        &pipeline,
+        &[(
+            "query.humanconfidence",
+            "c2VhbGVkLXJlc3VsdC1mb3ItdGhpcy1wYWdl",
+        )],
+    );
+    assert_eq!(
+        read(&data, "HumanConfidence"),
+        Ok(PropertyValue::String("Medium".to_owned()))
+    );
+    assert_eq!(
+        read(&data, "HumanConfidenceSource"),
+        Ok(PropertyValue::String("Active".to_owned()))
+    );
+}
+
+#[test]
+fn a_sealed_result_gives_medium_and_active_where_the_script_has_no_value() {
+    let device = StubData::default()
+        .with_no_value("IsCrawler", "No matching profiles")
+        .with("IsHeadless", false)
+        .with("HasWebDriver", "False")
+        .with("IsVisible", "True")
+        .with("BrowserReleaseYear", 2026i64)
+        .with("BrowserReleaseAge", 1i64)
+        .with("BrowserPreviewYear", 2026i64)
+        .with("BrowserPreviewAge", 2i64);
+    let pipeline = pipeline_with(device, ip_data());
+    // Without a sealed result the script has no value.
+    assert!(read(&derived_with(&pipeline, &[]), "HumanConfidence").is_err());
+    let data = derived_with(&pipeline, &[("query.humanconfidence", "sealed")]);
+    assert_eq!(
+        read(&data, "HumanConfidence"),
+        Ok(PropertyValue::String("Medium".to_owned()))
+    );
+    assert_eq!(
+        read(&data, "HumanConfidenceSource"),
+        Ok(PropertyValue::String("Active".to_owned()))
+    );
+}
+
+#[test]
+fn without_a_sealed_result_the_script_decides() {
+    let pipeline = pipeline_with(device_data(), ip_data());
+    for evidence in [&[][..], &[("query.humanconfidence", "")][..]] {
+        let data = derived_with(&pipeline, evidence);
+        assert_eq!(
+            read(&data, "HumanConfidence"),
+            Ok(PropertyValue::String("High".to_owned())),
+            "{evidence:?}"
+        );
+        assert!(
+            read(&data, "HumanConfidenceSource").is_err(),
+            "{evidence:?}"
+        );
+    }
+}

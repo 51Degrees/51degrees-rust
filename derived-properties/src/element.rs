@@ -24,9 +24,13 @@
 //!
 //! The element holds no data file, sends no request over the network, keeps
 //! nothing between one request and the next apart from whether each script
-//! has logged a missing source element, and reads no evidence from the
-//! request. Anything that needs one of those four is a different element and
-//! not a script.
+//! has logged a missing source element, and accepts no evidence. Anything
+//! that needs one of those four is a different element and not a script.
+//!
+//! The one evidence it reads is `query.humanconfidence`. On a request that
+//! carries a sealed Human Confidence result, an element that writes
+//! HumanConfidence gives `Medium`, with HumanConfidenceSource `Active`,
+//! because it can't redeem the sealed result.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -259,6 +263,42 @@ impl DerivedPropertyElement {
     }
 }
 
+impl DerivedPropertyElement {
+    /// Whether one of this element's scripts writes the property `name`.
+    fn writes(&self, name: &str) -> bool {
+        self.scripts
+            .iter()
+            .any(|script| script.output().name.eq_ignore_ascii_case(name))
+    }
+}
+
+/// The evidence a sealed Human Confidence result arrives in.
+const SEALED_RESULT_EVIDENCE: &str = "query.humanconfidence";
+
+/// The `HumanConfidence` Property.
+const HUMAN_CONFIDENCE: &str = "HumanConfidence";
+
+/// The `HumanConfidenceSource` Property.
+const HUMAN_CONFIDENCE_SOURCE: &str = "HumanConfidenceSource";
+
+/// HumanConfidence for a sealed result that was not redeemed.
+const NOT_REDEEMED: &str = "Medium";
+
+/// HumanConfidenceSource on a request that carries a sealed result.
+const ACTIVE: &str = "Active";
+
+/// Whether the request carries a sealed Human Confidence result, a
+/// non-empty [`SEALED_RESULT_EVIDENCE`]. This element can't redeem one, so
+/// on such a request HumanConfidence is `Medium` and HumanConfidenceSource
+/// `Active`, never a value a script worked out, as
+/// [Where the sealed result is not redeemed](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed)
+/// says.
+fn carries_sealed_result(data: &FlowData) -> bool {
+    data.evidence()
+        .get(SEALED_RESULT_EVIDENCE)
+        .is_some_and(|value| !value.is_empty())
+}
+
 /// Whether an element's metadata lists a property, ignoring case.
 fn lists(element: &dyn FlowElement, name: &str) -> bool {
     element
@@ -289,6 +329,7 @@ impl FlowElement for DerivedPropertyElement {
             .iter()
             .map(|script| script.output().value_type)
             .collect();
+        let sealed = carries_sealed_result(data);
         let derived = data.get_or_add(Self::KEY, DerivedData::default)?;
         for ((name, outcome), value_type) in results.into_iter().zip(value_types) {
             match outcome {
@@ -297,6 +338,13 @@ impl FlowElement for DerivedPropertyElement {
                 }
                 Outcome::NoValue { message, .. } => derived.set_no_value(&name, message),
             }
+        }
+        if sealed && self.writes(HUMAN_CONFIDENCE) {
+            derived.set_value(HUMAN_CONFIDENCE, PropertyValue::String(NOT_REDEEMED.into()));
+            derived.set_value(
+                HUMAN_CONFIDENCE_SOURCE,
+                PropertyValue::String(ACTIVE.into()),
+            );
         }
         Ok(())
     }
