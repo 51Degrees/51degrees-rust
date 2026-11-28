@@ -88,8 +88,8 @@ impl DerivedData {
         }
     }
 
-    /// The `HumanConfidence` Property: `High`, `Medium` or `Low`, or no value
-    /// with the message that says why.
+    /// The `HumanConfidence` Property: `High`, `Medium`, `Low` or `Unknown`,
+    /// or no value with the message that says why.
     pub fn human_confidence(&self) -> AspectPropertyValue<String> {
         self.string(HUMAN_CONFIDENCE)
     }
@@ -352,12 +352,14 @@ impl DerivedCloudEngine {
 
     /// The derived data of a response's `derived` member, each Property
     /// with its Value or with its null reason, and the reason for each
-    /// Property the member leaves out.
+    /// Property the member leaves out. A HumanConfidence other than one of
+    /// [`HUMAN_CONFIDENCE_VALUES`] is left out too, so it reads as missing.
     fn portion_data(&self, portion: &Map<String, Value>) -> DerivedData {
         let mut derived = DerivedData::new();
         for (name, value) in aspect_values(portion) {
             match value {
                 AspectValue::NoValue(reason) => derived.insert_no_value(name, reason),
+                AspectValue::Value(value) if !is_property_value(name, value) => {}
                 AspectValue::Value(value) => {
                     if let Some(value) = property_value(value) {
                         derived.insert(name, value);
@@ -404,6 +406,20 @@ fn without_request_engine(sealed: Option<SealedHumanConfidence>) -> DerivedData 
         }
     }
     derived
+}
+
+/// The values HumanConfidence can have, matched exactly.
+const HUMAN_CONFIDENCE_VALUES: [&str; 4] = ["High", "Medium", "Low", "Unknown"];
+
+/// Whether `value` is one the Property `name` can have. HumanConfidence is
+/// only ever one of [`HUMAN_CONFIDENCE_VALUES`], so other text, such as a
+/// sealed result, is never its value. Every other Property takes what the
+/// response gives.
+fn is_property_value(name: &str, value: &Value) -> bool {
+    !name.eq_ignore_ascii_case(HUMAN_CONFIDENCE)
+        || value
+            .as_str()
+            .is_some_and(|text| HUMAN_CONFIDENCE_VALUES.contains(&text))
 }
 
 /// A Value of the response as a [`PropertyValue`], or `None` for an object.
