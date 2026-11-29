@@ -418,9 +418,11 @@ impl DidClient {
             let datetime = since.to_rfc3339_opts(SecondsFormat::Secs, true);
             url = format!("{url}?datetime={}", escape_data_string(&datetime));
         }
-        let response = self.send(HttpMethod::Get, url, headers, Vec::new()).await?;
+        let response = self
+            .send(HttpMethod::Get, url, headers, Vec::new(), &[])
+            .await?;
         if response.status != 200 {
-            return Err(self.unexpected("key", &response));
+            return Err(self.unexpected("key", &response, &[]));
         }
         parse_keys(&response.body)
     }
@@ -586,7 +588,9 @@ impl DidClient {
             }
             _ => Vec::new(),
         };
-        let response = self.send(HttpMethod::Get, url, headers, Vec::new()).await?;
+        let response = self
+            .send(HttpMethod::Get, url, headers, Vec::new(), &[])
+            .await?;
         if response.status == 200 || response.status == 400 {
             if let Some(answer) = VerifyAnswer::from_response(response.status, &response.body) {
                 return Ok(answer);
@@ -595,11 +599,11 @@ impl DidClient {
                 if let Some(errors) = read_errors(&response.body) {
                     // The service quotes the key back inside this text when it
                     // is the key it could not read.
-                    return Err(Error::InvalidArgument(self.redacted(&errors)));
+                    return Err(Error::InvalidArgument(self.redacted(&errors, &[])));
                 }
             }
         }
-        Err(self.unexpected("verify", &response))
+        Err(self.unexpected("verify", &response, &[]))
     }
 
     /// Redeems a sealed creator context result against the identifier it
@@ -684,14 +688,20 @@ impl DidClient {
             form.push(("license".to_string(), licence_key.clone()));
         }
         let url = format!("{}id/redeem", self.endpoint);
-        let response = self.send(HttpMethod::Post, url, Vec::new(), form).await?;
+        // The sealed result and the transaction are left out of any error
+        // whole, as the licence key is.
+        let hidden = [sealed_result, transaction];
+        let response = self
+            .send(HttpMethod::Post, url, Vec::new(), form, &hidden)
+            .await?;
         match response.status {
             200 | 503 => Ok(RedeemResult::from_response(response.status, &response.body)),
             400 => Err(Error::InvalidArgument(self.redacted(
                 &read_errors(&response.body).unwrap_or_else(|| response.body.clone()),
+                &hidden,
             ))),
             404 => Err(Error::NotSupported(self.endpoint.clone())),
-            _ => Err(self.unexpected("redeem", &response)),
+            _ => Err(self.unexpected("redeem", &response, &hidden)),
         }
     }
 
@@ -826,6 +836,7 @@ impl DidClient {
         url: String,
         headers: Vec<(String, String)>,
         form: Vec<(String, String)>,
+        hidden: &[&str],
     ) -> Result<DidHttpResponse> {
         let request = DidHttpRequest {
             method,
@@ -840,25 +851,39 @@ impl DidClient {
         self.http
             .send(&request)
             .await
-            .map_err(|message| Error::Transport(self.redacted(&message)))
+            .map_err(|message| Error::Transport(self.redacted(&message, hidden)))
     }
 
     /// Masks this client's own credentials in text on its way into an error,
     /// on top of the shape-based masking [`Error`] does whenever it is
     /// printed. A resource key that does not start `AQ`, or a licence key of
     /// any shape, is invisible to the shape rules, so the exact values are
-    /// masked here where they are known.
-    fn redacted(&self, text: &str) -> String {
-        crate::redact::hide_with(text, &self.secrets).into_owned()
+    /// masked here where they are known. `hidden` adds the values of this one
+    /// request that no part of may reach a message, being a sealed result and
+    /// its transaction.
+    fn redacted(&self, text: &str, hidden: &[&str]) -> String {
+        let secrets: Vec<&str> = self
+            .secrets
+            .iter()
+            .map(String::as_str)
+            .chain(hidden.iter().copied())
+            .collect();
+        crate::redact::hide_with(text, &secrets).into_owned()
     }
 
     /// The error for a status this client did not expect from `endpoint`,
-    /// carrying the start of the body with the credentials masked.
-    fn unexpected(&self, endpoint: &'static str, response: &DidHttpResponse) -> Error {
+    /// carrying the start of the body with the credentials and `hidden`
+    /// masked.
+    fn unexpected(
+        &self,
+        endpoint: &'static str,
+        response: &DidHttpResponse,
+        hidden: &[&str],
+    ) -> Error {
         Error::UnexpectedStatus {
             endpoint,
             status: response.status,
-            body: Error::truncate(&self.redacted(&response.body)),
+            body: Error::truncate(&self.redacted(&response.body, hidden)),
         }
     }
 }

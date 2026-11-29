@@ -289,6 +289,118 @@ fn a_key_fetch_on_a_licence_key_refused_with_it_quoted_does_not_print_it() {
     );
 }
 
+// The License Key, the sealed result and the transaction appear in no
+// error and no log record, in whole or in part, as
+// https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes
+// asks.
+
+/// The three values, made up and of no particular shape.
+const LICENCE: &str = "Lk9QxV2mTz7Rw4Pd";
+const SEALED_RESULT: &str = "Sb3HnY8cJf6Ue1Ga";
+const TRANSACTION: &str = "Tq5WoK0sXe2Ni7Bh";
+
+/// Collects every log record.
+struct Records(Mutex<Vec<String>>);
+
+impl log::Log for Records {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", record.target(), record.args()));
+    }
+
+    fn flush(&self) {}
+}
+
+static RECORDS: Records = Records(Mutex::new(Vec::new()));
+
+/// The log records so far, with the logger installed on the first call.
+fn records() -> Vec<String> {
+    if log::set_logger(&RECORDS).is_ok() {
+        log::set_max_level(log::LevelFilter::Trace);
+    }
+    RECORDS.0.lock().unwrap().clone()
+}
+
+/// A stand-in cloud that answers `status` and repeats `sent` back, or, with
+/// no status, a transport that fails quoting it.
+fn echoing(status: Option<u16>, sent: &str) -> Arc<Scripted> {
+    match status {
+        Some(status @ (400 | 401)) => {
+            Scripted::answering(status, format!(r#"{{"errors":["refused {sent}"]}}"#))
+        }
+        Some(status) => Scripted::answering(status, format!("refused {sent}")),
+        None => Scripted::failing(format!("failed to send {sent}")),
+    }
+}
+
+/// Every run of four characters of `value`, which covers its last four and
+/// every longer part.
+fn parts(value: &str) -> Vec<&str> {
+    (0..=value.len() - 4)
+        .map(|start| &value[start..start + 4])
+        .collect()
+}
+
+fn assert_none_of_the_three(text: &str, case: &str) {
+    for value in [LICENCE, SEALED_RESULT, TRANSACTION] {
+        for part in parts(value) {
+            assert!(
+                !text.contains(part),
+                "{case}: '{part}' of a value is in: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn no_licence_key_sealed_result_or_transaction_reaches_an_error_or_a_log() {
+    records();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a current-thread runtime starts");
+    let encoded = a_51did();
+    // Each call's stand-in repeats back what that call sends: redeem sends
+    // all three, and verify-detailed only the License Key.
+    let redeem_sent =
+        format!("license={LICENCE}&sealedResult={SEALED_RESULT}&transaction={TRANSACTION}");
+    let verify_sent = format!("license={LICENCE}");
+    for status in [Some(400), Some(401), Some(404), Some(500), None] {
+        let case = status.map_or("a transport failure".to_owned(), |s| s.to_string());
+        for (call, sent) in [("redeem", &redeem_sent), ("verify", &verify_sent)] {
+            let client = DidClient::builder(KEY_OF_NO_PARTICULAR_SHAPE)
+                .licence_key(LICENCE)
+                .endpoint("https://cloud.example.test/api/v4/")
+                .http_client(echoing(status, sent))
+                .build()
+                .expect("the client builds");
+            let result = if call == "redeem" {
+                runtime
+                    .block_on(client.redeem_encoded(&encoded, SEALED_RESULT, Some(TRANSACTION)))
+                    .map(|_| ())
+            } else {
+                runtime
+                    .block_on(client.verify_encoded_detailed(&encoded))
+                    .map(|_| ())
+            };
+            let case = format!("{call} {case}");
+            let Err(error) = result else {
+                panic!("{case}: the stand-in refuses every call");
+            };
+            assert_none_of_the_three(&error.to_string(), &case);
+            assert_none_of_the_three(&format!("{error:?}"), &case);
+        }
+    }
+    for record in records() {
+        assert_none_of_the_three(&record, "a log record");
+    }
+}
+
 // Catching the panic needs unwinding, which wasm32-wasip1 does not have,
 // so there a panic aborts the test binary.
 #[cfg(panic = "unwind")]
