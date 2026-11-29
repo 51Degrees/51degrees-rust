@@ -324,6 +324,58 @@ fn an_empty_human_confidence_changes_nothing() {
 }
 
 #[test]
+fn a_blank_human_confidence_is_not_a_sealed_result() {
+    for blank in [" ", "\t "] {
+        let cloud = Cloud::answering(200, &derived("\"Low\""));
+        let engine = licensed(&cloud);
+        let (id, transaction) = page(&engine);
+
+        // The same request with no sealed result, to compare against.
+        let none = process(
+            &engine,
+            &[("header.user-agent", "agent"), (PAGE_EVIDENCE, &id)],
+        );
+        let data = process(
+            &engine,
+            &[
+                ("header.user-agent", "agent"),
+                (SEALED_RESULT_EVIDENCE, blank),
+                (PAGE_EVIDENCE, &id),
+            ],
+        );
+        assert_eq!(human_confidence(&none), None, "{blank:?}");
+        assert_eq!(human_confidence(&data), None, "{blank:?}");
+        let requests = cloud.requests();
+        assert_eq!(
+            requests[1].form, requests[0].form,
+            "{blank:?}: the call is the one a request with no sealed result makes"
+        );
+        assert!(
+            field(&requests[1], "humanconfidence").is_empty(),
+            "{blank:?}: not sent"
+        );
+        assert!(field(&requests[1], "transaction").is_empty(), "{blank:?}");
+
+        // The page's transaction is still kept, so its real sealed result
+        // redeems with it.
+        let data = redeem(&engine, &id, &[("header.user-agent", "agent")]);
+        let request = &cloud.requests()[2];
+        assert_eq!(field(request, "humanconfidence"), [SEALED], "{blank:?}");
+        assert_eq!(
+            field(request, "transaction"),
+            [transaction.as_str()],
+            "{blank:?}"
+        );
+        let properties = human_confidence(&data).expect("a sealed result");
+        assert_eq!(properties.human_confidence(), HumanConfidence::Low);
+        assert_eq!(
+            properties.human_confidence_source(),
+            HumanConfidenceSource::Active
+        );
+    }
+}
+
+#[test]
 fn each_case_where_the_sealed_result_is_not_redeemed_gives_medium_and_active() {
     let answers: Vec<(&str, Arc<Cloud>)> = vec![
         ("the request fails or times out", Cloud::failing()),

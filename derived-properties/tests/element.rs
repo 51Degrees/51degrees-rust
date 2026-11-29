@@ -753,7 +753,12 @@ fn a_sealed_result_gives_medium_and_active_where_the_script_has_no_value() {
 #[test]
 fn without_a_sealed_result_the_script_decides() {
     let pipeline = pipeline_with(device_data(), ip_data());
-    for evidence in [&[][..], &[("query.humanconfidence", "")][..]] {
+    for evidence in [
+        &[][..],
+        &[("query.humanconfidence", "")][..],
+        &[("query.humanconfidence", " ")][..],
+        &[("query.humanconfidence", "\t ")][..],
+    ] {
         let data = derived_with(&pipeline, evidence);
         assert_eq!(
             read(&data, "HumanConfidence"),

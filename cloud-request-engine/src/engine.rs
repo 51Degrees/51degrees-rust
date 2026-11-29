@@ -838,18 +838,20 @@ fn leave_out_transactions(form: &mut Vec<(String, String)>) {
     });
 }
 
-/// Only a non-empty `query.humanconfidence` is a sealed result. A value that
+/// Only a `query.humanconfidence` that is not blank, as
+/// [`human_confidence::is_blank`] decides, is a sealed result. A value that
 /// reaches the call as `humanconfidence` from any other evidence, being a
 /// header, a cookie, `server.` or no prefix, is left out, and so are the
 /// request's own `transaction` and `challenge`, so the remote server is
-/// never asked to redeem with a transaction the request chose. An empty one
-/// changes nothing.
+/// never asked to redeem with a transaction the request chose. A blank one
+/// is left out too, and changes nothing else.
 fn leave_out_stray_sealed_result(form: &mut Vec<(String, String)>) {
     let stray = form.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD) && !value.is_empty()
+        name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
+            && !human_confidence::is_blank(value)
     });
+    form.retain(|(name, _)| !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD));
     if stray {
-        form.retain(|(name, _)| !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD));
         leave_out_transactions(form);
     }
 }

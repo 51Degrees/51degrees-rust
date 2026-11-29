@@ -354,6 +354,42 @@ fn a_sealed_result_that_is_not_redeemed_gives_medium_and_active() {
 }
 
 #[test]
+fn a_blank_sealed_result_reads_as_a_request_with_none() {
+    let answer = r#"{"derived":{"humanconfidence":"Low","humanconfidencesource":"Passive"}}"#;
+    for blank in [" ", "\t "] {
+        let (engine, page) = licensed(&Cloud::answering(answer));
+        let pipeline = pipeline(&engine);
+        let none = process(&pipeline, &[(PAGE_EVIDENCE, &page)]);
+        let data = process(
+            &pipeline,
+            &[(SEALED_RESULT_EVIDENCE, blank), (PAGE_EVIDENCE, &page)],
+        );
+        assert_eq!(
+            read(&none),
+            [Ok("Low".to_owned()), Ok("Passive".to_owned())]
+        );
+        assert_eq!(read(&data), read(&none), "{blank:?}");
+
+        // With no cloud request engine.
+        let pipeline = without_request_engine();
+        let mut data = pipeline.create_flow_data_with(
+            Evidence::builder()
+                .add(SEALED_RESULT_EVIDENCE, blank)
+                .build(),
+        );
+        data.process().expect("nothing refuses to process");
+        assert_eq!(
+            read(&data),
+            [
+                Err(NO_REQUEST_ENGINE.to_owned()),
+                Err(NO_REQUEST_ENGINE.to_owned())
+            ],
+            "{blank:?}"
+        );
+    }
+}
+
+#[test]
 fn a_cloud_request_engine_after_the_derived_engine_is_a_configuration_error() {
     let engine = request_engine(&Cloud::failing(), Some(&["HumanConfidence"]));
     let derived = DerivedCloudEngine::builder()

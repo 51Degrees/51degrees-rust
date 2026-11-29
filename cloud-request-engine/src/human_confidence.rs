@@ -34,11 +34,39 @@ use crate::CloudRequestEngine;
 pub const SEALED_RESULT_EVIDENCE: &str = "query.humanconfidence";
 
 /// The sealed result a request carries, from [`SEALED_RESULT_EVIDENCE`], or
-/// `None` where the evidence is missing or empty.
+/// `None` where the evidence is missing or [`is_blank`].
 pub(crate) fn sealed_result(evidence: &Evidence) -> Option<&str> {
     evidence
         .get(SEALED_RESULT_EVIDENCE)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !is_blank(value))
+}
+
+/// Whether `value` is empty or only white space, as .NET's
+/// `String.IsNullOrWhiteSpace` decides, which is how the cloud service
+/// decides that a call carries no sealed result. Such a value is not one.
+pub(crate) fn is_blank(value: &str) -> bool {
+    value.chars().all(is_white_space)
+}
+
+/// Whether .NET's `Char.IsWhiteSpace` counts `c` as white space: U+0009 to
+/// U+000D, U+0020, U+0085, U+00A0, and the Unicode categories Zs, Zl and Zp.
+/// Written out rather than taken from [`char::is_whitespace`], so it stays
+/// the cloud service's test whatever Unicode version either side moves to.
+fn is_white_space(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0009}'..='\u{000D}'
+            | '\u{0020}'
+            | '\u{0085}'
+            | '\u{00A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202F}'
+            | '\u{205F}'
+            | '\u{3000}'
+    )
 }
 
 /// The two Properties from a json call that redeemed a sealed result: the
@@ -178,5 +206,32 @@ impl SealedHumanConfidence {
     /// [`HumanConfidenceSource::Active`] for a sealed result.
     pub fn human_confidence_source(&self) -> HumanConfidenceSource {
         HumanConfidenceSource::Active
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_is_dotnets_is_null_or_white_space() {
+        for blank in [
+            "", " ", "\t ", "\r\n", "\u{0085}", "\u{00A0}", "\u{1680}", "\u{3000}",
+        ] {
+            assert!(is_blank(blank), "{blank:?}");
+        }
+        // Not white space to .NET, whatever their look.
+        for value in ["x", "\u{180E}", "\u{200B}", "\u{FEFF}", " x "] {
+            assert!(!is_blank(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn white_space_is_the_same_set_as_dotnets_for_every_character() {
+        // .NET's set is the Unicode White_Space property for every character
+        // today, which is what char::is_whitespace reads.
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            assert_eq!(is_white_space(c), c.is_whitespace(), "U+{:04X}", c as u32);
+        }
     }
 }
