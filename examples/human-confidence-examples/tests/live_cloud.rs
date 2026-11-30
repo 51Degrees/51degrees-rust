@@ -24,9 +24,9 @@
 //! are ignored, run with `cargo test -p human-confidence-examples --
 //! --ignored`, and check nothing when their key or cloud is not set.
 //!
-//! The production cloud does not serve `HumanConfidenceSource` yet, and
-//! answers a passive call with the level `Unknown`. So the tests of the
-//! source and of the sealed result ask the staging cloud that
+//! The production cloud does not seal HumanConfidence on a Resource Key
+//! call yet. So the tests of the source and of the sealed result, and of a
+//! server's call, ask the staging cloud that
 //! `CLOUD_STAGING_ENDPOINT` names, with the Bespoke key in
 //! `RESOURCE_KEY_BESPOKE_STAGING`, which the staging cloud resolves. Only CI
 //! sets those two names. A key outside the Bespoke product, in
