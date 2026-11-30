@@ -199,7 +199,7 @@ impl TranslationEngine {
         let mut values = Vec::new();
         let mut messages = Vec::new();
         let mut failure = None;
-        if let Some(source) = data.get_str(&self.source_data_key) {
+        data.with_str(&self.source_data_key, |source| {
             for translation in &self.translations {
                 let value = match read_source(source, &translation.source_property) {
                     Ok(SourceValue::Absent) => AspectPropertyValue::no_value(format!(
@@ -217,7 +217,7 @@ impl TranslationEngine {
                 };
                 values.push((translation.destination_property.clone(), value));
             }
-        }
+        });
         let output = data.get_or_add(self.typed_key(), TranslationData::new)?;
         for (name, value) in values {
             output.set(name, value);

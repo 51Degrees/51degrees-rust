@@ -479,19 +479,20 @@ impl FlowElement for CloudCountriesTranslationEngine {
     /// read leaves it empty, as .NET does.
     fn process(&self, data: &mut FlowData) -> Result<()> {
         self.ensure_metadata();
-        let entries = {
-            let cloud = data.get(CloudRequestEngine::DATA_KEY).ok_or_else(|| {
+        let entries = data
+            .with_data(CloudRequestEngine::DATA_KEY, |cloud| {
+                match cloud.json_response() {
+                    Some(json) if !json.is_empty() => Some(self.read_response(json)),
+                    _ => None,
+                }
+            })
+            .ok_or_else(|| {
                 Error::configuration(format!(
                     "No cloud request data is present. This is probably because there is no \
                      'CloudRequestEngine' before the '{ENGINE_NAME}' in the pipeline. This \
                      engine cannot produce results until that is corrected."
                 ))
             })?;
-            match cloud.json_response() {
-                Some(json) if !json.is_empty() => Some(self.read_response(json)),
-                _ => None,
-            }
-        };
         let Some(entries) = entries else {
             CloudRequestEngine::record_not_processed(
                 data,

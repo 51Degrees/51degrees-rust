@@ -40,15 +40,19 @@
 //! A parallel group gives each of its elements a flow data of its own, which
 //! reads the evidence, element data, errors and warnings from before the group
 //! through a shared view and keeps the element data, errors and warnings the
-//! element adds. The pipeline moves those back into the original flow data
-//! once every element has finished. An element of a group must not add
+//! element adds. The pipeline moves what each element added back into the
+//! original flow data once every element has finished. Each element data
+//! from before the group is read through a lock of its own, so an element of
+//! the group reads it by type with [`FlowData::with_data`] rather than
+//! [`FlowData::get`]. An element of a group must not add
 //! evidence, because the others read the evidence at the same time, and
 //! evidence one adds all the same stays in its own flow data, which is
 //! dropped when the group finishes.
 
+use std::any::Any;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ahash::RandomState;
 
@@ -125,24 +129,55 @@ enum Source {
 /// before a parallel group runs, shared by every element in the group. Holding
 /// the pipeline here means an element of the group does not write the
 /// pipeline's reference count, which every thread processing with it shares.
+///
+/// The elements of a group run on several threads at once, and element data
+/// need not be `Sync`, so each element data is held behind a lock of its own,
+/// which every read from an element of the group takes.
 pub(crate) struct BeforeGroup {
     pipeline: Arc<Pipeline>,
     evidence: Evidence,
     supplied: Option<Evidence>,
-    data: DataMap,
+    data: HashMap<String, SharedData, RandomState>,
     order: Vec<String>,
     errors: Vec<FlowError>,
     warnings: Vec<FlowWarning>,
 }
 
-// Safety: the elements of a parallel group read this view from several
-// threads at once and never write it. Element data need not be `Sync`, and
-// the parallel processing specification makes a member that reads element
-// data from before the group responsible for the thread safety of those
-// reads, for example of data that reads a results instance. This is the one
-// place element data is shared between threads without the caller's own
-// lock.
-unsafe impl Sync for BeforeGroup {}
+/// Element data from before a parallel group, read by the elements of the
+/// group one at a time through its lock. Each read of a property takes the
+/// lock, so an element reads only what it asks for.
+struct SharedData(Mutex<Box<dyn ElementData>>);
+
+impl SharedData {
+    /// The element data, once no other element of the group is reading it.
+    /// A lock poisoned by a read that panicked is taken all the same, because
+    /// the data was being read, not written, by the element that panicked.
+    fn lock(&self) -> MutexGuard<'_, Box<dyn ElementData>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl ElementData for SharedData {
+    fn get(&self, name: &str) -> std::result::Result<PropertyValue, NoValueError> {
+        self.lock().get(name)
+    }
+
+    fn has_property(&self, name: &str) -> bool {
+        self.lock().has_property(name)
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.lock().keys()
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
 
 /// What one element of a parallel group added to its flow data.
 pub(crate) struct GroupMemberAdded {
@@ -399,12 +434,18 @@ impl FlowData {
     /// them back.
     pub(crate) fn begin_group(&mut self) -> Arc<BeforeGroup> {
         let evidence = self.evidence.empty_with_same_hasher();
-        let data = DataMap::with_hasher(self.data.hasher().clone());
+        let empty = DataMap::with_hasher(self.data.hasher().clone());
+        let data = std::mem::replace(&mut self.data, empty);
+        let mut shared = HashMap::with_hasher(data.hasher().clone());
+        shared.extend(
+            data.into_iter()
+                .map(|(key, element_data)| (key, SharedData(Mutex::new(element_data)))),
+        );
         Arc::new(BeforeGroup {
             pipeline: Arc::clone(self.pipeline()),
             evidence: std::mem::replace(&mut self.evidence, evidence),
             supplied: self.supplied.take(),
-            data: std::mem::replace(&mut self.data, data),
+            data: shared,
             order: std::mem::take(&mut self.order),
             errors: std::mem::take(&mut self.errors),
             warnings: std::mem::take(&mut self.warnings),
@@ -456,7 +497,15 @@ impl FlowData {
         );
         self.evidence = before.evidence;
         self.supplied = before.supplied;
-        self.data = before.data;
+        self.data = DataMap::with_hasher(before.data.hasher().clone());
+        self.data
+            .extend(before.data.into_iter().map(|(key, shared)| {
+                let element_data = shared
+                    .0
+                    .into_inner()
+                    .unwrap_or_else(PoisonError::into_inner);
+                (key, element_data)
+            }));
         self.order = before.order;
         self.errors = before.errors;
         self.warnings = before.warnings;
@@ -506,10 +555,58 @@ impl FlowData {
     /// (get element data by type). The compile-time type travels in the typed
     /// key, and the value is recovered with an [`std::any::Any`] downcast, so no
     /// reflection is used. Returns `None` if there is no data under the key, or
-    /// the stored data is not of type `T`.
+    /// the stored data is not of type `T`. In an element of a parallel group it
+    /// returns `None` for element data added before the group, which
+    /// [`FlowData::with_data`] reads.
     pub fn get<T: ElementData>(&self, key: TypedKey<T>) -> Option<&T> {
         self.lookup(key.name())
             .and_then(|data| data.as_any().downcast_ref::<T>())
+    }
+
+    /// Call `read` with the element data for a [`TypedKey`], downcast to its
+    /// concrete type, and return what it returns.
+    ///
+    /// This is [`FlowData::get`] for an element of a parallel group as well.
+    /// Element data added before the group is shared by every element of the
+    /// group, on several threads, so [`FlowData::get`] cannot lend it out,
+    /// and this calls `read` while holding that data's lock instead. `read`
+    /// must not read the same element data again through this flow data,
+    /// whether with this method, [`FlowData::with_str`], [`FlowData::get_str`]
+    /// or [`FlowData::get_evidence_or_property`], each of which would wait on
+    /// the lock it holds. Returns `None` if there is no data under the key, or
+    /// the stored data is not of type `T`.
+    pub fn with_data<T: ElementData, R>(
+        &self,
+        key: TypedKey<T>,
+        read: impl FnOnce(&T) -> R,
+    ) -> Option<R> {
+        if let Some(own) = ci_get(&self.data, key.name()) {
+            return own.as_any().downcast_ref::<T>().map(read);
+        }
+        let shared = ci_get(&self.before_group()?.data, key.name())?;
+        let element_data = shared.lock();
+        element_data.as_any().downcast_ref::<T>().map(read)
+    }
+
+    /// Call `read` with the element data under a data key, matched
+    /// case-insensitively, and return what it returns, or `None` if there is
+    /// no data under the key.
+    ///
+    /// This is [`FlowData::get_str`] for an element that downcasts the data,
+    /// for an element of a parallel group as well, holding the lock of data
+    /// added before the group as [`FlowData::with_data`] does, with the same
+    /// limit on what `read` may read.
+    pub fn with_str<R>(
+        &self,
+        data_key: &str,
+        read: impl FnOnce(&dyn ElementData) -> R,
+    ) -> Option<R> {
+        if let Some(own) = ci_get(&self.data, data_key) {
+            return Some(read(own.as_ref()));
+        }
+        let shared = ci_get(&self.before_group()?.data, data_key)?;
+        let element_data = shared.lock();
+        Some(read(element_data.as_ref()))
     }
 
     /// Get the element data the given element added, found under its
@@ -690,7 +787,7 @@ impl FlowData {
         name: &str,
     ) -> std::result::Result<PropertyValue, Error> {
         let mut found: Option<PropertyValue> = None;
-        for (_, boxed) in self.all_data() {
+        for boxed in self.all_data() {
             if !boxed.has_property(name) {
                 continue;
             }
@@ -731,20 +828,23 @@ impl FlowData {
     /// flow data and then in what it held before a parallel group.
     fn lookup(&self, data_key: &str) -> Option<&dyn ElementData> {
         ci_get(&self.data, data_key)
+            .map(|boxed| boxed.as_ref())
             .or_else(|| {
                 self.before_group()
                     .and_then(|before| ci_get(&before.data, data_key))
+                    .map(|shared| shared as &dyn ElementData)
             })
-            .map(|boxed| boxed.as_ref())
     }
 
     /// Every element data, with what was held before a parallel group last.
-    fn all_data(&self) -> impl Iterator<Item = (&String, &Box<dyn ElementData>)> {
-        let before = self
-            .before_group()
-            .into_iter()
-            .flat_map(|before| before.data.iter());
-        self.data.iter().chain(before)
+    fn all_data(&self) -> impl Iterator<Item = &dyn ElementData> {
+        let before = self.before_group().into_iter().flat_map(|before| {
+            before
+                .data
+                .values()
+                .map(|shared| shared as &dyn ElementData)
+        });
+        self.data.values().map(|boxed| boxed.as_ref()).chain(before)
     }
 
     /// For an element in a parallel group, what the group's flow data held
@@ -801,6 +901,69 @@ mod tests {
         fn properties(&self) -> &[PropertyMetaData] {
             &[]
         }
+    }
+
+    /// Implemented for every type, and a second time for every `Sync` type,
+    /// so naming the item through it is ambiguous, and fails to compile,
+    /// exactly when the type is `Sync`.
+    trait AmbiguousIfSync<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    struct IsSync;
+    impl<T: ?Sized + Sync> AmbiguousIfSync<IsSync> for T {}
+
+    fn assert_sync<T: Sync + ?Sized>() {}
+
+    /// The element data from before a group is not `Sync`, so the view the
+    /// group's threads share holds each one only behind a lock, and is `Sync`
+    /// through its parts alone, with no `unsafe impl`. Holding the element
+    /// data in the view directly makes the view not `Sync`, and the
+    /// pipeline that hands it to the group's threads then fails to compile.
+    #[test]
+    fn the_view_a_group_shares_is_sync_only_through_its_locks() {
+        <DataMap as AmbiguousIfSync<_>>::check();
+        assert_sync::<SharedData>();
+        assert_sync::<BeforeGroup>();
+    }
+
+    /// Members of a group read element data from before the group through
+    /// its lock, by name and by type, and the element data is put back
+    /// unchanged when the group ends.
+    #[test]
+    fn a_member_reads_the_data_from_before_the_group_through_its_lock() {
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(Idle(EvidenceKeyFilterWhitelist::default())))
+            .build()
+            .unwrap();
+        let mut data = pipeline.create_flow_data();
+        let mut values = crate::MapElementData::new();
+        values.insert("Value", PropertyValue::String("before".to_owned()));
+        data.data.insert("before".to_owned(), Box::new(values));
+        data.order.push("before".to_owned());
+        let key = TypedKey::<crate::MapElementData>::new("before");
+
+        let before = data.begin_group();
+        let member = FlowData::group_member(&before);
+        let read = member.get_str("BEFORE").expect("the data from before");
+        assert_eq!(
+            read.get("value").unwrap(),
+            PropertyValue::String("before".to_owned())
+        );
+        assert!(member.get(key).is_none());
+        assert_eq!(
+            member.with_data(key, |values| values.get("value").unwrap()),
+            Some(PropertyValue::String("before".to_owned()))
+        );
+        assert!(member.get_str("absent").is_none());
+
+        drop(member);
+        data.end_group(before);
+        assert!(data.get(key).is_some());
+        assert_eq!(
+            data.with_data(key, |values| values.keys()),
+            Some(vec!["value".to_owned()])
+        );
     }
 
     /// The element data maps of a group's flow data and of each member copy
