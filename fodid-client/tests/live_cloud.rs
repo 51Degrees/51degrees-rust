@@ -317,10 +317,8 @@ fn get_with(url: &str, headers: &[(&str, &str)], what: &str) -> String {
     }
 }
 
-/// The 51Did properties a Resource Key call names. A call that names none
-/// requests every property the key carries, HumanConfidence among them where
-/// the key carries it, and the cloud gives such a call no 51Did until a later
-/// call carries the browser test answers, which this test can't make.
+/// The 51Did properties every call names, so no call requests
+/// HumanConfidence.
 const FODID_VALUES: &str = "fodid.idprobglobal,fodid.idproblic";
 
 /// Ask the cloud for an identifier at the given usage, and return the whole
@@ -342,7 +340,7 @@ fn create(resource_key: &str, usage: &str) -> Option<serde_json::Value> {
 }
 
 /// Ask the cloud for an identifier with the license key alone, naming the
-/// one property wanted, and return the whole `fodid` member.
+/// 51Did properties, and return the whole `fodid` member.
 fn create_with_license(license: &str, usage: &str) -> Option<serde_json::Value> {
     let (url, headers) = license_request(license, usage);
     let body = get_with(&url, &headers, "cloud json endpoint");
@@ -356,8 +354,9 @@ fn create_with_license(license: &str, usage: &str) -> Option<serde_json::Value> 
 /// reads, and never in the URL, as the client itself sends it.
 fn license_request<'a>(license: &'a str, usage: &str) -> (String, Vec<(&'static str, &'a str)>) {
     let url = format!(
-        "{}json?values=fodid.IdProbGlobal&user-agent={}&client-ip={}&id.usage={}",
+        "{}json?values={}&user-agent={}&client-ip={}&id.usage={}",
         endpoint(),
+        encode(FODID_VALUES),
         encode(USER_AGENT_EVIDENCE),
         encode(CLIENT_IP_EVIDENCE),
         encode(usage),
@@ -605,7 +604,7 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
         fodid = create(resource_key, usage).expect("the fodid member is present at non-marketing");
     }
     if first_identifier(&fodid).is_none() {
-        // The license key alone, naming only the property it asks for.
+        // The license key alone, naming the 51Did properties.
         let Some(license) = &license else {
             panic!(
                 "the cloud formed no identifier at either usage: {}",
@@ -629,7 +628,8 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
     }
     let (name, encoded) = first_identifier(&fodid).unwrap_or_else(|| {
         panic!(
-            "the cloud formed no identifier at either usage: {}",
+            "the cloud formed no identifier with the resource key at either \
+             usage or with the license key alone: {}",
             null_reasons(&fodid)
         )
     });

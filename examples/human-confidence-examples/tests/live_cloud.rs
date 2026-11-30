@@ -47,14 +47,7 @@
 
 use std::net::SocketAddr;
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use fiftyone_cloud_request_engine::CloudRequestEngine;
-use fiftyone_pipeline_core::{Evidence, Pipeline};
-use human_confidence_examples::{
-    api_from, app, has_human_confidence, is_level, transport, Settings,
-};
+use human_confidence_examples::{api_from, app, has_human_confidence, is_level, Settings};
 
 /// The staging cloud's API base, a name only CI sets.
 const STAGING_ENDPOINT_ENV_VAR: &str = "CLOUD_STAGING_ENDPOINT";
@@ -91,13 +84,13 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 /// whatever the key's own property list holds.
 const VALUES: &str = "derived.humanconfidence,derived.humanconfidencesource";
 
-/// The values HumanConfidence takes as a level. Anything else non-empty is a
-/// sealed result.
+/// The levels a server's call gets HumanConfidence as.
 const LEVELS: [&str; 3] = ["High", "Medium", "Low"];
 
-/// Whether `value` is a sealed result, being non-empty and not a level.
+/// Whether `value` is a sealed result, being non-empty and not a level, as
+/// the demo decides it.
 fn is_sealed(value: &str) -> bool {
-    !value.trim().is_empty() && !LEVELS.contains(&value)
+    !value.trim().is_empty() && !is_level(value)
 }
 
 /// The passive call the demo makes, a browser's User-Agent posted to the

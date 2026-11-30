@@ -53,10 +53,8 @@
 //! when it does not, so this test starts covering them automatically once a
 //! paid key is expanded for marketing.
 //!
-//! Every call names the 51Did properties alone. A call that names none
-//! requests every property the key carries, HumanConfidence among them where
-//! the key carries it, and the cloud gives such a call no 51Did until a later
-//! call carries the browser test answers, which these tests can't produce.
+//! Every call names the 51Did properties alone, so no call requests
+//! HumanConfidence.
 
 use fodid::{FodId, IdType, Usage};
 
@@ -297,8 +295,9 @@ fn consent_string_sets_the_usage_is_indirect_bit() {
             request_with(&resource_key, name, value)
         });
     }
-    // The License Key pass must prove the bit, because the Resource Key
-    // passes can't where the cloud holds the 51Did back.
+    // The License Key pass must prove the bit, as a Resource Key whose
+    // product grants no marketing usage gets no identifier for either
+    // consent string.
     let license = std::env::var(LICENSE_KEY_ENV)
         .ok()
         .map(|value| value.trim().to_owned())

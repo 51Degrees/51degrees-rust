@@ -162,13 +162,6 @@ impl AsyncCloudHttpClient for Transport {
     }
 }
 
-/// The transport the demo gives the cloud request engine, over a reqwest
-/// client that never follows a redirect, for a caller that builds an engine
-/// of its own.
-pub fn transport() -> Arc<dyn AsyncCloudHttpClient> {
-    Arc::new(Transport(client()))
-}
-
 /// The API base from the value of `_51DEGREES_CLOUD_ENDPOINT`, with exactly
 /// one trailing slash, or [`DEFAULT_API`] when it is unset.
 pub fn api_from(value: Option<&str>) -> String {
