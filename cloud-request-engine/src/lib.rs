@@ -164,8 +164,9 @@
 //! makes for that request, with its License Key, and gives the two
 //! Properties, `HumanConfidence` and `HumanConfidenceSource`, as a
 //! [`SealedHumanConfidence`], so a consumer reads them and never redeems a
-//! sealed result itself. A sealed result that is not redeemed gives
-//! `Medium` and `Active`, never an error.
+//! sealed result itself. `HumanConfidenceSource` is `Passive` or `Active`,
+//! as the response gives it. A sealed result that is not redeemed gives
+//! `Medium` and no source, with a message that says why, never an error.
 //!
 //! Each page that asks for Human Confidence is given a
 //! [`HumanConfidencePage`] by [`CloudRequestEngine::human_confidence_page`]:
@@ -182,8 +183,8 @@
 //! transaction is the only one in the call, so `transaction` and `challenge`
 //! evidence under any prefix is left out, and it is used once. Where the
 //! engine has no License Key, or keeps no transaction for the page named,
-//! the sealed result is not sent and the Properties are `Medium` and
-//! `Active`. Every read gives the same Properties and makes no request, such
+//! the sealed result is not sent and the Properties are `Medium` and no
+//! source. Every read gives the same Properties and makes no request, such
 //! a request is neither stored in nor served from the response cache, and
 //! the sealed result, the transaction and the License Key are never logged
 //! and are masked in every error message and warning.
@@ -217,7 +218,7 @@
 //! naming the Resource Key, where the response leaves it out. In a Pipeline
 //! with no Cloud Request Engine, built with no
 //! [`DerivedCloudEngineBuilder::cloud_request_engine`], nothing is redeemed:
-//! a request that carries a sealed result gives `Medium` and `Active`, and
+//! a request that carries a sealed result gives `Medium` and no source, and
 //! any other request gives both Properties no value with the reason.
 //!
 //! ## Testing

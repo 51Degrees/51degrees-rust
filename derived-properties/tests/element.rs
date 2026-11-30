@@ -683,7 +683,8 @@ fn its_element_data_is_read_only_once_processed() {
 
 // A sealed Human Confidence result can't be redeemed by this element, so on a
 // request that carries one, HumanConfidence is Medium and
-// HumanConfidenceSource Active, never the script's value. See
+// HumanConfidenceSource has no value, with the message that says why, never
+// the script's value. See
 // https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
 
 /// The derived element data of a request carrying this evidence, through
@@ -705,8 +706,61 @@ fn read(data: &FlowData, name: &str) -> std::result::Result<PropertyValue, Strin
         .map_err(|no_value| no_value.message)
 }
 
+/// Why HumanConfidenceSource has no value from this element on a request
+/// that carries a sealed result, with or without a Cloud Request Engine in
+/// the Pipeline.
+const NOTHING_REDEEMS: &str = "No value: nothing in the Pipeline redeems the sealed result. Add a Cloud Request Engine with a License Key valid for Human Confidence, as the package documentation shows.";
+
+/// An element under the Cloud Request Engine's data key that makes no
+/// request, so nothing in the Pipeline redeems a sealed result.
+struct RequestEngineStandIn(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for RequestEngineStandIn {
+    fn process(&self, _: &mut FlowData) -> Result<()> {
+        Ok(())
+    }
+
+    fn data_key(&self) -> &str {
+        "cloud-response"
+    }
+
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+}
+
 #[test]
-fn a_sealed_result_gives_medium_and_active_not_the_scripts_value() {
+fn with_a_cloud_request_engine_a_sealed_result_gives_medium_and_nothing_redeems() {
+    let derived = DerivedPropertyElement::builder()
+        .add_built_in(BuiltInScript::HumanConfidence)
+        .build()
+        .expect("the shipped script is sound");
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::new(RequestEngineStandIn(
+            EvidenceKeyFilterWhitelist::new(Vec::<&str>::new()),
+        )))
+        .add_element(Arc::new(StubElement::new("device", device_data())))
+        .add_element(Arc::new(StubElement::new("ip", ip_data())))
+        .add_element(Arc::new(derived))
+        .build()
+        .expect("the pipeline");
+    let data = derived_with(&pipeline, &[("query.humanconfidence", "sealed")]);
+    assert_eq!(
+        read(&data, "HumanConfidence"),
+        Ok(PropertyValue::String("Medium".to_owned()))
+    );
+    assert_eq!(
+        read(&data, "HumanConfidenceSource"),
+        Err(NOTHING_REDEEMS.to_owned())
+    );
+}
+
+#[test]
+fn a_sealed_result_gives_medium_and_no_source_not_the_scripts_value() {
     let pipeline = pipeline_with(device_data(), ip_data());
     let data = derived_with(
         &pipeline,
@@ -721,12 +775,12 @@ fn a_sealed_result_gives_medium_and_active_not_the_scripts_value() {
     );
     assert_eq!(
         read(&data, "HumanConfidenceSource"),
-        Ok(PropertyValue::String("Active".to_owned()))
+        Err(NOTHING_REDEEMS.to_owned())
     );
 }
 
 #[test]
-fn a_sealed_result_gives_medium_and_active_where_the_script_has_no_value() {
+fn a_sealed_result_gives_medium_and_no_source_where_the_script_has_no_value() {
     let device = StubData::default()
         .with_no_value("IsCrawler", "No matching profiles")
         .with("IsHeadless", false)
@@ -746,7 +800,7 @@ fn a_sealed_result_gives_medium_and_active_where_the_script_has_no_value() {
     );
     assert_eq!(
         read(&data, "HumanConfidenceSource"),
-        Ok(PropertyValue::String("Active".to_owned()))
+        Err(NOTHING_REDEEMS.to_owned())
     );
 }
 

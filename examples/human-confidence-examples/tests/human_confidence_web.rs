@@ -252,6 +252,26 @@ async fn page_is_filled_in_and_never_cached() {
 }
 
 #[tokio::test]
+async fn the_page_always_sends_the_sealed_value_and_never_reads_the_source_to_decide() {
+    let (_, base) = demo(with_property()).await;
+    let page = reqwest::get(&base).await.unwrap().text().await.unwrap();
+    let script = &page[page.find("<script>").expect("the page's own code")..];
+    assert!(script.contains("body.set(\"humanconfidence\", value);"));
+    assert!(script.contains("body.set(\"humanconfidencepage\", PAGE);"));
+    // The complete handler sends whatever the source is.
+    let handler = &script[script
+        .find("window.fod.complete(")
+        .expect("the complete handler")..];
+    assert!(handler.contains("readActive(value"), "{handler}");
+    for decision in ["\"Active\"", "\"Passive\""] {
+        assert!(
+            !script.contains(decision),
+            "the page decides on the source: {decision}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn page_ends_with_the_find_out_more_section() {
     let (_, base) = demo(with_property()).await;
     let page = reqwest::get(&base).await.unwrap().text().await.unwrap();
@@ -397,13 +417,32 @@ async fn read_active(base: &str, sealed: &str, page_id: &str) -> serde_json::Val
         .unwrap()
 }
 
-/// A json answer for a sealed value, as the cloud gives it.
-fn sealed_answer(level: &str) -> &'static str {
-    match level {
-        "High" => r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#,
-        _ => r#"{"derived":{"humanconfidence":"Medium","humanconfidencesource":"Active"}}"#,
+/// A json answer for a sealed value that redeemed, as the cloud gives it.
+fn sealed_answer(level: &str, source: &str) -> &'static str {
+    match (level, source) {
+        ("High", "Active") => {
+            r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#
+        }
+        ("Low", "Passive") => {
+            r#"{"derived":{"humanconfidence":"Low","humanconfidencesource":"Passive"}}"#
+        }
+        _ => r#"{"derived":{"humanconfidence":"Medium","humanconfidencesource":"Passive"}}"#,
     }
 }
+
+/// The cloud's null reason for a sealed value that expired.
+const EXPIRED_REASON: &str = "No value: the sealed result expired. Redeem it within 10 seconds of it being made.";
+
+/// A json answer for a sealed value that did not redeem, as the cloud
+/// gives it, with a null source and the reason for the status.
+const EXPIRED: &str = r#"{"derived":{"humanconfidence":"Medium","humanconfidencesource":null,"humanconfidencesourcenullreason":"No value: the sealed result expired. Redeem it within 10 seconds of it being made."}}"#;
+
+// The package's messages for a sealed value that did not redeem.
+const NO_LICENSE_KEY: &str = "No value: the Cloud Request Engine has no License Key. Give it a License Key valid for Human Confidence.";
+const NO_TRANSACTION: &str = "No value: no transaction is kept for this page. Send the sealed result once, with its page id, to the server that served the page.";
+const REQUEST_FAILED: &str = "No value: the request to the remote server failed or timed out. Check the connection to the remote server and try again.";
+const NO_HUMAN_CONFIDENCE: &str = "No value: the remote server returned no HumanConfidence. Check that the cloud endpoint supports Human Confidence.";
+const UNKNOWN_HUMAN_CONFIDENCE: &str = "No value: the remote server returned a HumanConfidence this package does not know. Update the package.";
 
 #[tokio::test]
 async fn no_part_of_the_license_key_reaches_the_page_when_the_engine_fails() {
@@ -429,14 +468,32 @@ async fn no_part_of_the_license_key_reaches_the_page_when_the_engine_fails() {
     assert!(!answer.contains("not valid"), "no detail reaches the page");
 }
 
-fn medium_and_active() -> serde_json::Value {
-    serde_json::json!({ "source": "Active", "humanConfidence": "Medium" })
+/// The demo's answer for a sealed value that did not redeem: Medium, and no
+/// source, with `message`.
+fn medium_and_no_source(message: &str) -> serde_json::Value {
+    serde_json::json!({ "source": null, "sourceMessage": message, "humanConfidence": "Medium" })
+}
+
+#[tokio::test]
+async fn active_shows_the_source_the_cloud_gives() {
+    for (level, source) in [("Low", "Passive"), ("High", "Active")] {
+        let (_, base) = demo(Cloud {
+            redeem_body: sealed_answer(level, source),
+            ..with_property()
+        })
+        .await;
+        let (page_id, _) = load_page(&base).await;
+        assert_eq!(
+            read_active(&base, "sealed-value", &page_id).await,
+            serde_json::json!({ "source": source, "humanConfidence": level })
+        );
+    }
 }
 
 #[tokio::test]
 async fn active_shows_the_two_properties_the_package_gives() {
     let (cloud, base) = demo(Cloud {
-        redeem_body: sealed_answer("High"),
+        redeem_body: sealed_answer("High", "Active"),
         ..with_property()
     })
     .await;
@@ -459,7 +516,7 @@ async fn active_shows_the_two_properties_the_package_gives() {
     assert_eq!(sent.get("license").map(String::as_str), Some(LICENSE_KEY));
     assert_eq!(
         sent.get("values").map(String::as_str),
-        Some("derived.HumanConfidence")
+        Some("derived.HumanConfidence,derived.HumanConfidenceSource")
     );
     assert!(!sent.contains_key("humanconfidencepage"));
     assert!(!sent.contains_key("sealedResult") && !sent.contains_key("value"));
@@ -470,11 +527,20 @@ async fn active_shows_the_two_properties_the_package_gives() {
 }
 
 #[tokio::test]
-async fn a_sealed_value_that_did_not_redeem_shows_medium_and_active() {
-    for (status, body) in [
-        (200, sealed_answer("Medium")),
-        (200, r#"{"derived":{"humanconfidence":null}}"#),
-        (500, r#"{"errors":["down"]}"#),
+async fn a_sealed_value_that_did_not_redeem_shows_medium_and_no_source() {
+    for (status, body, message) in [
+        (
+            200,
+            EXPIRED,
+            EXPIRED_REASON,
+        ),
+        (
+            200,
+            r#"{"derived":{"humanconfidence":null}}"#,
+            UNKNOWN_HUMAN_CONFIDENCE,
+        ),
+        (200, r#"{"derived":{}}"#, NO_HUMAN_CONFIDENCE),
+        (500, r#"{"errors":["down"]}"#, REQUEST_FAILED),
     ] {
         let (_, base) = demo(Cloud {
             redeem_status: status,
@@ -485,7 +551,7 @@ async fn a_sealed_value_that_did_not_redeem_shows_medium_and_active() {
         let (page_id, _) = load_page(&base).await;
         assert_eq!(
             read_active(&base, "sealed-value", &page_id).await,
-            medium_and_active(),
+            medium_and_no_source(message),
             "{status} {body}"
         );
     }
@@ -493,14 +559,15 @@ async fn a_sealed_value_that_did_not_redeem_shows_medium_and_active() {
 
 #[tokio::test]
 async fn a_page_the_server_did_not_give_or_already_used_is_not_redeemed() {
+    let no_transaction = NO_TRANSACTION;
     let (cloud, base) = demo(Cloud {
-        redeem_body: sealed_answer("High"),
+        redeem_body: sealed_answer("High", "Active"),
         ..with_property()
     })
     .await;
     assert_eq!(
         read_active(&base, "sealed-value", "made-up").await,
-        medium_and_active()
+        medium_and_no_source(&no_transaction)
     );
     assert!(
         cloud.redeem.lock().unwrap().is_none(),
@@ -512,7 +579,7 @@ async fn a_page_the_server_did_not_give_or_already_used_is_not_redeemed() {
     *cloud.redeem.lock().unwrap() = None;
     assert_eq!(
         read_active(&base, "sealed-value", &page_id).await,
-        medium_and_active(),
+        medium_and_no_source(&no_transaction),
         "a page's transaction is used once"
     );
     assert!(cloud.redeem.lock().unwrap().is_none());
@@ -523,7 +590,7 @@ async fn a_page_the_server_did_not_give_or_already_used_is_not_redeemed() {
 async fn without_a_license_key_nothing_is_redeemed_and_the_level_is_medium() {
     let (cloud, base) = demo_with(
         Cloud {
-            redeem_body: sealed_answer("High"),
+            redeem_body: sealed_answer("High", "Active"),
             ..with_property()
         },
         None,
@@ -532,7 +599,7 @@ async fn without_a_license_key_nothing_is_redeemed_and_the_level_is_medium() {
     let (page_id, _) = load_page(&base).await;
     assert_eq!(
         read_active(&base, "sealed-value", &page_id).await,
-        medium_and_active()
+        medium_and_no_source(NO_LICENSE_KEY)
     );
     assert!(cloud.redeem.lock().unwrap().is_none());
 }

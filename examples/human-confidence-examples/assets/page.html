@@ -119,13 +119,19 @@
       show("read-level", answer.error, NONE);
       return;
     }
-    show("read-source", answer.source, NONE);
+    // Where the sealed value wasn't redeemed there is no source, and the
+    // message says why.
+    show("read-source", answer.source || answer.sourceMessage || "no value",
+      NONE);
     show("read-level", answer.humanConfidence,
       levelClass(answer.humanConfidence));
   }
 
   // Step 2. The client script runs the browser tests, sends the answers,
   // and calls back through its complete function with the final result.
+  // HumanConfidence is sealed whether the source is Active or Passive, so
+  // the page always sends it to the server, and never reads the source to
+  // decide.
   var script = document.createElement("script");
   script.async = true;
   script.src = SCRIPT;
@@ -139,24 +145,12 @@
     }
     window.fod.complete(function (data) {
       var derived = (data && data.derived) || {};
-      var source = derived.humanconfidencesource;
       var value = derived.humanconfidence;
-      if (source !== "Active") {
-        show("active-source", (source || "not returned") + " after "
-          + seconds(), NONE);
-        show("active-value", value || "not returned", levelClass(value));
-        show("read-source", "nothing sealed to read", NONE);
-        show("read-level", "", NONE);
-        document.getElementById("note").textContent = "The browser tests "
-          + "didn't run, so the result stays passive. The cloud may not "
-          + "have this page's tests yet, or the Resource Key may not "
-          + "include HumanConfidenceSource.";
-        return;
-      }
-      show("active-source", "Active after " + seconds(), PASS);
-      show("active-value", "sealed value, " + String(value).length
-        + " characters, unreadable here", NONE);
-      readActive(value).then(showRead).catch(function (error) {
+      show("active-source", (derived.humanconfidencesource || "not returned")
+        + " after " + seconds(), NONE);
+      show("active-value", value ? "sealed value, " + String(value).length
+        + " characters, unreadable here" : "not returned", NONE);
+      readActive(value || "").then(showRead).catch(function (error) {
         show("read-source", String(error), FAIL);
       });
     });

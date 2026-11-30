@@ -232,7 +232,7 @@ fn a_licence_key_the_service_repeats_back_is_removed_by_value() {
         format!("{{\"errors\":[\"the licence '{licence}' is not valid for this resource\"]}}"),
     );
     let client = DidClient::builder(NOT_A_KEY)
-        .licence_key(licence)
+        .license_key(licence)
         .endpoint("https://cloud.example.test/api/v4/")
         .http_client(transport)
         .build()
@@ -263,7 +263,7 @@ fn a_key_fetch_on_a_licence_key_refused_with_it_quoted_does_not_print_it() {
         format!(r#"{{"errors":["the licence '{licence}' is not valid"]}}"#),
     );
     let client = DidClient::builder(NOT_A_KEY)
-        .licence_key(licence)
+        .license_key(licence)
         .endpoint("https://cloud.example.test/api/v4/")
         .http_client(transport)
         .build()
@@ -374,7 +374,7 @@ fn no_licence_key_sealed_result_or_transaction_reaches_an_error_or_a_log() {
         let case = status.map_or("a transport failure".to_owned(), |s| s.to_string());
         for (call, sent) in [("redeem", &redeem_sent), ("verify", &verify_sent)] {
             let client = DidClient::builder(KEY_OF_NO_PARTICULAR_SHAPE)
-                .licence_key(LICENCE)
+                .license_key(LICENCE)
                 .endpoint("https://cloud.example.test/api/v4/")
                 .http_client(echoing(status, sent))
                 .build()

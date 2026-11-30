@@ -62,7 +62,7 @@ pub struct DidHttpRequest {
     /// The `User-Agent` to send, naming this package and its version.
     pub user_agent: String,
     /// Further headers to send, as name and value. The signing key fetch
-    /// carries the licence key in one where the client was given a licence
+    /// carries the license key in one where the client was given a license
     /// key, so a transport sends every one of them and never copies a value
     /// into an error message or a log.
     pub headers: Vec<(String, String)>,
@@ -122,7 +122,10 @@ pub trait DidHttpClient: Send + Sync {
     /// whatever the status. The future borrows the request and the
     /// transport for `'a`. Every one of [`DidHttpRequest::headers`] is sent
     /// beside the `User-Agent`, because the signing key fetch carries the
-    /// licence key in one.
+    /// license key in one.
+    ///
+    /// A transport MUST NOT follow a redirect. It resolves to the redirect
+    /// answer as it stands, which the client reports as a failure.
     ///
     /// Resolve to `Err` with a human readable message ONLY when the request
     /// did not complete, being a connection failure, a timeout, or an answer
@@ -134,7 +137,7 @@ pub trait DidHttpClient: Send + Sync {
     /// address can carry the resource key in its route, so an implementation
     /// that quotes the address should pass the message through
     /// [`crate::redact::redact`] first. A header value is never quoted,
-    /// because it can be the licence key. The client cleans the message
+    /// because it can be the license key. The client cleans the message
     /// again on the way out, with the credentials it holds, so an
     /// implementation that forgets is still covered.
     fn send<'a>(
@@ -160,8 +163,13 @@ pub struct ReqwestClient {
 impl ReqwestClient {
     /// Creates a client with the given request timeout. A zero timeout means
     /// no timeout.
+    ///
+    /// The client never follows a redirect, so a redirect answer comes back
+    /// as it stands, and the client that sent it reports it as
+    /// [`Error::UnexpectedStatus`](crate::Error::UnexpectedStatus), naming
+    /// the endpoint and the status.
     pub fn new(timeout: Duration) -> Result<Self, String> {
-        let mut builder = reqwest::Client::builder();
+        let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
         if !timeout.is_zero() {
             builder = builder.timeout(timeout);
         }
@@ -228,7 +236,7 @@ mod tests {
     use std::thread::JoinHandle;
 
     use super::*;
-    use crate::client::LICENCE_KEY_HEADER;
+    use crate::client::LICENSE_KEY_HEADER;
 
     /// Answers one request on a local port with an empty key list, and hands
     /// back the request head as it arrived, so the test sees what the
@@ -268,7 +276,7 @@ mod tests {
             url: format!("{base}id/key"),
             form: Vec::new(),
             user_agent: "fodid-client/test".to_string(),
-            headers: vec![(LICENCE_KEY_HEADER.to_string(), "licence-value".to_string())],
+            headers: vec![(LICENSE_KEY_HEADER.to_string(), "license-value".to_string())],
         };
         let response = transport
             .send(&request)
@@ -284,7 +292,7 @@ mod tests {
             .to_ascii_lowercase();
         assert!(head.starts_with("get /id/key http/1.1\r\n"), "{head}");
         assert!(
-            head.contains("\r\nx-51d-license-key: licence-value\r\n"),
+            head.contains("\r\nx-51d-license-key: license-value\r\n"),
             "{head}"
         );
         assert!(

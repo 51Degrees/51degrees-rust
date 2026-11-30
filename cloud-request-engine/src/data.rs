@@ -60,7 +60,7 @@ pub struct CloudRequestData {
     /// takes and returns in place of making the request itself.
     fetched: Option<Fetched>,
     /// The two Human Confidence Properties, where the request carried a
-    /// sealed result and the json call redeemed it.
+    /// sealed result.
     human_confidence: Option<SealedHumanConfidence>,
 }
 
@@ -115,16 +115,17 @@ impl CloudRequestData {
         }
     }
 
-    /// Keep the Human Confidence Properties a json call redeemed.
+    /// Keep the Human Confidence Properties for a request that carries a
+    /// sealed result, replacing any kept before.
     pub(crate) fn set_human_confidence(&mut self, properties: SealedHumanConfidence) {
         self.human_confidence = Some(properties);
     }
 
-    /// The Human Confidence Properties the json call redeemed, if it did.
-    /// [`crate::human_confidence`] reads them, and gives them where nothing
-    /// was redeemed too.
+    /// The Human Confidence Properties kept for a request that carries a
+    /// sealed result, if the engine kept any. [`crate::human_confidence`]
+    /// reads them.
     pub(crate) fn human_confidence(&self) -> Option<SealedHumanConfidence> {
-        self.human_confidence
+        self.human_confidence.clone()
     }
 
     /// Store the raw JSON response body, under both the `cloud-response` and

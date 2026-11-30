@@ -151,6 +151,17 @@ impl HumanConfidenceTransactions {
         let at = kept.iter().position(|entry| entry.page == page_id)?;
         kept.remove(at).map(|entry| entry.transaction)
     }
+
+    /// Whether a transaction is kept for the page with this id, leaving it
+    /// kept.
+    pub(crate) fn holds(&self, page_id: &str) -> bool {
+        if page_id.is_empty() {
+            return false;
+        }
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        drop_old(&mut kept, Instant::now());
+        kept.iter().any(|entry| entry.page == page_id)
+    }
 }
 
 /// Let go of every transaction kept past its time. They are kept in the

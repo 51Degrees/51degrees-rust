@@ -13,8 +13,10 @@ data file and from the 51Degrees cloud.
 Where a page runs the 51Degrees browser tests, `HumanConfidence` reaches the
 server sealed. The engine redeems it in the json call it makes for the request
 that carries it, with its License Key, and gives `HumanConfidence` and
-`HumanConfidenceSource`. A sealed result that is not redeemed gives `Medium`
-and `Active`, never an error.
+`HumanConfidenceSource` as the response gives them, `HumanConfidenceSource`
+being `Passive` or `Active`. A sealed result that is not redeemed gives
+`HumanConfidence` `Medium` and `HumanConfidenceSource` no value, with a
+message that says why, and never an error.
 
 Each page that asks for Human Confidence gets a page from
 `engine.human_confidence_page()`: an id, and a transaction the engine keeps
@@ -26,6 +28,20 @@ redeems the sealed result inside that flow data's own json call, with the
 transaction it kept for the page, used once. Any `transaction` or `challenge`
 evidence is left out of the call.
 
+The page code always sends the sealed result, whether `HumanConfidenceSource`
+is `Active` or `Passive`, and never reads the source to decide. These are the
+lines it writes, with `PAGE` being the page's id and `/your-endpoint` the
+server's own address:
+
+```js
+fod.complete(function (data) {
+  var body = new URLSearchParams();
+  body.set("humanconfidence", data.derived.humanconfidence);
+  body.set("humanconfidencepage", PAGE);
+  fetch("/your-endpoint", { method: "POST", body: body });
+});
+```
+
 `fiftyone_cloud_request_engine::human_confidence(&data)` reads the two
 Properties, as often as needed, with no further request:
 
@@ -33,11 +49,15 @@ Properties, as often as needed, with no further request:
 // After the flow data with the page's sealed result has been processed.
 if let Some(properties) = human_confidence(&data) {
     println!("{}", properties.human_confidence().as_str());
+    match properties.human_confidence_source().value() {
+        Ok(source) => println!("{}", source.as_str()),
+        Err(no_value) => println!("{}", no_value.message),
+    }
 }
 ```
 
 With no License Key, or no transaction kept for the page, the sealed result is
-not sent, and they are `Medium` and `Active`. Such a request is never cached.
+not sent, and they are `Medium` and no source. Such a request is never cached.
 
 ### On a page
 
@@ -65,7 +85,7 @@ the two Properties above. On any other request each is the Value the response
 holds, or no value with the message that says why: the remote server's null
 reason where the response holds it as null, and the missing property reason
 where the response leaves it out. In a Pipeline with no Cloud Request Engine,
-a request that carries a sealed result gives `Medium` and `Active`, and any
+a request that carries a sealed result gives `Medium` and no source, and any
 other request gives both no value with the reason.
 
 ```rust

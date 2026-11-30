@@ -30,7 +30,12 @@
 //!
 //! 1. Create. The cloud `json` endpoint is asked for an identifier with
 //!    `id.usage=standard`, falling back to `non-marketing` for a key that
-//!    grants no marketing usage, which is what a free key does.
+//!    grants no marketing usage, which is what a free key does. A resource
+//!    key whose properties include HumanConfidence requests it, and such a
+//!    call gets no identifier on its first answer, because the cloud gives
+//!    it on a later call that carries the browser test answers. The test
+//!    checks that, and then asks with the license key alone, which requests
+//!    no HumanConfidence, or stops there where it has none.
 //! 2. Read it back. [`FodId::from_base64`] parses what the cloud returned.
 //! 3. Verify through the cloud, with [`DidClient::verify`].
 //! 4. Verify offline, with [`DidClient::verify_signature_detailed`], which
@@ -314,9 +319,17 @@ fn get_with(url: &str, headers: &[(&str, &str)], what: &str) -> String {
     }
 }
 
-/// Ask the cloud for an identifier at the given usage and return the whole
-/// `fodid` member, or `None` when the response carries none at all.
-fn create(resource_key: &str, usage: &str) -> Option<serde_json::Value> {
+/// What the cloud answered a call that asks for an identifier.
+struct Created {
+    /// The whole `fodid` member, or `None` when the response carries none.
+    fodid: Option<serde_json::Value>,
+    /// Whether the call requested HumanConfidence, as
+    /// [`requested_human_confidence`] decides.
+    requested_human_confidence: bool,
+}
+
+/// Ask the cloud for an identifier at the given usage.
+fn create(resource_key: &str, usage: &str) -> Created {
     let url = format!(
         "{}json?resource={}&user-agent={}&client-ip={}&id.usage={}",
         endpoint(),
@@ -328,7 +341,43 @@ fn create(resource_key: &str, usage: &str) -> Option<serde_json::Value> {
     let body = get(&url, "cloud json endpoint");
     let parsed: serde_json::Value =
         serde_json::from_str(&body).expect("the cloud json response should be JSON");
-    parsed.get("fodid").cloned()
+    Created {
+        fodid: parsed.get("fodid").cloned(),
+        requested_human_confidence: requested_human_confidence(&parsed),
+    }
+}
+
+/// Whether `response` answers a call that requested HumanConfidence, being
+/// one whose `derived` member holds `humanconfidence`, with a value or
+/// without one. A resource key whose properties include HumanConfidence
+/// requests it on every call. Such a call gets no 51Did on its first answer.
+/// The 51Did comes on a later call that carries the browser test answers,
+/// which the cloud never holds back, and which this test can't make.
+fn requested_human_confidence(response: &serde_json::Value) -> bool {
+    response
+        .get("derived")
+        .and_then(|derived| derived.as_object())
+        .is_some_and(|derived| {
+            derived
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("humanconfidence"))
+        })
+}
+
+#[test]
+fn a_call_requested_human_confidence_where_derived_holds_it() {
+    for (body, requested) in [
+        (r#"{"derived":{"humanconfidence":"High"}}"#, true),
+        (
+            r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"x"}}"#,
+            true,
+        ),
+        (r#"{"derived":{"other":1}}"#, false),
+        (r#"{"fodid":{"idprobglobal":"x"}}"#, false),
+    ] {
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(requested_human_confidence(&response), requested, "{body}");
+    }
 }
 
 /// Ask the cloud for an identifier with the license key alone, naming the
@@ -346,7 +395,7 @@ fn create_with_license(license: &str, usage: &str) -> Option<serde_json::Value> 
 }
 
 /// The URL and headers of [`create_with_license`]'s request. The licence key
-/// goes in [`fodid_client::LICENCE_KEY_HEADER`], which the json endpoint
+/// goes in [`fodid_client::LICENSE_KEY_HEADER`], which the json endpoint
 /// reads, and never in the URL, as the client itself sends it.
 fn license_request<'a>(license: &'a str, usage: &str) -> (String, Vec<(&'static str, &'a str)>) {
     let url = format!(
@@ -356,7 +405,7 @@ fn license_request<'a>(license: &'a str, usage: &str) -> (String, Vec<(&'static 
         encode(CLIENT_IP_EVIDENCE),
         encode(usage),
     );
-    (url, vec![(fodid_client::LICENCE_KEY_HEADER, license)])
+    (url, vec![(fodid_client::LICENSE_KEY_HEADER, license)])
 }
 
 #[test]
@@ -365,7 +414,7 @@ fn the_license_key_goes_in_a_header_and_never_in_the_url() {
     let (url, headers) = license_request(license, "standard");
     assert!(!url.contains(license), "the URL holds no licence key");
     assert!(!url.contains("license="), "the URL holds no licence key");
-    assert_eq!(headers, [(fodid_client::LICENCE_KEY_HEADER, license)]);
+    assert_eq!(headers, [(fodid_client::LICENSE_KEY_HEADER, license)]);
 }
 
 /// The first identifier the `fodid` member carries, with its name, or `None`
@@ -583,28 +632,64 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
     // 1. Create. A key that grants no marketing usage refuses `standard`, so
     //    the test falls back to the usage every 51Did key grants.
     let mut usage = "standard";
-    let Some(mut fodid) = create(resource_key, usage) else {
+    let created = create(resource_key, usage);
+    let requested = created.requested_human_confidence;
+    let Some(mut fodid) = created.fodid else {
         eprintln!(
             "this resource key carries no 51Did product, so the live 51Did \
              client test is skipped."
         );
         return;
     };
-    if first_identifier(&fodid).is_none() {
+    if requested {
+        // A call that requests HumanConfidence gets no 51Did on its first
+        // answer, whatever the usage. Its 51Did comes on a later call that
+        // carries the browser test answers, which this test can't make.
+        assert!(
+            first_identifier(&fodid).is_none(),
+            "the call requested HumanConfidence, so its first answer carries no 51Did"
+        );
+        eprintln!(
+            "the resource key requests HumanConfidence, so its first answer carries \
+             no 51Did, as expected."
+        );
+    } else if first_identifier(&fodid).is_none() {
         eprintln!(
             "no identifier at id.usage=standard ({}), retrying at non-marketing.",
             null_reasons(&fodid)
         );
         usage = "non-marketing";
-        fodid = create(resource_key, usage).expect("the fodid member is present at non-marketing");
+        fodid = create(resource_key, usage)
+            .fodid
+            .expect("the fodid member is present at non-marketing");
     }
     if first_identifier(&fodid).is_none() {
-        if let Some(license) = &license {
-            eprintln!(
-                "no identifier with the resource key ({}), retrying with the license key alone.",
+        // The license key alone names only the property it asks for, so it
+        // requests no HumanConfidence and gets its 51Did on the first call.
+        let Some(license) = &license else {
+            if requested {
+                eprintln!(
+                    "no license key to ask without HumanConfidence, so the rest of \
+                     the live 51Did client test is skipped."
+                );
+                return;
+            }
+            panic!(
+                "the cloud formed no identifier at either usage: {}",
                 null_reasons(&fodid)
             );
-            if let Some(made) = create_with_license(license, usage) {
+        };
+        eprintln!(
+            "no identifier with the resource key ({}), asking with the license key alone.",
+            null_reasons(&fodid)
+        );
+        for license_usage in ["standard", "non-marketing"] {
+            if let Some(made) = create_with_license(license, license_usage) {
+                if first_identifier(&made).is_some() {
+                    usage = license_usage;
+                    fodid = made;
+                    break;
+                }
                 fodid = made;
             }
         }
@@ -630,10 +715,10 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
 
     let mut builder = DidClient::builder(resource_key.to_owned()).endpoint(endpoint());
     if let Some(license) = &license {
-        builder = builder.licence_key(license.clone());
+        builder = builder.license_key(license.clone());
     }
     let client = builder.build().expect("the client builds");
-    assert_eq!(client.has_licence_key(), license.is_some());
+    assert_eq!(client.has_license_key(), license.is_some());
 
     // 3. Verify through the cloud.
     assert!(

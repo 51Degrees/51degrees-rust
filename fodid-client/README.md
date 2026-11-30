@@ -30,7 +30,7 @@ crate, so they stay true to the code.
 A 51Did carries a creator context, being a record of the connection it was
 created on. Checking that the identifier is being presented from that same
 connection takes two steps, and the split exists so that the account's
-licence key never reaches the browser.
+license key never reaches the browser.
 
 1. **The browser verifies.** The page calls the cloud's `verify-context` (or
    `verify-full`) endpoint from the browser, so the cloud sees the browser's
@@ -39,7 +39,7 @@ licence key never reaches the browser.
    alter, and the page relays that result to its own server.
 2. **The server redeems.** The server calls `DidClient::redeem` with the
    identifier it knows independently, the sealed result the browser relayed,
-   and the licence key only the server holds. The cloud opens the seal,
+   and the license key only the server holds. The cloud opens the seal,
    confirms the result is for that identifier, is fresh and has not been
    redeemed before, and answers with a `RedeemResult`. Its `outcome()` says
    what happened, and on a success its `context()` is the verdict.
@@ -83,11 +83,11 @@ async fn redeem(
     transaction: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // One client for the process. It is Send + Sync and its key cache is
-    // shared, so build it once and reuse it. The licence key is sent in the
+    // shared, so build it once and reuse it. The license key is sent in the
     // redeem form body and in a header on the signing key fetch, never in a
     // URL, and is never exposed by the client.
     let client = DidClient::builder("your-resource-key")
-        .licence_key("your-licence-key")
+        .license_key("your-license-key")
         .http_client(transport)
         .build()?;
 
@@ -111,7 +111,7 @@ async fn redeem(
         }
         RedemptionOutcome::Unreadable => {
             // The sealed result was not made for this 51Did, transaction
-            // and licence key. outcome.body() keeps the raw answer.
+            // and license key. outcome.body() keeps the raw answer.
             return Ok(());
         }
     }
@@ -163,7 +163,7 @@ async fn redeem(
     }
 
     // The Human Confidence Value the 51Did carries, High, Medium, Low or
-    // Absent, for a licence key valid for Human Confidence. Any other key
+    // Absent, for a license key valid for Human Confidence. Any other key
     // gets the reason in its place.
     match outcome.human_confidence() {
         Some(value) => println!("Human Confidence {}", value.as_cloud()),
@@ -180,7 +180,9 @@ service that predates `status` sends the reason in `context` alone, and
 `outcome()` is then worked out from it, so it reads the same against a
 service of either age. The `ContextOutcome` members `Expired`, `Replayed`,
 `Unreadable` and `Unconfirmed` are deprecated in favor of `outcome()`, and
-keep working.
+keep working. So are `DidClientBuilder::licence_key`,
+`DidClient::has_licence_key` and `LICENCE_KEY_HEADER`, the old names of
+`license_key`, `has_license_key` and `LICENSE_KEY_HEADER`.
 
 `factors()` is `Some` on a mismatch, on a misconfigured result where the
 transport was compared, and whenever any factor is `NotRecorded`, whatever
@@ -194,6 +196,54 @@ a browser-based context check costs. A 400 from the service comes back as
 `Error::NotSupported` because that host does not offer the creator context,
 and any other unexpected status as `Error::UnexpectedStatus`. A value that
 is not a 51Did is refused locally, before any call is made.
+
+### Redeeming a sealed Human Confidence result
+
+A page that runs the 51Degrees browser tests gets HumanConfidence as a sealed
+result, and its own page code sends it to the server. A server that processes
+the request through a Pipeline lets the Cloud Request Engine redeem it and
+reads the two Properties. A server that doesn't redeems it with
+`HumanConfidenceClient`, which makes one POST to `hc/redeem` with the sealed
+result, the transaction the server gave the page, and the license key, all in
+the form body.
+
+```rust,no_run
+use std::sync::Arc;
+use fodid_client::{DidHttpClient, HumanConfidenceClient, RedemptionOutcome};
+
+pub async fn redeem_human_confidence(
+    transport: Arc<dyn DidHttpClient>,
+    sealed_result: &str,
+    transaction: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // One client for the process. The license key stays on the server.
+    let client = HumanConfidenceClient::builder("your-license-key")
+        .http_client(transport)
+        .build()?;
+
+    let result = client.redeem(sealed_result, Some(transaction)).await?;
+    match result.outcome() {
+        RedemptionOutcome::Success => {
+            // High, Medium or Low, and Passive or Active.
+            let source = result.human_confidence_source().map(|s| s.as_cloud());
+            println!("{} {:?}", result.human_confidence().as_cloud(), source);
+        }
+        // Expired, replayed, unreadable or unconfirmed. HumanConfidence is
+        // Medium and there is no source.
+        _ => println!("not redeemed: {:?}", result.outcome()),
+    }
+    Ok(())
+}
+
+fn main() {}
+```
+
+A 503 is `Unconfirmed`, whatever its body holds, and a 200 whose body is not
+a JSON object or holds no `status` is `Unreadable`. The call is made once and
+never repeated, because a sealed result redeems once. A 400 comes back as
+`Error::InvalidArgument` with the service's message, and any other status as
+`Error::UnexpectedStatus`. No error holds the sealed result, the license key
+or the transaction.
 
 ### Checking a signature without the cloud
 
@@ -219,13 +269,13 @@ client's, follows the same rule with `covers` and `merge_keys`, and fetches
 with `DidClient::fetch_keys_from`, which sends the request the client's own
 fetches send and returns the answer without holding it.
 
-The fetch is made with the licence key when the builder was given one, sent
+The fetch is made with the license key when the builder was given one, sent
 in the `X-51D-License-Key` request header, and the resource key is then left
 out of the route. A call from a server carries no `Origin` or `Referer`, so
 the cloud refuses one made on a resource key restricted to named web domains,
 and the cloud reads the resource key first when a request carries both keys.
-A server whose resource key is restricted gives the builder its licence key
-for that reason. Without a licence key the fetch carries the resource key in
+A server whose resource key is restricted gives the builder its license key
+for that reason. Without a license key the fetch carries the resource key in
 the route.
 
 ```rust,no_run
@@ -251,13 +301,13 @@ async fn check(
     }
 
     // The same check through the cloud, which costs one use and needs no
-    // licence key.
+    // license key.
     let genuine_by_cloud: bool = client.verify(&fod_id).await?;
     let _ = genuine_by_cloud;
 
-    // The same again, sending the licence key where the builder was given
+    // The same again, sending the license key where the builder was given
     // one, which also answers with the Human Confidence Value the 51Did
-    // carries for a licence key valid for Human Confidence.
+    // carries for a license key valid for Human Confidence.
     let answer = client.verify_detailed(&fod_id).await?;
     let _ = (answer.valid(), answer.human_confidence());
     Ok(())
@@ -278,7 +328,7 @@ still implement it. A host with its own HTTP stack implements the trait and
 hands the client an `Arc` of it. A transport resolves to `Err` only when the
 request did not complete, because the client decides what each status means.
 A transport also sends every header in `request.headers` beside the
-`User-Agent`, because the signing key fetch carries the licence key in one.
+`User-Agent`, because the signing key fetch carries the license key in one.
 
 ```rust
 use fodid_client::{

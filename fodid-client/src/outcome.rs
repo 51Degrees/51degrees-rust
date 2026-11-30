@@ -252,7 +252,8 @@ impl HumanConfidence {
 /// `humanConfidenceNullReason`, as from a remote server that predates the
 /// Value, or an answer that carries no unsealed result.
 pub const HUMAN_CONFIDENCE_NOT_RETURNED: &str =
-    "The remote server did not return a Human Confidence Value.";
+    "No value: the remote server returned no Human Confidence Value. Check that the cloud \
+     endpoint supports Human Confidence.";
 
 /// The Human Confidence fields of a verify or redeem answer, read by
 /// [`HumanConfidenceFields::read`] so the two answers read them the same way.

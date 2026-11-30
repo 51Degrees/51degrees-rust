@@ -38,8 +38,11 @@
 //!    the sealed value and its id back as `humanconfidence` and
 //!    `humanconfidencepage`. The cloud request engine redeems the sealed
 //!    value with the account's License Key and the page's transaction, and
-//!    this server reads the two Properties it gives, `HumanConfidenceSource`
-//!    and `HumanConfidence`. This server never redeems anything itself, and
+//!    this server reads the two Properties it gives, `HumanConfidenceSource`,
+//!    `Passive` or `Active` as the cloud gives it, and `HumanConfidence`.
+//!    Where the sealed value wasn't redeemed, `HumanConfidence` is `Medium`
+//!    and `HumanConfidenceSource` has no value, with a message that says
+//!    why. This server never redeems anything itself, and
 //!    the License Key and the transaction stay on it.
 
 #![warn(missing_docs)]
@@ -163,8 +166,11 @@ pub fn api_from(value: Option<&str>) -> String {
     }
 }
 
+/// The demo's HTTP client, which never follows a redirect, so no call to the
+/// cloud does.
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
         .build()
         .expect("the HTTP client builds")
@@ -367,8 +373,10 @@ async fn ask_passive(
 /// Active. The page sends its sealed value as `humanconfidence` and its page
 /// id as `humanconfidencepage`, which become the evidence the cloud request
 /// engine redeems with, in the flow data's one call to the cloud. This
-/// server only reads the two Properties it gives, which are `Active` and the
-/// level, or `Active` and `Medium` where the sealed value wasn't redeemed.
+/// server only reads the two Properties it gives, which are the source the
+/// cloud gave, `Passive` or `Active`, and the level, or no source, with the
+/// message that says why, and `Medium` where the sealed value wasn't
+/// redeemed.
 async fn active(
     State(demo): State<Arc<Demo>>,
     Form(form): Form<HashMap<String, String>>,
@@ -392,8 +400,8 @@ async fn active(
             let (engine, pipeline) = pipeline(&demo).await?;
             let mut data = pipeline.create_flow_data_with(evidence);
             engine.fetch(&mut data).await;
-            // A failed request leaves the Properties at Medium and Active,
-            // so it is not an error here.
+            // A failed request leaves the Properties at Medium and no
+            // source, so it is not an error here.
             let _ = data.process();
             Ok::<_, String>(human_confidence(&data))
         })
@@ -404,10 +412,18 @@ async fn active(
     match read {
         Ok(Some(properties)) => json_response(
             StatusCode::OK,
-            json!({
-                "source": properties.human_confidence_source().as_str(),
-                "humanConfidence": properties.human_confidence().as_str(),
-            }),
+            match properties.human_confidence_source().value() {
+                Ok(source) => json!({
+                    "source": source.as_str(),
+                    "humanConfidence": properties.human_confidence().as_str(),
+                }),
+                // No source, with the message that says why.
+                Err(no_value) => json!({
+                    "source": null,
+                    "sourceMessage": no_value.message,
+                    "humanConfidence": properties.human_confidence().as_str(),
+                }),
+            },
         ),
         Ok(None) => json_response(
             StatusCode::OK,

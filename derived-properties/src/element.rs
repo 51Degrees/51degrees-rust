@@ -29,8 +29,8 @@
 //!
 //! The one evidence it reads is `query.humanconfidence`. On a request that
 //! carries a sealed Human Confidence result, an element that writes
-//! HumanConfidence gives `Medium`, with HumanConfidenceSource `Active`,
-//! because it can't redeem the sealed result.
+//! HumanConfidence gives `Medium`, with HumanConfidenceSource no value and a
+//! message that says why, because it can't redeem the sealed result.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -284,13 +284,19 @@ const HUMAN_CONFIDENCE_SOURCE: &str = "HumanConfidenceSource";
 /// HumanConfidence for a sealed result that was not redeemed.
 const NOT_REDEEMED: &str = "Medium";
 
-/// HumanConfidenceSource on a request that carries a sealed result.
-const ACTIVE: &str = "Active";
+/// Why HumanConfidenceSource has no value from this element on a request
+/// that carries a sealed result. This element can't redeem one, so nothing
+/// in the Pipeline redeems it for this element's data, whether or not the
+/// Pipeline also holds a Cloud Request Engine.
+const NOTHING_REDEEMS: &str = "No value: nothing in the Pipeline redeems the sealed result. Add \
+                               a Cloud Request Engine with a License Key valid for Human \
+                               Confidence, as the package documentation shows.";
 
 /// Whether the request carries a sealed Human Confidence result, a
 /// [`SEALED_RESULT_EVIDENCE`] that is not [`is_blank`]. This element can't
 /// redeem one, so on such a request HumanConfidence is `Medium` and
-/// HumanConfidenceSource `Active`, never a value a script worked out, as
+/// HumanConfidenceSource has no value, with a message that says why, never
+/// a value a script worked out, as
 /// [Where the sealed result is not redeemed](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed)
 /// says.
 fn carries_sealed_result(data: &FlowData) -> bool {
@@ -368,10 +374,7 @@ impl FlowElement for DerivedPropertyElement {
         }
         if sealed && self.writes(HUMAN_CONFIDENCE) {
             derived.set_value(HUMAN_CONFIDENCE, PropertyValue::String(NOT_REDEEMED.into()));
-            derived.set_value(
-                HUMAN_CONFIDENCE_SOURCE,
-                PropertyValue::String(ACTIVE.into()),
-            );
+            derived.set_no_value(HUMAN_CONFIDENCE_SOURCE, NOTHING_REDEEMS.to_owned());
         }
         Ok(())
     }

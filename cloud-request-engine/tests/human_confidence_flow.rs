@@ -37,6 +37,7 @@ use fiftyone_pipeline_core::{
     Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
     PropertyMetaData,
 };
+use fiftyone_pipeline_engines::AspectPropertyValue;
 
 const ENDPOINT: &str = "https://cloud.example.test/api/v4/";
 const RESOURCE_KEY: &str = "test-resource-key";
@@ -157,10 +158,31 @@ fn field<'a>(request: &'a CloudHttpRequest, name: &str) -> Vec<&'a str> {
 }
 
 fn derived(value: &str) -> String {
+    derived_from(value, "Active")
+}
+
+fn derived_from(value: &str, source: &str) -> String {
     format!(
-        r#"{{"derived":{{"humanconfidence":{value},"humanconfidencesource":"Active"}},"device":{{"ismobile":true}}}}"#
+        r#"{{"derived":{{"humanconfidence":{value},"humanconfidencesource":"{source}"}},"device":{{"ismobile":true}}}}"#
     )
 }
+
+// The package's message for each case where a sealed result is not
+// redeemed, as the specification words it.
+const NOTHING_REDEEMS: &str = "No value: nothing in the Pipeline redeems the sealed result. Add a Cloud Request Engine with a License Key valid for Human Confidence, as the package documentation shows.";
+const NO_LICENSE_KEY: &str = "No value: the Cloud Request Engine has no License Key. Give it a License Key valid for Human Confidence.";
+const NO_TRANSACTION: &str = "No value: no transaction is kept for this page. Send the sealed result once, with its page id, to the server that served the page.";
+const NO_REQUEST: &str = "No value: the Cloud Request Engine made no request, because it is in a recovery period. Try again later.";
+const REQUEST_FAILED: &str = "No value: the request to the remote server failed or timed out. Check the connection to the remote server and try again.";
+const NOT_COVERED: &str = "No value: the License Key does not cover HumanConfidence. Use a License Key valid for Human Confidence.";
+const NO_HUMAN_CONFIDENCE: &str = "No value: the remote server returned no HumanConfidence. Check that the cloud endpoint supports Human Confidence.";
+const UNKNOWN_HUMAN_CONFIDENCE: &str = "No value: the remote server returned a HumanConfidence this package does not know. Update the package.";
+const NO_SOURCE: &str = "No value: the remote server returned a HumanConfidenceSource this package does not know. Update the package.";
+
+/// The remote server's null reason for a sealed result that expired, as a
+/// recorded answer gives it.
+const EXPIRED: &str =
+    "No value: the sealed result expired. Redeem it within 10 seconds of it being made.";
 
 /// A page the engine issued: its id, and the transaction its script URL
 /// carries to the remote server.
@@ -178,7 +200,9 @@ fn redeem(engine: &Arc<CloudRequestEngine>, page_id: &str, other: &[(&str, &str)
     process(engine, &evidence)
 }
 
-fn assert_medium_and_active(data: &FlowData, case: &str) {
+/// Assert the Properties of a sealed result that was not redeemed: Medium,
+/// and no source, with exactly `message`.
+fn assert_not_redeemed(data: &FlowData, case: &str, message: &str) {
     let properties = human_confidence(data).expect("the request carries a sealed result");
     assert_eq!(
         properties.human_confidence(),
@@ -187,36 +211,66 @@ fn assert_medium_and_active(data: &FlowData, case: &str) {
     );
     assert_eq!(
         properties.human_confidence_source(),
-        HumanConfidenceSource::Active,
+        &AspectPropertyValue::no_value(message),
         "{case}"
     );
 }
 
 #[test]
-fn a_sealed_result_that_redeems_gives_the_value_and_active() {
+fn a_sealed_result_that_redeems_gives_the_value_and_the_source_the_response_gives() {
     for (word, value) in [
         ("High", HumanConfidence::High),
         ("Medium", HumanConfidence::Medium),
         ("Low", HumanConfidence::Low),
     ] {
-        let cloud = Cloud::answering(200, &derived(&format!("\"{word}\"")));
-        let engine = licensed(&cloud);
-        let (id, transaction) = page(&engine);
-        let data = redeem(&engine, &id, &[]);
-        let properties = human_confidence(&data).unwrap();
-        assert_eq!(properties.human_confidence(), value, "{word}");
-        assert_eq!(
-            properties.human_confidence_source(),
-            HumanConfidenceSource::Active
-        );
-        assert!(data.errors().is_empty());
-        let request = &cloud.requests()[0];
-        assert_eq!(field(request, "humanconfidence"), [SEALED]);
-        assert_eq!(field(request, "transaction"), [transaction.as_str()]);
-        assert_eq!(field(request, "license"), [LICENSE_KEY]);
+        for (name, source) in [
+            ("Passive", HumanConfidenceSource::Passive),
+            ("Active", HumanConfidenceSource::Active),
+        ] {
+            let cloud = Cloud::answering(200, &derived_from(&format!("\"{word}\""), name));
+            let engine = licensed(&cloud);
+            let (id, transaction) = page(&engine);
+            let data = redeem(&engine, &id, &[]);
+            let properties = human_confidence(&data).unwrap();
+            assert_eq!(properties.human_confidence(), value, "{word}");
+            assert_eq!(
+                properties.human_confidence_source(),
+                &AspectPropertyValue::new(source),
+                "{word} {name}"
+            );
+            assert!(data.errors().is_empty());
+            let request = &cloud.requests()[0];
+            assert_eq!(field(request, "humanconfidence"), [SEALED]);
+            assert_eq!(field(request, "transaction"), [transaction.as_str()]);
+            assert_eq!(field(request, "license"), [LICENSE_KEY]);
+            assert!(
+                field(request, "humanconfidencepage").is_empty(),
+                "the page id is never sent"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_null_source_gives_the_remote_servers_reason_and_no_status_property() {
+    let cloud = Cloud::answering(
+        200,
+        &format!(
+            r#"{{"derived":{{"humanconfidence":"Medium","humanconfidencesource":null,
+            "humanconfidencesourcenullreason":"{EXPIRED}"}}}}"#
+        ),
+    );
+    let engine = licensed(&cloud);
+    let (id, _) = page(&engine);
+    let data = redeem(&engine, &id, &[]);
+    assert_not_redeemed(&data, "expired", EXPIRED);
+    assert!(data.errors().is_empty(), "{:?}", data.errors());
+    let cloud_data = data.get(CloudRequestEngine::DATA_KEY).unwrap();
+    for key in fiftyone_pipeline_core::ElementData::keys(cloud_data) {
         assert!(
-            field(request, "humanconfidencepage").is_empty(),
-            "the page id is never sent"
+            !key.to_ascii_lowercase().contains("redeem")
+                && !key.to_ascii_lowercase().contains("status"),
+            "no status Property: {key}"
         );
     }
 }
@@ -370,41 +424,84 @@ fn a_blank_human_confidence_is_not_a_sealed_result() {
         assert_eq!(properties.human_confidence(), HumanConfidence::Low);
         assert_eq!(
             properties.human_confidence_source(),
-            HumanConfidenceSource::Active
+            &AspectPropertyValue::new(HumanConfidenceSource::Active)
         );
     }
 }
 
 #[test]
-fn each_case_where_the_sealed_result_is_not_redeemed_gives_medium_and_active() {
-    let answers: Vec<(&str, Arc<Cloud>)> = vec![
-        ("the request fails or times out", Cloud::failing()),
-        ("a 500", Cloud::answering(500, r#"{"errors":["down"]}"#)),
+fn each_case_where_the_sealed_result_is_not_redeemed_gives_medium_and_no_source() {
+    let answers: Vec<(&str, Arc<Cloud>, &str)> = vec![
+        (
+            "the request fails or times out",
+            Cloud::failing(),
+            REQUEST_FAILED,
+        ),
+        (
+            "a 500",
+            Cloud::answering(500, r#"{"errors":["down"]}"#),
+            REQUEST_FAILED,
+        ),
         (
             "errors say the credential does not cover it",
             Cloud::answering(
                 200,
                 r#"{"errors":["HumanConfidence is not covered by this License Key."]}"#,
             ),
+            NOT_COVERED,
         ),
         (
             "no derived member",
             Cloud::answering(200, r#"{"device":{}}"#),
+            NO_HUMAN_CONFIDENCE,
         ),
         (
             "no humanconfidence",
             Cloud::answering(200, r#"{"derived":{}}"#),
+            NO_HUMAN_CONFIDENCE,
         ),
-        ("a null value", Cloud::answering(200, &derived("null"))),
-        ("Unknown", Cloud::answering(200, &derived("\"Unknown\""))),
-        ("another word", Cloud::answering(200, &derived("\"high\""))),
+        (
+            "a null value",
+            Cloud::answering(200, &derived("null")),
+            UNKNOWN_HUMAN_CONFIDENCE,
+        ),
+        (
+            "Unknown",
+            Cloud::answering(200, &derived("\"Unknown\"")),
+            UNKNOWN_HUMAN_CONFIDENCE,
+        ),
+        (
+            "another word",
+            Cloud::answering(200, &derived("\"high\"")),
+            UNKNOWN_HUMAN_CONFIDENCE,
+        ),
+        (
+            "a value that is not a string",
+            Cloud::answering(200, &derived("3")),
+            UNKNOWN_HUMAN_CONFIDENCE,
+        ),
+        (
+            "a value not High, Medium or Low and a source not Passive or Active",
+            Cloud::answering(200, &derived_from("\"Unknown\"", "Unknown")),
+            UNKNOWN_HUMAN_CONFIDENCE,
+        ),
+        (
+            "a source other than Passive or Active",
+            Cloud::answering(200, &derived_from("\"High\"", "passive")),
+            NO_SOURCE,
+        ),
+        (
+            "no source and no null reason",
+            Cloud::answering(200, r#"{"derived":{"humanconfidence":"High"}}"#),
+            NO_SOURCE,
+        ),
     ];
-    for (case, cloud) in answers {
+    for (case, cloud, reason) in answers {
         let engine = licensed(&cloud);
         let (id, _) = page(&engine);
         let data = redeem(&engine, &id, &[]);
         let errors = data.errors().len();
-        assert_medium_and_active(&data, case);
+        assert_not_redeemed(&data, case, reason);
         human_confidence(&data);
         assert_eq!(
             data.errors().len(),
@@ -428,14 +525,32 @@ fn each_case_where_the_sealed_result_is_not_redeemed_gives_medium_and_active() {
             .build(),
     );
     data.process().unwrap();
-    assert_medium_and_active(&data, "no cloud request engine");
+    assert_not_redeemed(&data, "no cloud request engine", NOTHING_REDEEMS);
+
+    // A Cloud Request Engine in the Pipeline whose answer the flow data
+    // doesn't hold yet, as an element before the engine reads it.
+    let cloud = Cloud::answering(200, &derived("\"High\""));
+    let engine = licensed(&cloud);
+    let (id, _) = page(&engine);
+    let unprocessed = pipeline(&engine).create_flow_data_with(
+        Evidence::builder()
+            .add(SEALED_RESULT_EVIDENCE, SEALED)
+            .add(PAGE_EVIDENCE, id.as_str())
+            .build(),
+    );
+    assert_not_redeemed(
+        &unprocessed,
+        "no answer from the engine yet",
+        NOTHING_REDEEMS,
+    );
+    assert!(cloud.requests().is_empty(), "the read makes no request");
 
     // An engine with no License Key, which leaves the sealed result out.
     let cloud = Cloud::answering(200, &derived("\"High\""));
     let engine = Arc::new(builder(&cloud).build().unwrap());
     let (id, _) = page(&engine);
     let data = redeem(&engine, &id, &[]);
-    assert_medium_and_active(&data, "no License Key");
+    assert_not_redeemed(&data, "no License Key", NO_LICENSE_KEY);
     assert!(field(&cloud.requests()[0], "humanconfidence").is_empty());
 
     // No transaction kept for the page: none issued, an id the engine never
@@ -462,7 +577,7 @@ fn each_case_where_the_sealed_result_is_not_redeemed_gives_medium_and_active() {
             ),
         ),
     ] {
-        assert_medium_and_active(&data, case);
+        assert_not_redeemed(&data, case, NO_TRANSACTION);
     }
     for request in &cloud.requests()[1..] {
         assert!(field(request, "humanconfidence").is_empty(), "{request:?}");
@@ -487,7 +602,86 @@ fn each_case_where_the_sealed_result_is_not_redeemed_gives_medium_and_active() {
         1,
         "the recovery period holds it back"
     );
-    assert_medium_and_active(&data, "recovery period");
+    assert_not_redeemed(&data, "recovery period", NO_REQUEST);
+
+    // Where more than one case is true, the first in the list gives the
+    // message: no transaction kept comes before no request made.
+    let data = redeem(&engine, "not-a-page", &[]);
+    assert_eq!(cloud.requests().len(), 1, "still held back");
+    assert_not_redeemed(&data, "no transaction in a recovery period", NO_TRANSACTION);
+
+    // And no License Key comes before no request made.
+    let cloud = Cloud::failing();
+    let engine = Arc::new(
+        builder(&cloud)
+            .failures_to_enter_recovery(1)
+            .build()
+            .unwrap(),
+    );
+    process(&engine, &[("header.user-agent", "agent")]);
+    let (id, _) = page(&engine);
+    let data = redeem(&engine, &id, &[]);
+    assert_eq!(
+        cloud.requests().len(),
+        1,
+        "the recovery period holds it back"
+    );
+    assert_not_redeemed(&data, "no License Key in a recovery period", NO_LICENSE_KEY);
+}
+
+#[test]
+fn a_failed_discovery_request_before_the_json_call_is_a_failed_request() {
+    // Built with no saved state and no recovery period, so each process
+    // retries discovery, which fails.
+    let cloud = Cloud::failing();
+    let engine = Arc::new(
+        CloudRequestEngine::builder()
+            .resource_key(RESOURCE_KEY)
+            .license_key(LICENSE_KEY)
+            .endpoint(ENDPOINT)
+            .http_client(cloud.clone())
+            .recovery_seconds(0.0)
+            .build()
+            .unwrap(),
+    );
+    let (id, _) = page(&engine);
+    let before = cloud.requests().len();
+    let data = redeem(&engine, &id, &[]);
+    assert!(cloud.requests().len() > before, "discovery was retried");
+    assert_not_redeemed(&data, "a failed discovery request", REQUEST_FAILED);
+
+    // No transaction kept still comes first.
+    let data = redeem(&engine, "not-a-page", &[]);
+    assert_not_redeemed(
+        &data,
+        "no transaction and a failed discovery",
+        NO_TRANSACTION,
+    );
+}
+
+#[test]
+fn discovery_held_back_by_a_recovery_period_is_no_request_made() {
+    // The two failed discovery requests at build open the recovery period.
+    let cloud = Cloud::failing();
+    let engine = Arc::new(
+        CloudRequestEngine::builder()
+            .resource_key(RESOURCE_KEY)
+            .license_key(LICENSE_KEY)
+            .endpoint(ENDPOINT)
+            .http_client(cloud.clone())
+            .failures_to_enter_recovery(1)
+            .build()
+            .unwrap(),
+    );
+    let (id, _) = page(&engine);
+    let before = cloud.requests().len();
+    let data = redeem(&engine, &id, &[]);
+    assert_eq!(
+        cloud.requests().len(),
+        before,
+        "the recovery period holds it back"
+    );
+    assert_not_redeemed(&data, "discovery in a recovery period", NO_REQUEST);
 }
 
 #[test]
@@ -643,6 +837,27 @@ fn a_sealed_result_redeems_through_fetch_on_an_asynchronous_client() {
 }
 
 #[test]
+fn an_asynchronous_client_processed_without_fetch_is_a_failed_request() {
+    // No recovery period: processing alone can't make the request.
+    let cloud = Cloud::answering(200, &derived("\"Low\""));
+    let engine = Arc::new(
+        CloudRequestEngine::builder()
+            .resource_key(RESOURCE_KEY)
+            .license_key(LICENSE_KEY)
+            .endpoint(ENDPOINT)
+            .async_http_client(Arc::new(AsyncCloud(cloud.clone())))
+            .set_state(state())
+            .build()
+            .unwrap(),
+    );
+    let (id, _) = page(&engine);
+    let data = redeem(&engine, &id, &[]);
+    assert!(cloud.requests().is_empty(), "no request was made");
+    assert!(!data.errors().is_empty(), "the engine records why");
+    assert_not_redeemed(&data, "processed without fetch", REQUEST_FAILED);
+}
+
+#[test]
 fn the_license_key_is_never_taken_from_evidence() {
     let cloud = Cloud::answering(200, &derived("\"High\""));
     let engine = licensed(&cloud);
@@ -674,7 +889,7 @@ fn derived_human_confidence_is_added_but_not_reported_missing() {
     let data = redeem(&engine, &id, &[]);
     assert_eq!(
         field(&cloud.requests()[0], "values"),
-        ["device.ismobile,derived.HumanConfidence"]
+        ["device.ismobile,derived.HumanConfidence,derived.HumanConfidenceSource"]
     );
     let warnings = data
         .get(CloudRequestEngine::DATA_KEY)
@@ -699,7 +914,51 @@ fn derived_human_confidence_is_added_but_not_reported_missing() {
     redeem(&engine, &id, &[]);
     assert_eq!(
         field(&cloud.requests()[0], "values"),
-        ["Derived.HumanConfidence"]
+        ["Derived.HumanConfidence,derived.HumanConfidenceSource"]
+    );
+    let cloud = Cloud::answering(200, &derived("\"High\""));
+    let engine = Arc::new(
+        builder(&cloud)
+            .license_key(LICENSE_KEY)
+            .values(["derived.humanconfidencesource", "derived.humanconfidence"])
+            .build()
+            .unwrap(),
+    );
+    let (id, _) = page(&engine);
+    redeem(&engine, &id, &[]);
+    assert_eq!(
+        field(&cloud.requests()[0], "values"),
+        ["derived.humanconfidencesource,derived.humanconfidence"]
+    );
+}
+
+#[test]
+fn the_added_source_is_not_reported_missing() {
+    // The response leaves out HumanConfidenceSource, which the configured
+    // list does not name, so nothing is reported.
+    let cloud = Cloud::answering(
+        200,
+        r#"{"device":{"ismobile":true},"derived":{"humanconfidence":"High"}}"#,
+    );
+    let engine = Arc::new(
+        builder(&cloud)
+            .license_key(LICENSE_KEY)
+            .values(["device.ismobile", "derived.HumanConfidence"])
+            .build()
+            .unwrap(),
+    );
+    let (id, _) = page(&engine);
+    let data = redeem(&engine, &id, &[]);
+    let warnings = data
+        .get(CloudRequestEngine::DATA_KEY)
+        .unwrap()
+        .warnings()
+        .join(" ");
+    assert!(
+        !warnings
+            .to_ascii_lowercase()
+            .contains("humanconfidencesource"),
+        "the added name is not reported: {warnings}"
     );
 }
 

@@ -62,7 +62,9 @@ use std::time::Duration;
 
 use fiftyone_pipeline_core::redact::redact;
 use worker::wasm_bindgen::JsValue;
-use worker::{AbortController, Delay, Fetch, Headers, Method, Request, RequestInit};
+use worker::{
+    AbortController, Delay, Fetch, Headers, Method, Request, RequestInit, RequestRedirect,
+};
 
 use crate::constants;
 use crate::engine::{encode_query_value, url_without_query};
@@ -140,6 +142,9 @@ async fn send(request: &CloudHttpRequest, timeout: Duration) -> Result<CloudHttp
             .map_err(|e| failed("build the request to", e))?;
     }
     init.with_headers(headers);
+    // A redirect is never followed. The answer comes back as it stands, and
+    // the engine treats it as a failed request.
+    init.with_redirect(RequestRedirect::Manual);
     let fetch = Fetch::Request(
         Request::new_with_init(&request.url, &init)
             .map_err(|e| failed("build the request to", e))?,

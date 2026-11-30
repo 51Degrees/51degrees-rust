@@ -1058,7 +1058,10 @@ mod tests {
 
     #[test]
     fn with_neither_human_confidence_member_a_message_says_none_was_returned() {
-        let message = Some("The remote server did not return a Human Confidence Value.");
+        let message = Some(
+            "No value: the remote server returned no Human Confidence Value. Check that the \
+             cloud endpoint supports Human Confidence.",
+        );
         for (status, body) in [
             (200, r#"{"context":"verified","status":"success"}"#),
             (

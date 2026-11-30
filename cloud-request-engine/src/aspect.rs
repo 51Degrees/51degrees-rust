@@ -150,6 +150,12 @@ pub fn aspect_values(portion: &Map<String, Value>) -> Vec<(&str, AspectValue<'_>
 /// [`NULL_REASON_SUFFIX`], else its entry in [`NULL_VALUE_REASONS`], each
 /// found in any letter case and holding text, else [`UNKNOWN_REASON`].
 pub fn null_reason(portion: &Map<String, Value>, name: &str) -> String {
+    given_null_reason(portion, name).unwrap_or_else(|| UNKNOWN_REASON.to_owned())
+}
+
+/// The reason the portion gives for the property `name` having no value,
+/// read as [`null_reason`] reads it, or `None` where it gives none.
+pub(crate) fn given_null_reason(portion: &Map<String, Value>, name: &str) -> Option<String> {
     field(portion, &format!("{name}{NULL_REASON_SUFFIX}"))
         .and_then(Value::as_str)
         .or_else(|| {
@@ -158,8 +164,7 @@ pub fn null_reason(portion: &Map<String, Value>, name: &str) -> String {
                 .and_then(|reasons| field(reasons, name))
                 .and_then(Value::as_str)
         })
-        .unwrap_or(UNKNOWN_REASON)
-        .to_owned()
+        .map(str::to_owned)
 }
 
 /// Whether an entry of a portion gives reasons rather than being a property,

@@ -22,8 +22,9 @@ The page shows three rows, one for each step.
    sent by a browser can be forged.
 2. **Active.** The page loads the 51Degrees client script, which runs the
    browser tests. They take a few seconds. When the script completes,
-   `HumanConfidenceSource` is `Active` and `HumanConfidence` holds a sealed
-   value. The browser can't read it or change it.
+   `HumanConfidenceSource` is `Active` where the browser ran the tests and
+   `Passive` where it couldn't, and `HumanConfidence` holds a sealed value
+   either way. The browser can't read it or change it.
 3. **Read.** When the server serves the page, it gives the page an id and
    keeps a transaction for it. The page loads the client script from an
    address that carries the transaction, so the sealed value is bound to
@@ -32,9 +33,11 @@ The page shows three rows, one for each step.
    as evidence through a Pipeline with the cloud request engine, which
    redeems the sealed value with the License Key and the kept transaction
    in its call to the cloud, and reads the two Properties with
-   `human_confidence`: `HumanConfidenceSource`, always `Active`, and
-   `HumanConfidence`, the level, or `Medium` where the sealed value wasn't
-   redeemed. A page id the server didn't give, or one already used, is not
+   `human_confidence`: `HumanConfidenceSource`, `Passive` or `Active` as
+   the cloud gives it, and `HumanConfidence`, the level. Where the sealed
+   value wasn't redeemed, `HumanConfidence` is `Medium` and
+   `HumanConfidenceSource` has no value, with a message that says why. A
+   page id the server didn't give, or one already used, is not
    redeemed. The example never redeems a sealed value itself.
 
 At startup the server checks the cloud's `accessibleproperties` for the
@@ -43,6 +46,22 @@ the page say so and link to
 [contact us](https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-human-confidence-examples-readme.md&utm_term=human-confidence).
 
 ## On your own page
+
+The page code always sends the sealed value to the server, whatever
+`HumanConfidenceSource` is, as the parameter `humanconfidence`, with the page
+id the server gave it as `humanconfidencepage`. It never reads
+`HumanConfidenceSource` to decide whether to send. These are the lines the
+page writes, with `PAGE` being the page id and `/active` the server's own
+address:
+
+```js
+fod.complete(function (data) {
+  var body = new URLSearchParams();
+  body.set("humanconfidence", data.derived.humanconfidence);
+  body.set("humanconfidencepage", PAGE);
+  fetch("/active", { method: "POST", body: body });
+});
+```
 
 Naming `HumanConfidence` makes the client script run the browser tests and
 send their answers with one more request, so its complete handlers run later
@@ -126,12 +145,15 @@ tests don't check it.
 ## What you should see
 
 1. The first row shows `Passive` and a level.
-2. After a few seconds, the second row shows `Active` and a sealed value.
-3. The third row shows `Active` and the level the server read.
+2. After a few seconds, the second row shows `Active`, or `Passive` where
+   the tests couldn't run, and a sealed value.
+3. The third row shows the source the cloud gave, `Passive` or `Active`,
+   and the level the server read, or, where the sealed value wasn't
+   redeemed, `Medium` and the message that says why.
 
-If the second row stays `Passive`, the browser tests didn't run. The cloud
-you're using may not have the tests yet, or the Resource Key may not
-include `HumanConfidenceSource`.
+If the second row shows `Passive`, the browser tests didn't run. The cloud
+you're using may not have the tests yet, or the page's policy may block
+them. The sealed value is sent to the server and read all the same.
 
 ## What a run costs
 

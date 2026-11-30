@@ -289,39 +289,76 @@ fn licensed(cloud: &Arc<Cloud>) -> (Arc<CloudRequestEngine>, String) {
 }
 
 #[test]
-fn a_sealed_result_that_redeems_gives_the_value_and_active() {
+fn a_sealed_result_that_redeems_gives_the_value_and_the_source_the_response_gives() {
     for word in ["High", "Medium", "Low"] {
-        let cloud = Cloud::answering(&format!(
-            r#"{{"derived":{{"humanconfidence":"{word}","humanconfidencesource":"Passive"}}}}"#
-        ));
-        let (engine, page) = licensed(&cloud);
-        let data = process(
-            &pipeline(&engine),
-            &[(SEALED_RESULT_EVIDENCE, SEALED), (PAGE_EVIDENCE, &page)],
-        );
-        assert_eq!(
-            read(&data),
-            [Ok(word.to_owned()), Ok("Active".to_owned())],
-            "{word}"
-        );
-        assert!(data.errors().is_empty(), "{:?}", data.errors());
+        for source in ["Passive", "Active"] {
+            let cloud = Cloud::answering(&format!(
+                r#"{{"derived":{{"humanconfidence":"{word}","humanconfidencesource":"{source}"}}}}"#
+            ));
+            let (engine, page) = licensed(&cloud);
+            let data = process(
+                &pipeline(&engine),
+                &[(SEALED_RESULT_EVIDENCE, SEALED), (PAGE_EVIDENCE, &page)],
+            );
+            assert_eq!(
+                read(&data),
+                [Ok(word.to_owned()), Ok(source.to_owned())],
+                "{word} {source}"
+            );
+            assert!(data.errors().is_empty(), "{:?}", data.errors());
+        }
     }
 }
 
+/// Why HumanConfidenceSource has no value where the response's
+/// humanconfidence is not High, Medium or Low.
+const UNKNOWN_HUMAN_CONFIDENCE: &str = "No value: the remote server returned a HumanConfidence this package does not know. Update the package.";
+
+/// The remote server's null reason for a sealed result that expired, as a
+/// recorded answer gives it.
+const EXPIRED: &str =
+    "No value: the sealed result expired. Redeem it within 10 seconds of it being made.";
+
 #[test]
-fn a_sealed_result_that_is_not_redeemed_gives_medium_and_active() {
+fn a_sealed_result_that_is_not_redeemed_gives_medium_and_no_source_with_the_reason() {
     let cases = [
         (
             "a value other than High, Medium or Low",
             Cloud::answering(r#"{"derived":{"humanconfidence":"Certain"}}"#),
+            UNKNOWN_HUMAN_CONFIDENCE,
         ),
         (
             "a held Property with no value",
             Cloud::answering(r#"{"derived":{"humanconfidence":null}}"#),
+            UNKNOWN_HUMAN_CONFIDENCE,
         ),
-        ("a failed request", Cloud::failing()),
+        (
+            "no humanconfidence",
+            Cloud::answering(r#"{"derived":{"humanconfidencesource":"Active"}}"#),
+            "No value: the remote server returned no HumanConfidence. Check that the cloud endpoint supports Human Confidence.",
+        ),
+        (
+            "the remote server's null reason for the source",
+            Cloud::answering(
+                &format!(
+                    r#"{{"derived":{{"humanconfidence":"Medium","humanconfidencesource":null,
+                    "humanconfidencesourcenullreason":"{EXPIRED}"}}}}"#
+                ),
+            ),
+            EXPIRED,
+        ),
+        (
+            "no source",
+            Cloud::answering(r#"{"derived":{"humanconfidence":"High"}}"#),
+            "No value: the remote server returned a HumanConfidenceSource this package does not know. Update the package.",
+        ),
+        (
+            "a failed request",
+            Cloud::failing(),
+            "No value: the request to the remote server failed or timed out. Check the connection to the remote server and try again.",
+        ),
     ];
-    for (case, cloud) in cases {
+    for (case, cloud, message) in cases {
         let (engine, page) = licensed(&cloud);
         let data = process(
             &pipeline(&engine),
@@ -329,7 +366,7 @@ fn a_sealed_result_that_is_not_redeemed_gives_medium_and_active() {
         );
         assert_eq!(
             read(&data),
-            [Ok("Medium".to_owned()), Ok("Active".to_owned())],
+            [Ok("Medium".to_owned()), Err(message.to_owned())],
             "{case}"
         );
         assert!(
@@ -348,7 +385,13 @@ fn a_sealed_result_that_is_not_redeemed_gives_medium_and_active() {
     );
     assert_eq!(
         read(&data),
-        [Ok("Medium".to_owned()), Ok("Active".to_owned())],
+        [
+            Ok("Medium".to_owned()),
+            Err(
+                "No value: no transaction is kept for this page. Send the sealed result once, with its page id, to the server that served the page."
+                    .to_owned()
+            )
+        ],
         "no transaction"
     );
 }
@@ -493,9 +536,9 @@ fn a_configuration_with_no_cloud_request_engine_makes_the_engine() {
     );
 }
 
-// Line 173 of Human Confidence: in a Pipeline with no Cloud Request Engine, a
-// request that carries a sealed result gives Medium and Active, and any
-// other request gives no value and the reason.
+// In a Pipeline with no Cloud Request Engine, a request that carries a
+// sealed result gives Medium and no source with the reason, and any other
+// request gives no value and the reason.
 
 /// Why neither Property has a value in a Pipeline with no Cloud Request
 /// Engine.
@@ -556,7 +599,7 @@ fn with_no_cloud_request_engine_a_request_with_no_sealed_result_gives_the_reason
 }
 
 #[test]
-fn with_no_cloud_request_engine_a_sealed_result_gives_medium_and_active() {
+fn with_no_cloud_request_engine_a_sealed_result_gives_medium_and_no_source() {
     let pipeline = without_request_engine();
     let mut data = pipeline.create_flow_data_with(
         Evidence::builder()
@@ -566,9 +609,40 @@ fn with_no_cloud_request_engine_a_sealed_result_gives_medium_and_active() {
     data.process().expect("nothing refuses to process");
     assert_eq!(
         read(&data),
-        [Ok("Medium".to_owned()), Ok("Active".to_owned())]
+        [Ok("Medium".to_owned()), Err(NOTHING_REDEEMS.to_owned())]
     );
     assert!(data.errors().is_empty(), "{:?}", data.errors());
+}
+
+/// Why HumanConfidenceSource has no value where nothing in the Pipeline
+/// redeems the sealed result.
+const NOTHING_REDEEMS: &str = "No value: nothing in the Pipeline redeems the sealed result. Add a Cloud Request Engine with a License Key valid for Human Confidence, as the package documentation shows.";
+
+#[test]
+fn a_sealed_result_read_before_the_cloud_request_engine_runs_is_not_redeemed() {
+    let cloud = Cloud::answering(
+        r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Passive"}}"#,
+    );
+    let (engine, page) = licensed(&cloud);
+    let derived = DerivedCloudEngine::builder()
+        .cloud_request_engine(engine.clone())
+        .build()
+        .unwrap();
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::new(derived))
+        .add_element(engine)
+        .suppress_process_exceptions(true)
+        .build()
+        .unwrap();
+    let data = process(
+        &pipeline,
+        &[(SEALED_RESULT_EVIDENCE, SEALED), (PAGE_EVIDENCE, &page)],
+    );
+    assert_eq!(
+        read(&data),
+        [Ok("Medium".to_owned()), Err(NOTHING_REDEEMS.to_owned())]
+    );
+    assert!(derived_errors(&data).is_empty(), "{:?}", data.errors());
 }
 
 #[test]

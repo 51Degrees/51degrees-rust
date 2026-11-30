@@ -52,7 +52,7 @@ use fiftyone_pipeline_engines::{
 };
 
 use crate::aspect::{aspect_response, aspect_values, AspectResponse, AspectValue};
-use crate::human_confidence::{human_confidence, SealedHumanConfidence};
+use crate::human_confidence::{has_request_engine, human_confidence, SealedHumanConfidence};
 use crate::CloudRequestEngine;
 
 /// The data key of the derived Properties, and the member of the cloud
@@ -78,6 +78,8 @@ pub struct DerivedData {
     base: AspectDataBase,
     /// The Properties held with no value, each with its message.
     no_values: MapElementData,
+    /// The two Properties of a request that carries a sealed result.
+    sealed: Option<SealedHumanConfidence>,
 }
 
 impl DerivedData {
@@ -85,6 +87,7 @@ impl DerivedData {
         Self {
             base: AspectDataBase::new(DERIVED_ELEMENT_DATA_KEY),
             no_values: MapElementData::new(),
+            sealed: None,
         }
     }
 
@@ -126,13 +129,34 @@ impl DerivedData {
             .insert(name, PropertyValue::String(message.into()));
     }
 
-    /// Set the two Properties of a request that carries a sealed result.
+    /// Set the two Properties of a request that carries a sealed result,
+    /// which a read gives in place of any the response's `derived` member
+    /// gave.
     fn set_sealed(&mut self, sealed: SealedHumanConfidence) {
-        self.insert(HUMAN_CONFIDENCE, sealed.human_confidence().as_str());
-        self.insert(
-            HUMAN_CONFIDENCE_SOURCE,
-            sealed.human_confidence_source().as_str(),
-        );
+        self.sealed = Some(sealed);
+    }
+
+    /// One of the two Properties of a request that carries a sealed result,
+    /// or `None` for any other Property or request.
+    fn sealed_property(
+        &self,
+        name: &str,
+    ) -> Option<std::result::Result<PropertyValue, NoValueError>> {
+        let sealed = self.sealed.as_ref()?;
+        if name.eq_ignore_ascii_case(HUMAN_CONFIDENCE) {
+            return Some(Ok(PropertyValue::String(
+                sealed.human_confidence().as_str().to_owned(),
+            )));
+        }
+        if name.eq_ignore_ascii_case(HUMAN_CONFIDENCE_SOURCE) {
+            return Some(match sealed.human_confidence_source() {
+                AspectPropertyValue::Value(source) => {
+                    Ok(PropertyValue::String(source.as_str().to_owned()))
+                }
+                AspectPropertyValue::NoValue { message } => Err(NoValueError::new(message.clone())),
+            });
+        }
+        None
     }
 }
 
@@ -140,6 +164,9 @@ impl ElementData for DerivedData {
     /// The Value, else the message of a Property held with no value, else
     /// the reason the Property is missing.
     fn get(&self, name: &str) -> std::result::Result<PropertyValue, NoValueError> {
+        if let Some(sealed) = self.sealed_property(name) {
+            return sealed;
+        }
         if let Some(value) = self.base.values().get_value(name) {
             return Ok(value.clone());
         }
@@ -152,14 +179,24 @@ impl ElementData for DerivedData {
     }
 
     fn has_property(&self, name: &str) -> bool {
-        self.base.values().get_value(name).is_some()
+        self.sealed_property(name).is_some()
+            || self.base.values().get_value(name).is_some()
             || self.no_values.get_value(name).is_some()
             || self.base.has_property(name)
     }
 
     fn keys(&self) -> Vec<String> {
         let mut keys = self.base.keys();
-        for key in self.no_values.keys() {
+        let sealed = self.sealed.is_some().then_some([
+            HUMAN_CONFIDENCE.to_lowercase(),
+            HUMAN_CONFIDENCE_SOURCE.to_lowercase(),
+        ]);
+        for key in self
+            .no_values
+            .keys()
+            .into_iter()
+            .chain(sealed.into_iter().flatten())
+        {
             if !keys.contains(&key) {
                 keys.push(key);
             }
@@ -382,19 +419,11 @@ const NO_REQUEST_ENGINE_MESSAGE: &str = "The Pipeline has no Cloud Request Engin
      HumanConfidence and HumanConfidenceSource have a value only on a request that carries a \
      sealed result. Add a Cloud Request Engine before the DerivedCloudEngine for other requests.";
 
-/// Whether the Pipeline processing `data` holds a Cloud Request Engine.
-fn has_request_engine(data: &FlowData) -> bool {
-    data.pipeline()
-        .flow_elements()
-        .iter()
-        .any(|element| element.data_key() == crate::constants::ELEMENT_DATA_KEY)
-}
-
 /// The derived data in a Pipeline with no Cloud Request Engine, as
 /// [Where the sealed result is not redeemed](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed)
-/// has it: nothing is redeemed, so a sealed result gives `Medium` and
-/// `Active`, and any other request gives the two Properties no value with
-/// the reason.
+/// has it: nothing is redeemed, so a sealed result gives `Medium` and no
+/// source, and any other request gives the two Properties no value, each
+/// with the message that says why.
 fn without_request_engine(sealed: Option<SealedHumanConfidence>) -> DerivedData {
     let mut derived = DerivedData::new();
     match sealed {
@@ -527,8 +556,8 @@ impl DerivedCloudEngineBuilder {
     /// Set the [`CloudRequestEngine`] whose response and property list the
     /// engine reads. Add the same request engine to the Pipeline before this
     /// engine. With none, the engine gives only HumanConfidence and
-    /// HumanConfidenceSource: `Medium` and `Active` on a request that carries
-    /// a sealed result, and no value with the reason on any other.
+    /// HumanConfidenceSource: `Medium` and no source on a request that
+    /// carries a sealed result, and no value with the reason on any other.
     pub fn cloud_request_engine(mut self, engine: Arc<CloudRequestEngine>) -> Self {
         self.request_engine = Some(engine);
         self
@@ -539,8 +568,8 @@ impl DerivedCloudEngineBuilder {
         if self.request_engine.is_none() {
             log::info!(
                 "The DerivedCloudEngine has no Cloud Request Engine, so it gives \
-                 HumanConfidence Medium and HumanConfidenceSource Active on a request that \
-                 carries a sealed result, and no other values."
+                 HumanConfidence Medium and HumanConfidenceSource no value on a request \
+                 that carries a sealed result, and no other values."
             );
         }
         let default_properties: Vec<PropertyMetaData> = [HUMAN_CONFIDENCE, HUMAN_CONFIDENCE_SOURCE]

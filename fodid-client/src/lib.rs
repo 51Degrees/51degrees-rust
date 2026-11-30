@@ -42,7 +42,7 @@
 //! A 51Did carries a creator context, being a record of the connection it
 //! was created on. Checking that the identifier is being presented from
 //! that same connection takes two steps, and the split exists so that the
-//! account's licence key never reaches the browser.
+//! account's license key never reaches the browser.
 //!
 //! 1. **The browser verifies.** The page calls the cloud's `verify-context`
 //!    (or `verify-full`) endpoint from the browser, so the cloud sees the
@@ -52,7 +52,7 @@
 //!    server.
 //! 2. **The server redeems.** The server calls [`DidClient::redeem`] with
 //!    the identifier it knows independently, the sealed result the browser
-//!    relayed, and the licence key only the server holds. The cloud opens
+//!    relayed, and the license key only the server holds. The cloud opens
 //!    the seal, confirms the result is for that identifier, is fresh and
 //!    has not been redeemed before, and answers with a [`RedeemResult`]
 //!    carrying the [`RedemptionOutcome`], the [`ContextOutcome`] and, for a
@@ -71,12 +71,19 @@
 //!
 //! A 51Did can carry a Human Confidence Value, being High, Medium or Low,
 //! or Absent where it carries none. The cloud gives the Value only to a call
-//! that presents a licence key valid for Human Confidence, whoever holds
+//! that presents a license key valid for Human Confidence, whoever holds
 //! that key, and never to the browser. [`RedeemResult::human_confidence`]
 //! reads it from a successful redemption, and
 //! [`DidClient::verify_detailed`] reads it from a signature check through
 //! the cloud. Any other call gets a reason in its place. A word this client
 //! does not know reads as Absent, never as a Value or as no answer.
+//!
+//! A sealed Human Confidence result a page hands its server is redeemed
+//! with [`HumanConfidenceClient::redeem`], the Human Confidence class
+//! library, where the server does not process the request through a
+//! Pipeline. It answers with the same [`RedemptionOutcome`], with
+//! HumanConfidence `Medium` wherever the outcome is not a success, and the
+//! [`HumanConfidenceSource`] only on a success.
 //!
 //! ## Signature checks without the cloud
 //!
@@ -117,9 +124,9 @@
 //! rustls that runs on a tokio runtime, which the builder uses when no
 //! transport is given.
 //!
-//! The licence key never travels in a URL, because a URL is written to
+//! The license key never travels in a URL, because a URL is written to
 //! access logs. The redeem call sends it in the form body, the detailed
-//! verify call sends it in the [`LICENCE_KEY_HEADER`] header, and the
+//! verify call sends it in the [`LICENSE_KEY_HEADER`] header, and the
 //! signing key fetch sends it in that header instead of putting the resource
 //! key in the route, which lets a server fetch the keys when its resource
 //! key is restricted to named web domains. A
@@ -137,9 +144,9 @@
 //! #     encoded_51did: &str,
 //! #     sealed_result: &str,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
-//! // One client for the process. The licence key stays on the server.
+//! // One client for the process. The license key stays on the server.
 //! let client = DidClient::builder("your-resource-key")
-//!     .licence_key("your-licence-key")
+//!     .license_key("your-license-key")
 //!     .http_client(transport)
 //!     .build()?;
 //!
@@ -164,7 +171,7 @@
 //!     }
 //!     other => { /* see ContextOutcome for the rest */ let _ = other; }
 //! }
-//! // With a licence key valid for Human Confidence, the Value the 51Did
+//! // With a license key valid for Human Confidence, the Value the 51Did
 //! // carries. None otherwise, with the reason.
 //! if let Some(value) = outcome.human_confidence() {
 //!     let _ = value;
@@ -178,6 +185,7 @@
 mod client;
 mod error;
 mod http;
+mod human_confidence;
 mod key;
 mod outcome;
 pub mod redact;
@@ -186,10 +194,17 @@ mod verify;
 
 pub use client::{
     DidClient, DidClientBuilder, CLOUD_ENDPOINT_VARIABLE, DEFAULT_ENDPOINT, KEY_CACHE_LIFETIME,
-    LICENCE_KEY_HEADER, MAXIMUM_ENCODED_LENGTH, USER_AGENT,
+    LICENSE_KEY_HEADER, MAXIMUM_ENCODED_LENGTH, USER_AGENT,
 };
+// The old name, deprecated, so code written against it still builds.
+#[allow(deprecated)]
+pub use client::LICENCE_KEY_HEADER;
 pub use error::{Error, Result};
 pub use http::{DidHttpClient, DidHttpRequest, DidHttpResponse, HttpMethod, LocalBoxFuture};
+pub use human_confidence::{
+    HumanConfidenceClient, HumanConfidenceClientBuilder, HumanConfidenceRedeemResult,
+    HumanConfidenceSource,
+};
 pub use key::{
     candidates_for_date, covers, in_force_at, merge_keys, parse_keys, DidPublicKey,
     BOUNDARY_TOLERANCE_MINUTES,

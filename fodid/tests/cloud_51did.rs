@@ -52,6 +52,13 @@
 //! in due course; they are validated when the key returns them and reported
 //! when it does not, so this test starts covering them automatically once a
 //! paid key is expanded for marketing.
+//!
+//! A resource key whose properties include HumanConfidence requests it on
+//! every call, and a call that requests HumanConfidence gets no 51Did on its
+//! first answer. Its 51Did comes on a later call that carries the browser
+//! test answers, which this test can't produce, so for such a key the test
+//! checks that the first answer carries no 51Did. A key that does not
+//! request HumanConfidence still gets its 51Did on the first call.
 
 use fodid::{FodId, IdType, Usage};
 
@@ -441,10 +448,73 @@ fn resource_key_returns_51did_for_supported_usages() {
     }
 }
 
+/// Whether `response` answers a call that requested HumanConfidence, being
+/// one whose `derived` member holds `humanconfidence`, with a value or
+/// without one. A resource key whose properties include HumanConfidence
+/// requests it on every call.
+fn requested_human_confidence(response: &serde_json::Value) -> bool {
+    response
+        .get("derived")
+        .and_then(|derived| derived.as_object())
+        .is_some_and(|derived| {
+            derived
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("humanconfidence"))
+        })
+}
+
+#[test]
+fn a_call_requested_human_confidence_where_derived_holds_it() {
+    for (body, requested) in [
+        (r#"{"derived":{"humanconfidence":"High"}}"#, true),
+        (
+            r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"x"}}"#,
+            true,
+        ),
+        (r#"{"derived":{"HumanConfidence":"Medium"}}"#, true),
+        (r#"{"derived":{"other":1}}"#, false),
+        (r#"{"fodid":{"idprobglobal":"x"}}"#, false),
+    ] {
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(requested_human_confidence(&response), requested, "{body}");
+    }
+}
+
+/// Assert that a call that requested HumanConfidence carried no 51Did. The
+/// cloud gives that call's 51Did on a later call that carries the browser
+/// test answers, and never holds that later call back, so the first call
+/// returns every other Property and no 51Did.
+fn assert_no_51did_before_the_browser_test_answers(label: &str, response: &serde_json::Value) {
+    if let Some(fodid) = response.get("fodid") {
+        for name in ["idprobglobal", "idproblic"] {
+            assert!(
+                string_field(fodid, name).is_none(),
+                "{label}: the call requested HumanConfidence, so its first answer \
+                 carries no 51Did, and {name} was returned"
+            );
+        }
+    }
+    eprintln!(
+        "{label}: the call requested HumanConfidence and its first answer carries \
+         no 51Did, as expected. The 51Did comes on a later call that carries the \
+         browser test answers, which a server-side test can't produce."
+    );
+}
+
 /// The usage check for one resource key.
 fn resource_key_returns_51did_for_supported_usages_with(resource_key: &str) {
     for usage in USAGES {
         let response = request_usage(resource_key, usage.name);
+
+        // A resource key whose properties include HumanConfidence requests it,
+        // so this first call gets no 51Did.
+        if requested_human_confidence(&response) {
+            assert_no_51did_before_the_browser_test_answers(
+                &format!("id.usage={}", usage.name),
+                &response,
+            );
+            continue;
+        }
 
         // The cloud groups 51Did properties under a 'fodid' element. It is
         // absent when the resource key does not include the fodid.* properties.
