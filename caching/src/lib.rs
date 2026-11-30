@@ -42,8 +42,9 @@
 //! cache is kept simple and predictable instead. The entries are split across a
 //! fixed number of shards, each a [`std::sync::Mutex`] around an
 //! insertion-ordered map, so concurrent requests contend on a lock only when
-//! they hash to the same shard. Memory use is bounded because each shard evicts
-//! its least-recently-used entry once full.
+//! they hash to the same shard. The shards' capacities add up to the size, so
+//! the cache never holds more entries than that, and each shard evicts its
+//! least-recently-used entry once full.
 //!
 //! ## The pieces
 //!
@@ -55,8 +56,8 @@
 //!   Engines cache their own concrete `Send + Sync + Clone` data, typically an
 //!   [`std::sync::Arc`] around an aspect-data struct, or the cloud JSON.
 //! - [`CacheBuilder`] applies the two tunables from the specification: the
-//!   total `size` (default 1000) and the `concurrency`, the number of shards
-//!   (default the CPU count).
+//!   total `size` (default 1000) and the `concurrency`, the most shards
+//!   (default the CPU count), capped at the integer square root of the size.
 
 // A warning in a documentation example is an error, as everywhere else.
 #![doc(test(attr(deny(warnings))))]
