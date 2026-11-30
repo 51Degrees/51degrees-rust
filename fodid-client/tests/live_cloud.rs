@@ -30,14 +30,10 @@
 //!
 //! 1. Create. The cloud `json` endpoint is asked for an identifier with
 //!    `id.usage=standard`, falling back to `non-marketing` for a key that
-//!    grants no marketing usage, which is what a free key does. A resource
-//!    key whose properties include HumanConfidence requests it. Where the
-//!    cloud also hands out the browser tests, such a call gets no identifier
-//!    on its first answer, because the cloud gives it on a later call that
-//!    carries the browser test answers. The test checks that, and then asks
-//!    with the license key alone, which requests no HumanConfidence, or
-//!    stops there where it has none. Where the cloud hands out no browser
-//!    tests, the identifier comes on the first call.
+//!    grants no marketing usage, which is what a free key does. The call
+//!    names the 51Did properties alone, so it requests no HumanConfidence
+//!    and the identifier comes on the first call. Where neither usage gives
+//!    one, the license key alone is asked.
 //! 2. Read it back. [`FodId::from_base64`] parses what the cloud returned.
 //! 3. Verify through the cloud, with [`DidClient::verify`].
 //! 4. Verify offline, with [`DidClient::verify_signature_detailed`], which
@@ -321,22 +317,20 @@ fn get_with(url: &str, headers: &[(&str, &str)], what: &str) -> String {
     }
 }
 
-/// What the cloud answered a call that asks for an identifier.
-struct Created {
-    /// The whole `fodid` member, or `None` when the response carries none.
-    fodid: Option<serde_json::Value>,
-    /// Whether the call requested HumanConfidence and was handed the browser
-    /// tests, as [`requested_human_confidence`] and [`handed_browser_tests`]
-    /// decide. Only then does the cloud hold its 51Did back.
-    waits_for_browser_tests: bool,
-}
+/// The 51Did properties a Resource Key call names. A call that names none
+/// requests every property the key carries, HumanConfidence among them where
+/// the key carries it, and the cloud gives such a call no 51Did until a later
+/// call carries the browser test answers, which this test can't make.
+const FODID_VALUES: &str = "fodid.idprobglobal,fodid.idproblic";
 
-/// Ask the cloud for an identifier at the given usage.
-fn create(resource_key: &str, usage: &str) -> Created {
+/// Ask the cloud for an identifier at the given usage, and return the whole
+/// `fodid` member, or `None` when the response carries none.
+fn create(resource_key: &str, usage: &str) -> Option<serde_json::Value> {
     let url = format!(
-        "{}json?resource={}&user-agent={}&client-ip={}&id.usage={}",
+        "{}json?resource={}&values={}&user-agent={}&client-ip={}&id.usage={}",
         endpoint(),
         encode(resource_key),
+        encode(FODID_VALUES),
         encode(USER_AGENT_EVIDENCE),
         encode(CLIENT_IP_EVIDENCE),
         encode(usage),
@@ -344,97 +338,11 @@ fn create(resource_key: &str, usage: &str) -> Created {
     let body = get(&url, "cloud json endpoint");
     let parsed: serde_json::Value =
         serde_json::from_str(&body).expect("the cloud json response should be JSON");
-    Created {
-        fodid: parsed.get("fodid").cloned(),
-        waits_for_browser_tests: requested_human_confidence(&parsed)
-            && handed_browser_tests(&parsed),
-    }
-}
-
-/// Whether `response` answers a call that requested HumanConfidence, being
-/// one whose `derived` member holds `humanconfidence`, with a value or
-/// without one. A resource key whose properties include HumanConfidence
-/// requests it on every call. Where the cloud also hands out the browser
-/// tests, such a call gets no 51Did on its first answer. The 51Did comes on
-/// a later call that carries the browser test answers, which the cloud never
-/// holds back, and which this test can't make.
-fn requested_human_confidence(response: &serde_json::Value) -> bool {
-    response
-        .get("derived")
-        .and_then(|derived| derived.as_object())
-        .is_some_and(|derived| {
-            derived
-                .keys()
-                .any(|name| name.eq_ignore_ascii_case("humanconfidence"))
-        })
-}
-
-/// Whether `response` hands out the browser tests, being a non-empty
-/// `browserderived.BrowserTestsJavaScript`, matched in any case. The cloud
-/// holds back the 51Did of a call that requested HumanConfidence only when
-/// it hands these out. Where it hands out none, the 51Did comes on the same
-/// call, as on a call that did not request HumanConfidence.
-fn handed_browser_tests(response: &serde_json::Value) -> bool {
-    response
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(element, _)| element.eq_ignore_ascii_case("browserderived"))
-        .filter_map(|(_, element)| element.as_object())
-        .flatten()
-        .any(|(name, value)| {
-            name.eq_ignore_ascii_case("browsertestsjavascript")
-                && value
-                    .as_str()
-                    .is_some_and(|script| !script.trim().is_empty())
-        })
-}
-
-#[test]
-fn the_browser_tests_are_handed_out_where_their_script_is_present() {
-    for (body, handed) in [
-        (
-            r#"{"browserderived":{"browsertestsjavascript":"run()"}}"#,
-            true,
-        ),
-        (
-            r#"{"BrowserDerived":{"BrowserTestsJavaScript":"run()"}}"#,
-            true,
-        ),
-        (r#"{"browserderived":{"browsertestsjavascript":""}}"#, false),
-        (
-            r#"{"browserderived":{"browsertestsjavascript":null,"browsertestsjavascriptnullreason":"x"}}"#,
-            false,
-        ),
-        (r#"{"derived":{"humanconfidence":"x"}}"#, false),
-    ] {
-        let response: serde_json::Value = serde_json::from_str(body).unwrap();
-        assert_eq!(handed_browser_tests(&response), handed, "{body}");
-    }
-}
-
-#[test]
-fn a_call_requested_human_confidence_where_derived_holds_it() {
-    for (body, requested) in [
-        (r#"{"derived":{"humanconfidence":"High"}}"#, true),
-        (
-            r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"x"}}"#,
-            true,
-        ),
-        (r#"{"derived":{"other":1}}"#, false),
-        (r#"{"fodid":{"idprobglobal":"x"}}"#, false),
-    ] {
-        let response: serde_json::Value = serde_json::from_str(body).unwrap();
-        assert_eq!(requested_human_confidence(&response), requested, "{body}");
-    }
+    parsed.get("fodid").cloned()
 }
 
 /// Ask the cloud for an identifier with the license key alone, naming the
-/// one property wanted, and return the whole `fodid` member. A resource key
-/// whose properties include Human Confidence gets no identifier from a call
-/// like this test's, because the cloud makes it on the call that carries the
-/// browser test answers. A license key alone gets only the properties named,
-/// so the call asks for no Human Confidence and the identifier is made.
+/// one property wanted, and return the whole `fodid` member.
 fn create_with_license(license: &str, usage: &str) -> Option<serde_json::Value> {
     let (url, headers) = license_request(license, usage);
     let body = get_with(&url, &headers, "cloud json endpoint");
@@ -681,50 +589,24 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
     // 1. Create. A key that grants no marketing usage refuses `standard`, so
     //    the test falls back to the usage every 51Did key grants.
     let mut usage = "standard";
-    let created = create(resource_key, usage);
-    let held_back = created.waits_for_browser_tests;
-    let Some(mut fodid) = created.fodid else {
+    let Some(mut fodid) = create(resource_key, usage) else {
         eprintln!(
             "this resource key carries no 51Did product, so the live 51Did \
              client test is skipped."
         );
         return;
     };
-    if held_back {
-        // A call that requests HumanConfidence and is handed the browser
-        // tests gets no 51Did on its first answer, whatever the usage. Its
-        // 51Did comes on a later call that carries the browser test answers,
-        // which this test can't make.
-        assert!(
-            first_identifier(&fodid).is_none(),
-            "the call requested HumanConfidence and was handed the browser tests, \
-             so its first answer carries no 51Did"
-        );
-        eprintln!(
-            "the resource key requests HumanConfidence and the cloud handed out the \
-             browser tests, so its first answer carries no 51Did, as expected."
-        );
-    } else if first_identifier(&fodid).is_none() {
+    if first_identifier(&fodid).is_none() {
         eprintln!(
             "no identifier at id.usage=standard ({}), retrying at non-marketing.",
             null_reasons(&fodid)
         );
         usage = "non-marketing";
-        fodid = create(resource_key, usage)
-            .fodid
-            .expect("the fodid member is present at non-marketing");
+        fodid = create(resource_key, usage).expect("the fodid member is present at non-marketing");
     }
     if first_identifier(&fodid).is_none() {
-        // The license key alone names only the property it asks for, so it
-        // requests no HumanConfidence and gets its 51Did on the first call.
+        // The license key alone, naming only the property it asks for.
         let Some(license) = &license else {
-            if held_back {
-                eprintln!(
-                    "no license key to ask without HumanConfidence, so the rest of \
-                     the live 51Did client test is skipped."
-                );
-                return;
-            }
             panic!(
                 "the cloud formed no identifier at either usage: {}",
                 null_reasons(&fodid)
