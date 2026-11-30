@@ -249,7 +249,10 @@ jobs:
       #    _51DEGREES_RESOURCE_KEY_BESPOKE, the key that carries every
       #    property, and skip when it is empty, which a secret that does
       #    not exist gives. The 51Did tests of fodid also run with
-      #    _51DEGREES_RESOURCE_KEY_BASIC when it is set.
+      #    _51DEGREES_RESOURCE_KEY_BASIC when it is set. They ask the staging
+      #    cloud that CLOUD_STAGING_ENDPOINT names, as the Cloud 51Did
+      #    workflow does, and every other live test asks the cloud
+      #    _51DEGREES_CLOUD_ENDPOINT names.
       - name: Cloud tests (with resource key when available)
         shell: pwsh
         env:
@@ -258,6 +261,8 @@ jobs:
           # The cloud service the tests ask. The run removes the name when the
           # variable is not set, so the tests ask the public one.
           _51DEGREES_CLOUD_ENDPOINT: ${{ vars._51DEGREES_CLOUD_ENDPOINT }}
+          # The staging cloud, which the 51Did tests of fodid ask.
+          CLOUD_STAGING_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
           _51DEGREES_PACKAGES: ${{ needs.plan.outputs.packages }}
           _51DEGREES_FODID: ${{ needs.plan.outputs.fodid }}
         run: |
@@ -268,6 +273,25 @@ jobs:
             Write-Host '::warning title=No resource key::_51DEGREES_RESOURCE_KEY_BESPOKE is not available, so the live cloud tests are skipped.'
             exit 0
           }
+          if ($env:_51DEGREES_FODID -eq 'true' -and -not $env:CLOUD_STAGING_ENDPOINT) {
+            Write-Host ('::error::CLOUD_STAGING_ENDPOINT is empty or missing. It ' +
+              'comes from the organization variable of the same name.')
+            exit 1
+          }
+          # fodid's live tests run on their own below, against the staging
+          # cloud, so they are left out of this run.
+          $packages = @($env:_51DEGREES_PACKAGES -split ' ' | Where-Object { $_ })
+          if ($env:_51DEGREES_FODID -eq 'true') {
+            if ($packages -contains '--workspace') {
+              $packages += '--exclude', 'fodid'
+            } else {
+              $named = @()
+              for ($i = 0; $i -lt $packages.Count; $i += 2) {
+                if ($packages[$i + 1] -ne 'fodid') { $named += $packages[$i], $packages[$i + 1] }
+              }
+              $packages = $named
+            }
+          }
           # Run ONLY the ignored tests of the members built: the live cloud tests
           # that make real calls to the 51Degrees cloud, so a failure here is a
           # real regression. Deliberately --ignored, not --include-ignored: the
@@ -276,10 +300,16 @@ jobs:
           # alongside the live cloud tests piled enough concurrent memory onto the
           # shared macOS runner to get the process OS-killed (SIGKILL). Running the
           # cloud tests alone keeps the coverage without the pileup.
-          cargo test @($env:_51DEGREES_PACKAGES -split ' ') -- --ignored --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # The cloud client's live tests need its opt-in feature.
+          # A run with no package left would test the whole workspace, so it
+          # is not made.
+          if ($packages) {
+            cargo test @packages -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          # fodid's live tests, the cloud client's among them with its opt-in
+          # feature, against the staging cloud.
           if ($env:_51DEGREES_FODID -eq 'true') {
+            $env:_51DEGREES_CLOUD_ENDPOINT = $env:CLOUD_STAGING_ENDPOINT
             cargo test -p fodid --all-features -- --ignored --nocapture
           }
 
