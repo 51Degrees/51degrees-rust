@@ -52,6 +52,13 @@
 //! in due course; they are validated when the key returns them and reported
 //! when it does not, so this test starts covering them automatically once a
 //! paid key is expanded for marketing.
+//!
+//! A resource key whose properties include HumanConfidence requests it on
+//! every call, and a call that requests HumanConfidence gets no 51Did on its
+//! first answer. Its 51Did comes on a later call that carries the browser
+//! test answers, which this test can't produce, so for such a key the test
+//! checks that the first answer carries no 51Did. A key that does not
+//! request HumanConfidence still gets its 51Did on the first call.
 
 use fodid::{FodId, IdType, Usage};
 
@@ -242,6 +249,36 @@ fn request_with(resource_key: &str, name: &str, value: &str) -> serde_json::Valu
     serde_json::from_str(&body).expect("cloud response should be JSON")
 }
 
+/// The License Key the consent strings are also sent with, alone. A
+/// Resource Key whose properties include HumanConfidence requests it on
+/// every call, so where the cloud hands out the browser tests its first
+/// answer carries no 51Did. A License Key alone requests only the
+/// properties it names.
+const LICENSE_KEY_ENV: &str = "_51DEGREES_LICENSE_KEY_51DID";
+
+/// The request header the cloud reads a License Key from, so the key never
+/// goes in the URL.
+const LICENSE_KEY_HEADER: &str = "X-51D-License-Key";
+
+/// The 51Did properties a License Key call names.
+const FODID_VALUES: &str = "fodid.idprobglobal,fodid.idproblic";
+
+/// As [`request_with`], with the License Key alone in place of a Resource
+/// Key, naming the 51Did properties.
+fn request_with_license(license: &str, name: &str, value: &str) -> serde_json::Value {
+    let body = ureq::get(&cloud_json_url())
+        .set(LICENSE_KEY_HEADER, license)
+        .query("values", FODID_VALUES)
+        .query("user-agent", USER_AGENT)
+        .query("client-ip", CLIENT_IP)
+        .query(name, value)
+        .call()
+        .unwrap_or_else(|e| panic!("cloud request for {name}={value} should succeed: {e}"))
+        .into_string()
+        .expect("cloud response should be readable");
+    serde_json::from_str(&body).expect("cloud response should be JSON")
+}
+
 /// A consent management platform sends an IAB TCF consent string and no usage
 /// of its own. The service decodes the string, decides the usage from the
 /// purposes it grants, and records in the identifier that it did so, which is
@@ -260,18 +297,39 @@ fn request_with(resource_key: &str, name: &str, value: &str) -> serde_json::Valu
 fn consent_string_sets_the_usage_is_indirect_bit() {
     for (key_name, resource_key) in resource_keys() {
         eprintln!("Consent strings with {key_name}.");
-        consent_string_sets_the_usage_is_indirect_bit_with(&resource_key);
+        consent_string_sets_the_usage_is_indirect_bit_with(|name, value| {
+            request_with(&resource_key, name, value)
+        });
+    }
+    // The License Key pass must prove the bit, because the Resource Key
+    // passes can't where the cloud holds the 51Did back.
+    let license = std::env::var(LICENSE_KEY_ENV)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(license) = license {
+        eprintln!("Consent strings with {LICENSE_KEY_ENV} alone.");
+        let proven = consent_string_sets_the_usage_is_indirect_bit_with(|name, value| {
+            request_with_license(&license, name, value)
+        });
+        assert!(
+            proven > 0,
+            "{LICENSE_KEY_ENV} alone returned no identifier for either consent string"
+        );
     }
 }
 
-/// The consent string check for one resource key.
-fn consent_string_sets_the_usage_is_indirect_bit_with(resource_key: &str) {
+/// The consent string check for one key, sending each request with
+/// `request`, and the number of identifiers whose bit it read.
+fn consent_string_sets_the_usage_is_indirect_bit_with(
+    request: impl Fn(&str, &str) -> serde_json::Value,
+) -> usize {
     let mut proven = 0;
     for (tc_string, expected) in CONSENT_STRINGS {
         // No id.usage is sent. A stated usage wins over a consent string, so
         // sending one would leave the bit clear and this would prove the
         // opposite of what it says.
-        let response = request_with(resource_key, "tcstring", tc_string);
+        let response = request("tcstring", tc_string);
 
         let Some(fodid) = response.get("fodid") else {
             eprintln!(
@@ -301,13 +359,14 @@ fn consent_string_sets_the_usage_is_indirect_bit_with(resource_key: &str) {
     // rather than leaving a pass to be read as proof.
     if proven == 0 {
         eprintln!(
-            "NOTHING PROVEN: this resource key returned no identifier for \
-             either consent string, so the usage is indirect bit was never \
-             read. Use a key entitled to the standard or personalized usage."
+            "NOTHING PROVEN: this key returned no identifier for either \
+             consent string, so the usage is indirect bit was never read. \
+             Use a key entitled to the standard or personalized usage."
         );
     } else {
         eprintln!("Usage is indirect read on {proven} identifier(s).");
     }
+    proven
 }
 
 /// Asserts that `base64` is a real 51Did: a signed OWID envelope whose payload
@@ -441,10 +500,120 @@ fn resource_key_returns_51did_for_supported_usages() {
     }
 }
 
+/// Whether `response` answers a call that requested HumanConfidence, being
+/// one whose `derived` member holds `humanconfidence`, with a value or
+/// without one. A resource key whose properties include HumanConfidence
+/// requests it on every call.
+fn requested_human_confidence(response: &serde_json::Value) -> bool {
+    response
+        .get("derived")
+        .and_then(|derived| derived.as_object())
+        .is_some_and(|derived| {
+            derived
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case("humanconfidence"))
+        })
+}
+
+#[test]
+fn a_call_requested_human_confidence_where_derived_holds_it() {
+    for (body, requested) in [
+        (r#"{"derived":{"humanconfidence":"High"}}"#, true),
+        (
+            r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"x"}}"#,
+            true,
+        ),
+        (r#"{"derived":{"HumanConfidence":"Medium"}}"#, true),
+        (r#"{"derived":{"other":1}}"#, false),
+        (r#"{"fodid":{"idprobglobal":"x"}}"#, false),
+    ] {
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(requested_human_confidence(&response), requested, "{body}");
+    }
+}
+
+/// Whether `response` hands out the browser tests, being a non-empty
+/// `browserderived.BrowserTestsJavaScript`, matched in any case. The cloud
+/// holds back the 51Did of a call that requested HumanConfidence only when
+/// it hands these out. Where it hands out none, the 51Did comes on the same
+/// call, as on a call that did not request HumanConfidence.
+fn handed_browser_tests(response: &serde_json::Value) -> bool {
+    response
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(element, _)| element.eq_ignore_ascii_case("browserderived"))
+        .filter_map(|(_, element)| element.as_object())
+        .flatten()
+        .any(|(name, value)| {
+            name.eq_ignore_ascii_case("browsertestsjavascript")
+                && value
+                    .as_str()
+                    .is_some_and(|script| !script.trim().is_empty())
+        })
+}
+
+#[test]
+fn the_browser_tests_are_handed_out_where_their_script_is_present() {
+    for (body, handed) in [
+        (
+            r#"{"browserderived":{"browsertestsjavascript":"run()"}}"#,
+            true,
+        ),
+        (
+            r#"{"BrowserDerived":{"BrowserTestsJavaScript":"run()"}}"#,
+            true,
+        ),
+        (r#"{"browserderived":{"browsertestsjavascript":""}}"#, false),
+        (
+            r#"{"browserderived":{"browsertestsjavascript":null,"browsertestsjavascriptnullreason":"x"}}"#,
+            false,
+        ),
+        (r#"{"derived":{"humanconfidence":"x"}}"#, false),
+    ] {
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(handed_browser_tests(&response), handed, "{body}");
+    }
+}
+
+/// Assert that a call that requested HumanConfidence and was handed the
+/// browser tests carried no 51Did. The cloud gives that call's 51Did on a
+/// later call that carries the browser test answers, and never holds that
+/// later call back, so the first call returns every other Property and no
+/// 51Did.
+fn assert_no_51did_before_the_browser_test_answers(label: &str, response: &serde_json::Value) {
+    if let Some(fodid) = response.get("fodid") {
+        for name in ["idprobglobal", "idproblic"] {
+            assert!(
+                string_field(fodid, name).is_none(),
+                "{label}: the call requested HumanConfidence and was handed the \
+                 browser tests, so its first answer carries no 51Did, and {name} \
+                 was returned"
+            );
+        }
+    }
+    eprintln!(
+        "{label}: the call requested HumanConfidence and its first answer carries \
+         no 51Did, as expected. The 51Did comes on a later call that carries the \
+         browser test answers, which a server-side test can't produce."
+    );
+}
+
 /// The usage check for one resource key.
 fn resource_key_returns_51did_for_supported_usages_with(resource_key: &str) {
     for usage in USAGES {
         let response = request_usage(resource_key, usage.name);
+
+        // A resource key whose properties include HumanConfidence requests
+        // it. Where the cloud hands out the browser tests as well, this first
+        // call gets no 51Did. Where it hands out none, the 51Did comes now.
+        if requested_human_confidence(&response) && handed_browser_tests(&response) {
+            assert_no_51did_before_the_browser_test_answers(
+                &format!("id.usage={}", usage.name),
+                &response,
+            );
+            continue;
+        }
 
         // The cloud groups 51Did properties under a 'fodid' element. It is
         // absent when the resource key does not include the fodid.* properties.
