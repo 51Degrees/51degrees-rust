@@ -10,16 +10,17 @@ name: Cloud 51Did Tests
 # resource key therefore needs a line here and in the tests as well as the
 # organization secret.
 #
-# The two tests cover different halves. fodid/tests/cloud_51did.rs creates an
-# identifier at each usage the key grants and checks it parses.
-# fodid-client/tests/live_cloud.rs takes the server side further, verifying
-# through the cloud and offline, sealing a creator context result and
-# redeeming it with the license key to read the nine factors. The service
-# only opens a sealed result for a license key of the account whose resource
-# key sealed it, so the test pairs _51DEGREES_RESOURCE_KEY_51DID with
-# _51DEGREES_LICENSE_KEY_51DID and runs the other keys with no license key. A
-# pass with no license key still passes, asserting the refusal the cloud gives
-# a caller who has none.
+# A call with a resource key is the browser's route, so its first answer
+# hands out the browser tests and carries no 51Did, and both tests check that
+# for every resource key. A 51Did is made on a call with
+# _51DEGREES_LICENSE_KEY_51DID, the license key of the account of
+# _51DEGREES_RESOURCE_KEY_51DID. fodid/tests/cloud_51did.rs makes one at each
+# usage the key grants and checks it parses. fodid-client/tests/live_cloud.rs
+# makes one as a server does, requesting HumanConfidence with the visitor's
+# ja4, h2 and client-ip, then verifies it through the cloud and offline,
+# seals a creator context result and redeems it with the license key to read
+# the nine factors. A pass with no license key stops after the browser
+# route's check.
 #
 # Both tests carry #[ignore] so a plain `cargo test` leaves them alone, which
 # is why the runs below pass --include-ignored. Each skips itself when no key
@@ -30,8 +31,7 @@ name: Cloud 51Did Tests
 #
 # The tests ask the staging cloud that the organization variable
 # CLOUD_STAGING_ENDPOINT names, because they check what the staging cloud
-# does. A call that requests HumanConfidence and is handed the browser tests
-# gets no 51Did on its first answer there.
+# does.
 #
 # The fodid and fodid-client crates are pure Rust, taking the OWID library as
 # copied source rather than through the -sys crates, so this needs none of the

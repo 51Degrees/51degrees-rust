@@ -53,8 +53,11 @@
 //! when it does not, so this test starts covering them automatically once a
 //! paid key is expanded for marketing.
 //!
-//! Every call names the 51Did properties alone, so no call requests
-//! HumanConfidence.
+//! A call with a Resource Key is the browser's route, so its first answer
+//! hands out the browser tests and carries no 51Did, which these tests check
+//! for every key, usage and consent string. A 51Did is made on a call with
+//! the License Key in `_51DEGREES_LICENSE_KEY_51DID` alone, and the usages
+//! and the consent strings are checked on that call.
 
 use fodid::{FodId, IdType, Usage};
 
@@ -230,8 +233,7 @@ fn request_usage(resource_key: &str, usage: &str) -> serde_json::Value {
     request_with(resource_key, "id.usage", usage)
 }
 
-/// The 51Did properties every call names, so no call requests
-/// HumanConfidence.
+/// The 51Did properties every call names.
 const FODID_VALUES: &str = "fodid.idprobglobal,fodid.idproblic";
 
 /// Calls the cloud JSON endpoint with one extra query parameter, naming the
@@ -291,18 +293,15 @@ fn request_with_license(license: &str, name: &str, value: &str) -> serde_json::V
 fn consent_string_sets_the_usage_is_indirect_bit() {
     for (key_name, resource_key) in resource_keys() {
         eprintln!("Consent strings with {key_name}.");
-        consent_string_sets_the_usage_is_indirect_bit_with(|name, value| {
-            request_with(&resource_key, name, value)
-        });
+        for (tc_string, expected) in CONSENT_STRINGS {
+            assert_browser_route(
+                &format!("{key_name}, consent string granting {expected:?}"),
+                &request_with(&resource_key, "tcstring", tc_string),
+                false,
+            );
+        }
     }
-    // The License Key pass must prove the bit, as a Resource Key whose
-    // product grants no marketing usage gets no identifier for either
-    // consent string.
-    let license = std::env::var(LICENSE_KEY_ENV)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    if let Some(license) = license {
+    if let Some(license) = license_key() {
         eprintln!("Consent strings with {LICENSE_KEY_ENV} alone.");
         let proven = consent_string_sets_the_usage_is_indirect_bit_with(|name, value| {
             request_with_license(&license, name, value)
@@ -484,24 +483,121 @@ fn string_field<'a>(element: &'a serde_json::Value, name: &str) -> Option<&'a st
         .filter(|s| !s.is_empty())
 }
 
-// Marked `#[ignore]` because it needs a cloud resource key and network access.
+// Marked `#[ignore]` because it needs cloud keys and network access.
 // Run it with `cargo test -p fodid --test cloud_51did -- --include-ignored`.
 #[test]
 #[ignore = "live cloud test: set a resource key and run with `--include-ignored` (see module docs)"]
-fn resource_key_returns_51did_for_supported_usages() {
+fn each_usage_gets_the_browser_tests_by_resource_key_and_a_51did_by_license_key() {
     for (key_name, resource_key) in resource_keys() {
         eprintln!("Usages with {key_name}.");
-        resource_key_returns_51did_for_supported_usages_with(&resource_key);
+        for usage in USAGES {
+            assert_browser_route(
+                &format!("{key_name}, id.usage={}", usage.name),
+                &request_usage(&resource_key, usage.name),
+                usage.required,
+            );
+        }
+    }
+    let Some(license) = license_key() else {
+        eprintln!("{LICENSE_KEY_ENV} is not set, so no 51Did is made for the usages.");
+        return;
+    };
+    eprintln!("Usages with {LICENSE_KEY_ENV} alone.");
+    usages_get_a_51did_with(|usage| request_with_license(&license, "id.usage", usage));
+}
+
+/// The License Key in [`LICENSE_KEY_ENV`], trimmed, or `None` when it is
+/// unset or blank.
+fn license_key() -> Option<String> {
+    std::env::var(LICENSE_KEY_ENV)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+/// Whether `response` hands out the browser tests, being a non-empty
+/// `browserderived.BrowserTestsJavaScript`, matched in any case.
+fn handed_browser_tests(response: &serde_json::Value) -> bool {
+    response
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(element, _)| element.eq_ignore_ascii_case("browserderived"))
+        .filter_map(|(_, element)| element.as_object())
+        .flatten()
+        .any(|(name, value)| {
+            name.eq_ignore_ascii_case("browsertestsjavascript")
+                && value
+                    .as_str()
+                    .is_some_and(|script| !script.trim().is_empty())
+        })
+}
+
+#[test]
+fn the_browser_tests_are_handed_out_where_their_script_is_present() {
+    for (body, handed) in [
+        (
+            r#"{"browserderived":{"browsertestsjavascript":"run()"}}"#,
+            true,
+        ),
+        (
+            r#"{"BrowserDerived":{"BrowserTestsJavaScript":"run()"}}"#,
+            true,
+        ),
+        (r#"{"browserderived":{"browsertestsjavascript":""}}"#, false),
+        (
+            r#"{"browserderived":{"browsertestsjavascript":null}}"#,
+            false,
+        ),
+        (r#"{"fodid":{"idprobglobal":"x"}}"#, false),
+    ] {
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(handed_browser_tests(&response), handed, "{body}");
     }
 }
 
-/// The usage check for one resource key.
-fn resource_key_returns_51did_for_supported_usages_with(resource_key: &str) {
+/// Assert that `response`, the first answer to a Resource Key call, hands
+/// out the browser tests and carries no 51Did. Where it carries the `fodid`
+/// member, a reason stands in place of the 51Did. Where it carries none, that
+/// is a failure only when `required`.
+fn assert_browser_route(label: &str, response: &serde_json::Value, required: bool) {
+    assert!(
+        handed_browser_tests(response),
+        "{label}: a Resource Key call is handed the browser tests"
+    );
+    let Some(fodid) = response.get("fodid") else {
+        assert!(!required, "{label}: the answer carries no fodid member");
+        eprintln!("{label}: no fodid member, as the key isn't entitled to it");
+        return;
+    };
+    for name in ["idprobglobal", "idproblic"] {
+        assert!(
+            string_field(fodid, name).is_none(),
+            "{label}: a Resource Key call's first answer carries no 51Did, and \
+             {name} was returned"
+        );
+    }
+    let reason = fodid
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| name.ends_with("nullreason"))
+        .find_map(|(_, value)| value.as_str().filter(|text| !text.is_empty()));
+    assert!(
+        reason.is_some(),
+        "{label}: the answer says why there is no 51Did: {fodid}"
+    );
+    eprintln!("{label}: the browser tests and no 51Did, as expected");
+}
+
+/// The usage check on the License Key's route, sending each request with
+/// `request`.
+fn usages_get_a_51did_with(request: impl Fn(&str) -> serde_json::Value) {
     for usage in USAGES {
-        let response = request_usage(resource_key, usage.name);
+        let response = request(usage.name);
 
         // The cloud groups 51Did properties under a 'fodid' element. It is
-        // absent when the resource key does not include the fodid.* properties.
+        // absent when the key's account does not include the fodid.* properties.
         let Some(fodid) = response.get("fodid") else {
             if usage.required {
                 let top_level = response
@@ -509,15 +605,15 @@ fn resource_key_returns_51did_for_supported_usages_with(resource_key: &str) {
                     .map(|o| o.keys().cloned().collect::<Vec<_>>().join(", "))
                     .unwrap_or_default();
                 panic!(
-                    "id.usage={}: response has no 'fodid' element; a resource key for \
-                     the 51Did tests must include the fodid.* properties. \
+                    "id.usage={}: response has no 'fodid' element; the key for the \
+                     51Did tests must include the fodid.* properties. \
                      Top-level elements returned: [{top_level}]",
                     usage.name
                 );
             }
             eprintln!(
                 "id.usage={}: no 'fodid' element returned (this marketing usage \
-                 becomes available once the resource key is expanded for it)",
+                 becomes available once the key is expanded for it)",
                 usage.name
             );
             continue;
@@ -541,7 +637,7 @@ fn resource_key_returns_51did_for_supported_usages_with(resource_key: &str) {
             }
             None => eprintln!(
                 "id.usage={}: no idprobglobal returned (becomes available once the \
-                 resource key is expanded for this marketing usage)",
+                 key is expanded for this marketing usage)",
                 usage.name
             ),
         }
