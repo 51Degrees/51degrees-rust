@@ -34,8 +34,14 @@ chrono.workspace = true
 # Compresses a data file the way the Distributor serves it, for the update
 # tests.
 flate2.workspace = true
+# The stand-in for the Distributor in the update tests gives the MD5 of
+# the data file it serves, as the Distributor does.
+md-5 = "0.10"
 
 [package.metadata.docs.rs]
 # Build the documentation on docs.rs with every feature enabled, so the
 # cloud, on-premise and optional paths are all documented.
 all-features = true
+
+[lints]
+workspace = true

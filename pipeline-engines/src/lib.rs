@@ -70,6 +70,8 @@
 //! that type and holds a [`fiftyone_caching::DataKeyedCache`] keyed by the
 //! engine's evidence. See [`AspectEngineBase`] for a complete worked example.
 
+// A warning in a documentation example is an error, as everywhere else.
+#![doc(test(attr(deny(warnings))))]
 #![warn(missing_docs)]
 
 mod aspect_data;
@@ -95,8 +97,8 @@ pub use aspect_engine::{
 pub use aspect_property_metadata::AspectPropertyMetaData;
 pub use aspect_property_value::{AspectPropertyValue, DEFAULT_NO_VALUE_MESSAGE};
 pub use data_file::{
-    AspectEngineDataFile, DataFileConfiguration, DataFileConfigurationBuilder,
-    DataUpdateUrlFormatter, FiftyOneUrlFormatter, DEFAULT_IDENTIFIER,
+    product_name, AspectEngineDataFile, DataFileConfiguration, DataFileConfigurationBuilder,
+    DataUpdateUrlFormatter, FiftyOneUrlFormatter, ProductFromFile, DEFAULT_IDENTIFIER,
     DEFAULT_MAX_RANDOMISATION_SECONDS, DEFAULT_POLLING_INTERVAL_SECONDS, DISTRIBUTOR_URL,
 };
 #[cfg(feature = "data-update")]

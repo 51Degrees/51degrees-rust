@@ -33,7 +33,16 @@ log = "0.4"
 # service as a time.
 chrono.workspace = true
 
+[dev-dependencies]
+# The stand-in for the Distributor in the update tests compresses the data
+# file and gives its MD5, as the Distributor does.
+flate2.workspace = true
+md-5 = "0.10"
+
 [package.metadata.docs.rs]
 # Build the documentation on docs.rs with every feature enabled, so the
 # cloud, on-premise and optional paths are all documented.
 all-features = true
+
+[lints]
+workspace = true
