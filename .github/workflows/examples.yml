@@ -45,7 +45,7 @@ jobs:
       # the -sys crates compile and, at cxx/data, the data repository that
       # links the data files the on-premise examples read, so the checkout is
       # recursive.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
           # The test step versions the crates from the release tags.
@@ -109,9 +109,12 @@ jobs:
           # test on the staging cloud expects to get no HumanConfidenceSource.
           _51DEGREES_RESOURCE_KEY_BASIC: ${{ secrets._51DEGREES_RESOURCE_KEY_BASIC }}
           # The staging cloud, and a Bespoke key it resolves, for the Human
-          # Confidence tests of the source and the passive level.
+          # Confidence tests of the source and the sealed result.
           CLOUD_STAGING_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
           RESOURCE_KEY_BESPOKE_STAGING: ${{ secrets.RESOURCE_KEY_BESPOKE_STAGING }}
+          # A License Key valid for Human Confidence, which the Human
+          # Confidence tests of a server's call present to the staging cloud.
+          _51DEGREES_LICENSE_KEY: ${{ secrets._51DEGREES_LICENSE_KEY_BESPOKE }}
           # The cloud service the tests ask. The run removes the name when the
           # variable is not set, so the tests ask the public one.
           _51DEGREES_CLOUD_ENDPOINT: ${{ vars._51DEGREES_CLOUD_ENDPOINT }}
@@ -130,12 +133,20 @@ jobs:
               "_51DEGREES_RESOURCE_KEY_BESPOKE not available to this workflow.")
             exit 1
           }
-          $staging = @('CLOUD_STAGING_ENDPOINT', 'RESOURCE_KEY_BESPOKE_STAGING',
-            '_51DEGREES_RESOURCE_KEY_BASIC') |
-            Where-Object { -not [Environment]::GetEnvironmentVariable($_) }
-          if ($staging) {
+          # Each name the staging tests read, with the organization secret or
+          # variable it comes from.
+          $staging = [ordered]@{
+            CLOUD_STAGING_ENDPOINT = 'CLOUD_STAGING_ENDPOINT'
+            RESOURCE_KEY_BESPOKE_STAGING = 'RESOURCE_KEY_BESPOKE_STAGING'
+            _51DEGREES_RESOURCE_KEY_BASIC = '_51DEGREES_RESOURCE_KEY_BASIC'
+            _51DEGREES_LICENSE_KEY = '_51DEGREES_LICENSE_KEY_BESPOKE'
+          }
+          $missing = @($staging.Keys |
+            Where-Object { -not [Environment]::GetEnvironmentVariable($_) } |
+            ForEach-Object { $staging[$_] })
+          if ($missing) {
             Write-Host ("::error title=Missing organization names::" +
-              "$($staging -join ', ') not available to this workflow, so " +
+              "$($missing -join ', ') not available to this workflow, so " +
               "the Human Confidence tests on the staging cloud would skip.")
             exit 1
           }
@@ -173,7 +184,7 @@ jobs:
       run:
         working-directory: examples
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
@@ -222,7 +233,7 @@ jobs:
       # crates compile the C sources in the cxx submodule. Its data
       # submodules are not needed, because the TAC file is fetched below. The
       # crates are versioned from the release tags.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: true
           fetch-depth: 0
@@ -235,7 +246,7 @@ jobs:
       # The suite targets net10.0, which the runner image is not guaranteed
       # to carry.
       - name: Install .NET SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
       # A pull request from a fork gets no secrets, so it skips with a warning.
