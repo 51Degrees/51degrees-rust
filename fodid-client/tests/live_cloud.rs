@@ -29,13 +29,13 @@
 //! covers the whole server-side sequence:
 //!
 //! 1. Create. A call to the cloud `json` endpoint with the resource key is
-//!    the browser's route, so its first answer hands out the browser tests
-//!    and carries no 51Did, which the test checks. The identifier is then
-//!    made on the server's route, a call with the license key alone that
-//!    requests HumanConfidence with the visitor's `ja4`, `h2` and
-//!    `client-ip`, at `id.usage=standard`, falling back to `non-marketing`
-//!    for a key that grants no marketing usage. A pass with no license key
-//!    stops after the first check.
+//!    the browser's route. Where the cloud hands out the browser tests, its
+//!    first answer carries no 51Did, which the test checks, and the
+//!    identifier is made on the server's route, a call with the license key
+//!    alone that requests HumanConfidence with the visitor's `ja4`, `h2` and
+//!    `client-ip`. Where it hands out none, the identifier comes on that
+//!    call. Each route asks at `id.usage=standard`, falling back to
+//!    `non-marketing` for a key that grants no marketing usage.
 //! 2. Read it back. [`FodId::from_base64`] parses what the cloud returned.
 //! 3. Verify through the cloud, with [`DidClient::verify`].
 //! 4. Verify offline, with [`DidClient::verify_signature_detailed`], which
@@ -58,26 +58,19 @@
 //! `_51DEGREES_RESOURCE_KEY_BASIC`. With none of them set the test says why
 //! and passes, so a run with no keys stays green.
 //!
-//! The license key decides how far step 6 goes. The pass with
-//! `_51DEGREES_RESOURCE_KEY_51DID` redeems with `_51DEGREES_LICENSE_KEY_51DID`,
-//! the license key of the same account, when it is set. The other two passes
-//! run with no license key.
-//!
-//! With no license key the cloud answers `unreadable`, which is the correct
-//! refusal and is asserted as such, because that is what a caller who forgot
-//! the license has to see. With one the redemption must read the sealed
-//! verdict, and the signature and every factor are checked. A supplied key
-//! that still answers `unreadable` fails the test, because the service only
-//! opens a sealed result for a license key of the account whose resource key
-//! sealed it, so the run was given a mismatched pair. A pass is given a
-//! license key only when it matches the resource key.
+//! The pass with `_51DEGREES_RESOURCE_KEY_51DID` is given
+//! `_51DEGREES_LICENSE_KEY_51DID`, the license key of the same account, when
+//! it is set, and runs every step. The other two passes run with no license
+//! key and stop once any identifier they were given is read back. The redemption must read the sealed verdict,
+//! and the signature and every factor are checked. A key that answers
+//! `unreadable` fails the test, because the service only opens a sealed
+//! result for a license key of the account whose resource key sealed it, so
+//! the run was given a mismatched pair.
 
 #![cfg(feature = "reqwest-client")]
 
 use fodid::FodId;
-use fodid_client::{
-    DidClient, HumanConfidence, RedemptionOutcome, SignatureCheck, SignatureOutcome,
-};
+use fodid_client::{DidClient, RedemptionOutcome, SignatureCheck, SignatureOutcome};
 
 /// The cloud the test runs against, overridden with
 /// `_51DEGREES_CLOUD_ENDPOINT` for a private deployment, exactly as the client
@@ -659,42 +652,58 @@ async fn creates_verifies_and_redeems_a_51did_against_the_live_cloud() {
 /// The whole sequence for one resource key, making the identifier and
 /// redeeming with `license` where there is one.
 async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Option<String>) {
-    // 1. Create. A Resource Key call is the browser's route, so its first
-    //    answer hands out the browser tests and carries no 51Did. A server
-    //    makes one with the license key instead, and a key that grants no
-    //    marketing usage refuses `standard`, so the test falls back to the
-    //    usage every 51Did key grants.
+    // 1. Create. A Resource Key call is the browser's route. Where the cloud
+    //    hands out the browser tests, its first answer carries no 51Did, and
+    //    the identifier is made on the server's route with the license key.
+    //    Where it hands out none, the identifier comes on that call. A key
+    //    that grants no marketing usage refuses `standard`, so each route
+    //    falls back to the usage every 51Did key grants.
     let response = create(resource_key, "standard");
-    if response.get("fodid").is_none() {
+    let Some(mut fodid) = response.get("fodid").cloned() else {
+        assert!(
+            license.is_none(),
+            "the pass with a license key is given a resource key that carries \
+             the 51Did product"
+        );
         eprintln!(
             "this resource key carries no 51Did product, so the live 51Did \
              client test is skipped."
         );
         return;
-    }
-    assert_browser_route(&response);
-    let Some(license) = license else {
-        eprintln!(
-            "no license key, so no 51Did can be made on the server's route and \
-             the rest of the live 51Did client test is skipped."
-        );
-        return;
     };
     let mut usage = "standard";
-    let mut fodid = serde_json::Value::Null;
-    for license_usage in ["standard", "non-marketing"] {
-        if let Some(made) = create_with_license(&license, license_usage) {
-            usage = license_usage;
-            fodid = made;
-            if first_identifier(&fodid).is_some() {
-                break;
+    if handed_browser_tests(&response) {
+        assert_browser_route(&response);
+        let Some(license) = &license else {
+            eprintln!(
+                "no license key, so no 51Did can be made on the server's route \
+                 and the rest of the live 51Did client test is skipped."
+            );
+            return;
+        };
+        for license_usage in ["standard", "non-marketing"] {
+            if let Some(made) = create_with_license(license, license_usage) {
+                usage = license_usage;
+                fodid = made;
+                if first_identifier(&fodid).is_some() {
+                    break;
+                }
             }
         }
+    } else if first_identifier(&fodid).is_none() {
+        eprintln!(
+            "no identifier at id.usage=standard ({}), retrying at non-marketing.",
+            null_reasons(&fodid)
+        );
+        usage = "non-marketing";
+        fodid = create(resource_key, usage)
+            .get("fodid")
+            .cloned()
+            .expect("the fodid member is present at non-marketing");
     }
     let (name, encoded) = first_identifier(&fodid).unwrap_or_else(|| {
         panic!(
-            "the cloud formed no identifier on the server's route at either \
-             usage: {}",
+            "the cloud formed no identifier at either usage: {}",
             null_reasons(&fodid)
         )
     });
@@ -710,6 +719,10 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
         !fod_id.match_key().is_empty(),
         "the parsed identifier carries a match key"
     );
+    let Some(license) = license else {
+        eprintln!("no license key, so the rest of the live 51Did client test is skipped.");
+        return;
+    };
 
     let client = DidClient::builder(resource_key.to_owned())
         .endpoint(endpoint())
@@ -728,11 +741,8 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
     );
 
     // 3a. Verify through the cloud with the detailed call, which sends the
-    //     license key. The identifier was made without the browser tests,
-    //     so it carries no Human Confidence Value. A service that predates
-    //     the Value sends no humanConfidence, and a current one sends Absent
-    //     to a license key valid for Human Confidence and a reason to any
-    //     other call.
+    //     license key. Whatever Human Confidence the answer carries is
+    //     printed, and a Value never comes with a reason for its absence.
     let answer = client
         .verify_detailed(&fod_id)
         .await
@@ -743,11 +753,8 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
         redact(answer.body())
     );
     assert!(
-        matches!(
-            answer.human_confidence(),
-            None | Some(HumanConfidence::Absent)
-        ),
-        "an identifier made without the browser tests carries no Value: {}",
+        answer.human_confidence().is_none() || answer.human_confidence_null_reason().is_none(),
+        "a Human Confidence Value comes with no null reason: {}",
         redact(answer.body())
     );
     eprintln!(
@@ -788,9 +795,8 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
         .await
         .unwrap_or_else(|e| panic!("the redeem call succeeds: {}", redacted(&e)));
 
-    // A supplied license key must read the result. Returning early on
-    // `unreadable` here once kept CI green while the readable verdict was
-    // never checked, so a mismatched pair is a failure, not a skip.
+    // The license key must read the result, so a mismatched pair is a
+    // failure.
     assert_ne!(
         outcome.outcome(),
         RedemptionOutcome::Unreadable,
@@ -842,11 +848,8 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
         redact(outcome.body())
     );
     assert!(
-        matches!(
-            outcome.human_confidence(),
-            None | Some(HumanConfidence::Absent)
-        ),
-        "an identifier made without the browser tests carries no Value: {}",
+        outcome.human_confidence().is_none() || outcome.human_confidence_null_reason().is_none(),
+        "a Human Confidence Value comes with no null reason: {}",
         redact(outcome.body())
     );
     eprintln!(

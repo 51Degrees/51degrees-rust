@@ -10,17 +10,18 @@ name: Cloud 51Did Tests
 # resource key therefore needs a line here and in the tests as well as the
 # organization secret.
 #
-# A call with a resource key is the browser's route, so its first answer
-# hands out the browser tests and carries no 51Did, and both tests check that
-# for every resource key. A 51Did is made on a call with
-# _51DEGREES_LICENSE_KEY_51DID, the license key of the account of
-# _51DEGREES_RESOURCE_KEY_51DID. fodid/tests/cloud_51did.rs makes one at each
-# usage the key grants and checks it parses. fodid-client/tests/live_cloud.rs
-# makes one as a server does, requesting HumanConfidence with the visitor's
-# ja4, h2 and client-ip, then verifies it through the cloud and offline,
-# seals a creator context result and redeems it with the license key to read
-# the nine factors. A pass with no license key stops after the browser
-# route's check.
+# A call with a resource key is the browser's route. Where the cloud hands
+# out the browser tests, as it does for a key whose properties include
+# HumanConfidence, both tests check that the answer carries no 51Did. Where
+# it hands out none, the 51Did comes on that call. A 51Did is also made on a
+# call with _51DEGREES_LICENSE_KEY_51DID, the license key of the account of
+# _51DEGREES_RESOURCE_KEY_51DID. fodid/tests/cloud_51did.rs checks a 51Did at
+# each usage the key grants. fodid-client/tests/live_cloud.rs makes one as a
+# server does where the resource key was handed the browser tests,
+# requesting HumanConfidence with the visitor's ja4, h2 and client-ip, then
+# verifies it through the cloud and offline, seals a creator context result
+# and redeems it with the license key to read the nine factors. A pass with
+# no license key stops once any identifier it was given is read back.
 #
 # Both tests carry #[ignore] so a plain `cargo test` leaves them alone, which
 # is why the runs below pass --include-ignored. Each skips itself when no key
