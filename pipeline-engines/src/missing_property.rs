@@ -32,9 +32,8 @@
 //! description. An aspect engine surfaces this through
 //! [`crate::AspectEngine::missing_property_reason`].
 //! [`crate::AspectEngine::property_missing_error`] builds an
-//! [`Error::PropertyMissing`](fiftyone_pipeline_core::Error::PropertyMissing)
-//! from the reason alone, so that error's text is the reason's general
-//! wording rather than the description.
+//! [`Error::MissingProperty`](fiftyone_pipeline_core::Error::MissingProperty)
+//! that carries both, and whose text is the description.
 //! [`missing_property_reason_for_engines`] resolves the reason across every
 //! engine that writes to one aspect data.
 //!

@@ -29,9 +29,11 @@ arc-swap.workspace = true
 # does nothing until the application installs a logger.
 log = "0.4"
 
-[dev-dependencies]
-# The data file date tests build and compare header dates.
+# The publish date read from a data file's header, given to the data update
+# service as a time.
 chrono.workspace = true
+
+[dev-dependencies]
 # The stand-in for the Distributor in the update tests compresses the data
 # file and gives its MD5, as the Distributor does.
 flate2.workspace = true

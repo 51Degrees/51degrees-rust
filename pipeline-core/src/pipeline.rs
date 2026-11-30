@@ -358,6 +358,7 @@ fn run_at_once(
 /// preserved as themselves.
 fn clone_error(error: &Error) -> Error {
     match error {
+        #[allow(deprecated)]
         Error::PropertyMissing {
             property,
             element_data_key,
@@ -366,6 +367,17 @@ fn clone_error(error: &Error) -> Error {
             property: property.clone(),
             element_data_key: element_data_key.clone(),
             reason: reason.clone(),
+        },
+        Error::MissingProperty {
+            property,
+            element_data_key,
+            reason,
+            description,
+        } => Error::MissingProperty {
+            property: property.clone(),
+            element_data_key: element_data_key.clone(),
+            reason: reason.clone(),
+            description: description.clone(),
         },
         Error::NoValue(no_value) => Error::NoValue(no_value.clone()),
         Error::PipelineConfiguration { message } => Error::PipelineConfiguration {
