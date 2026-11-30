@@ -7,7 +7,7 @@ console program, because the browser tests only run in a browser.
 
 | Example | Description |
 | --- | --- |
-| `human-confidence-web` | A demo web server that serves `assets/page.html`, asks the cloud for the passive level, and reads the two Properties the cloud request engine gives for the sealed active level. It uses axum and reqwest, as the other Rust web examples do. |
+| `human-confidence-web` | A demo web server that serves `assets/page.html`, asks the cloud for the passive result, and reads the two Properties the cloud request engine gives for the sealed active level. It uses axum and reqwest, as the other Rust web examples do. |
 
 ## The flow
 
@@ -16,10 +16,12 @@ The page shows three rows, one for each step.
 1. **Passive.** The server asks the cloud itself, sending the visitor's
    request headers and IP address. It passes on only the headers the cloud
    lists in its `evidencekeys`, so headers such as `Authorization` stay on
-   the server. The answer has `HumanConfidenceSource` set to `Passive` and
-   `HumanConfidence` set to a plain level, `High`, `Medium`, or `Low`. The
-   server asks for it rather than reading it from the page, because a level
-   sent by a browser can be forged.
+   the server. The call presents the Resource Key, so the cloud answers it
+   as it answers a browser. `HumanConfidence` is a sealed result, not a
+   level, and any source the cloud gives comes beside it. The server tells the page the result
+   is sealed and never shows it as a level. The server asks rather than
+   reading a level from the page, because a level sent by a browser can be
+   forged.
 2. **Active.** The page loads the 51Degrees client script, which runs the
    browser tests. They take a few seconds. When the script completes,
    `HumanConfidenceSource` is `Active` where the browser ran the tests and
@@ -134,9 +136,10 @@ in `_51DEGREES_RESOURCE_KEY_BESPOKE`, one checks that the key includes
 `HumanConfidenceSource` yet, so the other three ask the staging cloud that
 `CLOUD_STAGING_ENDPOINT` names, with the Bespoke key in
 `RESOURCE_KEY_BESPOKE_STAGING`, and skip when either is not set. Only CI sets
-those two names. They check that the demo's passive call answers a level,
-and that a passive call naming both properties answers
-`HumanConfidenceSource` as `Passive`. With a key outside the Bespoke product
+those two names. They check that a passive call naming both properties
+gets a sealed result, with any source given being `Passive` or `Active`,
+and that the demo's passive call shows that result as sealed, with no
+level. With a key outside the Bespoke product
 in `_51DEGREES_RESOURCE_KEY_BASIC`, the same call answers the source as
 null, with the reason. The
 active source comes back only to a browser that has run the tests, so these
@@ -144,7 +147,8 @@ tests don't check it.
 
 ## What you should see
 
-1. The first row shows `Passive` and a level.
+1. The first row shows the source the cloud gave, if any, and `sealed value`
+   in place of a level.
 2. After a few seconds, the second row shows `Active`, or `Passive` where
    the tests couldn't run, and a sealed value.
 3. The third row shows the source the cloud gave, `Passive` or `Active`,

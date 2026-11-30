@@ -26,7 +26,7 @@
 //!
 //! The production cloud does not serve `HumanConfidenceSource` yet, and
 //! answers a passive call with the level `Unknown`. So the tests of the
-//! source and of the passive level ask the staging cloud that
+//! source and of the sealed result ask the staging cloud that
 //! `CLOUD_STAGING_ENDPOINT` names, with the Bespoke key in
 //! `RESOURCE_KEY_BESPOKE_STAGING`, which the staging cloud resolves. Only CI
 //! sets those two names. A key outside the Bespoke product, in
@@ -34,13 +34,25 @@
 //! `HumanConfidenceSource` name the properties in the request, so the answer
 //! carries them whatever the key's own property list holds.
 //!
+//! The tests of a call through a server present the License Key in
+//! `_51DEGREES_LICENSE_KEY` to the staging cloud, through the cloud request
+//! engine, and request HumanConfidence. They skip when either name is not
+//! set.
+//!
 //! The test that the key includes `HumanConfidence` asks the cloud
 //! `_51DEGREES_CLOUD_ENDPOINT` names, or the default when it is unset, with
 //! the key that carries every property, in `_51DEGREES_RESOURCE_KEY_BESPOKE`.
 
 use std::net::SocketAddr;
 
-use human_confidence_examples::{api_from, app, has_human_confidence, Settings};
+use std::sync::Arc;
+use std::time::Duration;
+
+use fiftyone_cloud_request_engine::CloudRequestEngine;
+use fiftyone_pipeline_core::{Evidence, Pipeline};
+use human_confidence_examples::{
+    api_from, app, has_human_confidence, is_level, transport, Settings,
+};
 
 /// The staging cloud's API base, a name only CI sets.
 const STAGING_ENDPOINT_ENV_VAR: &str = "CLOUD_STAGING_ENDPOINT";
@@ -97,7 +109,7 @@ async fn passive_naming_the_properties(api: &str, resource_key: &str) -> serde_j
 
 #[tokio::test]
 #[ignore = "requires the staging cloud (set CLOUD_STAGING_ENDPOINT and RESOURCE_KEY_BESPOKE_STAGING)"]
-async fn the_bespoke_key_gets_the_source_passive() {
+async fn the_bespoke_key_gets_a_sealed_result() {
     let Some(api) = staging_api() else {
         eprintln!("skipping: {STAGING_ENDPOINT_ENV_VAR} is not set");
         return;
@@ -106,16 +118,22 @@ async fn the_bespoke_key_gets_the_source_passive() {
         eprintln!("skipping: {STAGING_RESOURCE_KEY_ENV_VAR} is not set");
         return;
     };
+    // A call that presents a Resource Key comes the browser's route, so
+    // HumanConfidence is a sealed result, never a level. The route decides
+    // the sealing, never the source, so a source given beside it is
+    // Passive or Active. Only the derived member is printed, never the key.
     let derived = passive_naming_the_properties(&api, &resource_key).await;
-    assert_eq!(
-        derived["humanconfidencesource"], "Passive",
-        "a request with no browser tests is passive, got {derived}"
-    );
-    let level = derived["humanconfidence"].as_str().unwrap_or_default();
+    let value = derived["humanconfidence"].as_str().unwrap_or_default();
     assert!(
-        ["High", "Medium", "Low"].contains(&level),
-        "the level was {level:?}"
+        !value.trim().is_empty() && !is_level(value),
+        "a Resource Key call gets a sealed result, got {derived}"
     );
+    if let Some(source) = derived["humanconfidencesource"].as_str() {
+        assert!(
+            ["Passive", "Active"].contains(&source),
+            "a source given with a sealed result is Passive or Active, got {derived}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -159,7 +177,7 @@ async fn the_key_carries_human_confidence() {
 
 #[tokio::test]
 #[ignore = "requires the staging cloud (set CLOUD_STAGING_ENDPOINT and RESOURCE_KEY_BESPOKE_STAGING)"]
-async fn the_demos_passive_call_answers_a_level() {
+async fn the_demos_passive_call_shows_a_sealed_result_as_no_level() {
     let Some(api) = staging_api() else {
         eprintln!("skipping: {STAGING_ENDPOINT_ENV_VAR} is not set");
         return;
@@ -195,11 +213,113 @@ async fn the_demos_passive_call_answers_a_level() {
         .await
         .unwrap();
     assert!(answer.get("error").is_none(), "the passive call failed");
-    // The demo names no properties, so the source is here only when the
-    // key's own property list brings it. The tests above name it.
-    let level = answer["humanConfidence"].as_str().unwrap_or_default();
+    // The demo's own call presents the Resource Key, so the cloud gives a
+    // sealed result, which the demo reports as sealed and never as a level.
+    // A source the cloud gives beside it is passed on as it is.
+    assert_eq!(answer["sealed"], true, "{answer}");
+    assert!(answer["humanConfidence"].is_null(), "{answer}");
+    if let Some(source) = answer["source"].as_str() {
+        assert!(["Passive", "Active"].contains(&source), "{answer}");
+    }
+}
+
+/// A JA4 fingerprint of the form a TLS terminator reports for a visitor.
+const VISITOR_JA4: &str = "t13d1516h2_8daaf6152771_02713d6af862";
+
+/// An HTTP/2 fingerprint of a visitor, being its SETTINGS, WINDOW_UPDATE,
+/// PRIORITY and pseudo-header order, separated by `|`.
+const VISITOR_H2: &str = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p";
+
+/// A public address for the visitor, which the cloud can look up.
+const VISITOR_IP: &str = "8.8.8.8";
+
+/// The `derived` member of the staging cloud's answer to a server's call,
+/// made by the cloud request engine, that presents the License Key and
+/// requests HumanConfidence. The visitor's `ja4`, `h2` and `client-ip` go
+/// as query evidence where `fingerprints` is set, and the engine sends each
+/// under that name. `None` where the staging cloud or the License Key is
+/// not set.
+async fn server_call(fingerprints: bool) -> Option<serde_json::Value> {
+    let Some(api) = staging_api() else {
+        eprintln!("skipping: {STAGING_ENDPOINT_ENV_VAR} is not set");
+        return None;
+    };
+    let Some(license_key) = examples_shared::license_key_from_env() else {
+        eprintln!(
+            "skipping: {} is not set",
+            examples_shared::LICENSE_KEY_ENV_VAR
+        );
+        return None;
+    };
+    let engine = Arc::new(
+        CloudRequestEngine::builder()
+            .license_key(license_key)
+            .values(["derived.HumanConfidence", "derived.HumanConfidenceSource"])
+            .endpoint(api)
+            .timeout(Duration::from_secs(10))
+            .async_http_client(transport())
+            .build_async()
+            .await
+            .expect("an engine authenticating on a License Key alone builds"),
+    );
+    let pipeline = Pipeline::builder()
+        .add_element(engine.clone())
+        .build()
+        .unwrap();
+    let mut evidence = Evidence::builder().add("header.user-agent", USER_AGENT);
+    if fingerprints {
+        evidence = evidence
+            .add("query.ja4", VISITOR_JA4)
+            .add("query.h2", VISITOR_H2)
+            .add("query.client-ip", VISITOR_IP);
+    }
+    let mut data = pipeline.create_flow_data_with(evidence.build());
+    engine.fetch(&mut data).await;
+    data.process().expect("the live request succeeds");
+    let cloud = data.get(CloudRequestEngine::DATA_KEY).unwrap();
+    let json = cloud.json_response().expect("a JSON response");
+    let body: serde_json::Value = serde_json::from_str(json).unwrap();
+    Some(body["derived"].clone())
+}
+
+/// A server's call that presents a License Key valid for Human Confidence,
+/// requests HumanConfidence and supplies the visitor's `ja4`, `h2` and
+/// `client-ip` gets the Value in the clear, with the source `Passive`.
+#[tokio::test]
+#[ignore = "requires the staging cloud and a License Key (set CLOUD_STAGING_ENDPOINT and _51DEGREES_LICENSE_KEY)"]
+async fn a_servers_call_with_the_three_fingerprints_gets_the_value_in_the_clear() {
+    let Some(derived) = server_call(true).await else {
+        return;
+    };
+    let value = derived["humanconfidence"].as_str().unwrap_or_default();
     assert!(
-        ["High", "Medium", "Low"].contains(&level),
-        "the level was {level:?}"
+        ["High", "Medium", "Low"].contains(&value),
+        "a call through a server gets the Value in the clear, got {derived}"
+    );
+    assert_eq!(
+        derived["humanconfidencesource"], "Passive",
+        "the Value is worked out from the three fingerprints, got {derived}"
+    );
+}
+
+/// The same call without `ja4`, `h2` and `client-ip` gets no Value, with the
+/// cloud's message that says why.
+#[tokio::test]
+#[ignore = "requires the staging cloud and a License Key (set CLOUD_STAGING_ENDPOINT and _51DEGREES_LICENSE_KEY)"]
+async fn a_servers_call_without_the_three_fingerprints_gets_no_value() {
+    let Some(derived) = server_call(false).await else {
+        return;
+    };
+    assert!(
+        derived
+            .get("humanconfidence")
+            .is_none_or(serde_json::Value::is_null),
+        "without the fingerprints there is no Value, got {derived}"
+    );
+    assert!(
+        derived["humanconfidencenullreason"]
+            .as_str()
+            .is_some_and(|reason| !reason.trim().is_empty()),
+        "the answer says why there is no Value, got {derived}"
     );
 }

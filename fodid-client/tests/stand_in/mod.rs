@@ -21,29 +21,19 @@
  * ********************************************************************* */
 
 //! A stand-in for the cloud on a local port, which answers every request
-//! with one scripted answer and keeps each request it was sent.
+//! with one scripted answer and keeps each request it was sent, as the
+//! text it read. Each test target that includes this module reads all of
+//! it, so a helper only one target needs belongs in that target.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-/// One request the stand-in received.
-// Several test targets include this module, and not all of them read
-// these fields.
-#[allow(dead_code)]
-#[derive(Debug, Clone)]
-pub struct Received {
-    /// The request line and headers, as sent.
-    pub head: String,
-    /// The body, as sent.
-    pub body: String,
-}
-
 /// A stand-in server running on a thread of its own.
 pub struct StandIn {
     /// Its API base, ending in `/api/v4/`.
     pub base: String,
-    received: Arc<Mutex<Vec<Received>>>,
+    received: Arc<Mutex<Vec<String>>>,
 }
 
 impl StandIn {
@@ -79,14 +69,14 @@ impl StandIn {
         Self { base, received }
     }
 
-    /// Every request received so far.
-    pub fn received(&self) -> Vec<Received> {
+    /// Every request received so far, each as its head and body as sent.
+    pub fn received(&self) -> Vec<String> {
         self.received.lock().unwrap().clone()
     }
 }
 
-/// Read one request's head and body from `stream`.
-fn read_request(stream: &mut std::net::TcpStream) -> Option<Received> {
+/// Read one request's head and body from `stream`, as one text.
+fn read_request(stream: &mut std::net::TcpStream) -> Option<String> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -105,42 +95,5 @@ fn read_request(stream: &mut std::net::TcpStream) -> Option<Received> {
         .unwrap_or(0);
     let mut body = vec![0u8; length];
     stream.read_exact(&mut body).ok()?;
-    Some(Received {
-        head,
-        body: String::from_utf8_lossy(&body).into_owned(),
-    })
-}
-
-/// The value of the form field `name` in a url-encoded body, decoded.
-#[allow(dead_code)]
-pub fn form_value(body: &str, name: &str) -> Option<String> {
-    body.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=')?;
-        (decode(key) == name).then(|| decode(value))
-    })
-}
-
-/// A url-encoded value, decoded.
-fn decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' if i + 2 < bytes.len() => {
-                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-                match u8::from_str_radix(hex, 16) {
-                    Ok(byte) => {
-                        out.push(byte);
-                        i += 2;
-                    }
-                    Err(_) => out.push(b'%'),
-                }
-            }
-            other => out.push(other),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    Some(head + &String::from_utf8_lossy(&body))
 }

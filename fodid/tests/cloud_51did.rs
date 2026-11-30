@@ -480,17 +480,63 @@ fn a_call_requested_human_confidence_where_derived_holds_it() {
     }
 }
 
-/// Assert that a call that requested HumanConfidence carried no 51Did. The
-/// cloud gives that call's 51Did on a later call that carries the browser
-/// test answers, and never holds that later call back, so the first call
-/// returns every other Property and no 51Did.
+/// Whether `response` hands out the browser tests, being a non-empty
+/// `browserderived.BrowserTestsJavaScript`, matched in any case. The cloud
+/// holds back the 51Did of a call that requested HumanConfidence only when
+/// it hands these out. Where it hands out none, the 51Did comes on the same
+/// call, as on a call that did not request HumanConfidence.
+fn handed_browser_tests(response: &serde_json::Value) -> bool {
+    response
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(element, _)| element.eq_ignore_ascii_case("browserderived"))
+        .filter_map(|(_, element)| element.as_object())
+        .flatten()
+        .any(|(name, value)| {
+            name.eq_ignore_ascii_case("browsertestsjavascript")
+                && value
+                    .as_str()
+                    .is_some_and(|script| !script.trim().is_empty())
+        })
+}
+
+#[test]
+fn the_browser_tests_are_handed_out_where_their_script_is_present() {
+    for (body, handed) in [
+        (
+            r#"{"browserderived":{"browsertestsjavascript":"run()"}}"#,
+            true,
+        ),
+        (
+            r#"{"BrowserDerived":{"BrowserTestsJavaScript":"run()"}}"#,
+            true,
+        ),
+        (r#"{"browserderived":{"browsertestsjavascript":""}}"#, false),
+        (
+            r#"{"browserderived":{"browsertestsjavascript":null,"browsertestsjavascriptnullreason":"x"}}"#,
+            false,
+        ),
+        (r#"{"derived":{"humanconfidence":"x"}}"#, false),
+    ] {
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(handed_browser_tests(&response), handed, "{body}");
+    }
+}
+
+/// Assert that a call that requested HumanConfidence and was handed the
+/// browser tests carried no 51Did. The cloud gives that call's 51Did on a
+/// later call that carries the browser test answers, and never holds that
+/// later call back, so the first call returns every other Property and no
+/// 51Did.
 fn assert_no_51did_before_the_browser_test_answers(label: &str, response: &serde_json::Value) {
     if let Some(fodid) = response.get("fodid") {
         for name in ["idprobglobal", "idproblic"] {
             assert!(
                 string_field(fodid, name).is_none(),
-                "{label}: the call requested HumanConfidence, so its first answer \
-                 carries no 51Did, and {name} was returned"
+                "{label}: the call requested HumanConfidence and was handed the \
+                 browser tests, so its first answer carries no 51Did, and {name} \
+                 was returned"
             );
         }
     }
@@ -506,9 +552,10 @@ fn resource_key_returns_51did_for_supported_usages_with(resource_key: &str) {
     for usage in USAGES {
         let response = request_usage(resource_key, usage.name);
 
-        // A resource key whose properties include HumanConfidence requests it,
-        // so this first call gets no 51Did.
-        if requested_human_confidence(&response) {
+        // A resource key whose properties include HumanConfidence requests
+        // it. Where the cloud hands out the browser tests as well, this first
+        // call gets no 51Did. Where it hands out none, the 51Did comes now.
+        if requested_human_confidence(&response) && handed_browser_tests(&response) {
             assert_no_51did_before_the_browser_test_answers(
                 &format!("id.usage={}", usage.name),
                 &response,

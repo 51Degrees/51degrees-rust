@@ -74,16 +74,6 @@ pub const USER_AGENT: &str = concat!("fodid-client/", env!("CARGO_PKG_VERSION"))
 /// URL is written to access logs.
 pub const LICENSE_KEY_HEADER: &str = "X-51D-License-Key";
 
-/// The old name of [`LICENSE_KEY_HEADER`], kept so code written against it
-/// still builds. It is marked deprecated:
-///
-/// ```compile_fail
-/// #![deny(deprecated)]
-/// let _ = fodid_client::LICENCE_KEY_HEADER;
-/// ```
-#[deprecated(note = "Use LICENSE_KEY_HEADER, the same header.")]
-pub const LICENCE_KEY_HEADER: &str = LICENSE_KEY_HEADER;
-
 /// The longest encoded value the client will parse or send.
 ///
 /// A guard against obviously malformed input, so the client does no work
@@ -1520,7 +1510,7 @@ mod tests {
             .expect("the client builds");
         assert!(client.has_licence_key());
         assert!(client.has_license_key());
-        assert_eq!(LICENCE_KEY_HEADER, LICENSE_KEY_HEADER);
+        assert_eq!(crate::LICENCE_KEY_HEADER, LICENSE_KEY_HEADER);
         client.public_keys().await.unwrap();
         assert_eq!(
             http.requests()[0].headers,

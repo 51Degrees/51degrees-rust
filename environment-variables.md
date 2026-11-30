@@ -26,7 +26,7 @@ example, sets them for the example.
 | Name | What it holds |
 | --- | --- |
 | `_51DEGREES_RESOURCE_KEY` | The Resource Key a cloud example reads. |
-| `_51DEGREES_LICENSE_KEY` | A 51Degrees License Key. The data file update examples and the 51Did demo read it, the shared fetch step reads it from its step's environment to download licensed data files, and one live test of the cloud request engine reads it. |
+| `_51DEGREES_LICENSE_KEY` | A 51Degrees License Key. The data file update examples and the 51Did demo read it, the shared fetch step reads it from its step's environment to download licensed data files, one live test of the cloud request engine reads it, and so do the Human Confidence examples' tests of a call through a server. |
 | `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one. Unset means the public service. A workflow that runs cloud tests or examples passes the organization variable of the same name from `vars.`. |
 | `_51DEGREES_DD_PATH` | The path of a Device Detection data file, for the tests and the examples. |
 | `_51DEGREES_IPI_PATH` | The path of an IP Intelligence data file, for the tests and the examples. An Enterprise file is given this way. |
@@ -88,7 +88,7 @@ the step runs reads it.
 
 | Name | What it holds |
 | --- | --- |
-| `CLOUD_STAGING_ENDPOINT` | An organization variable naming the staging cloud, the API base including `/api/v4/`. The production cloud does not serve `HumanConfidenceSource` yet, so the Human Confidence examples' tests of the source and of the passive level read the cloud from it, and skip without it. It has no default address. |
+| `CLOUD_STAGING_ENDPOINT` | An organization variable naming the staging cloud, the API base including `/api/v4/`. The production cloud does not serve `HumanConfidenceSource` yet, so the Human Confidence examples' tests on the staging cloud read the cloud from it, and skip without it. It has no default address. |
 | `LICENSE_KEY_V4TAC_IPIV4ENTERPRISE` | A License Key that carries the V4TAC and IPIV4Enterprise products, which the TAC and Enterprise data files need. The steps that fetch the TAC and Enterprise data files set `_51DEGREES_LICENSE_KEY` from it, and the steps that check it is there read it. |
 | `RESOURCE_KEY_BESPOKE_STAGING` | A Bespoke Resource Key the staging cloud resolves, which the Human Confidence examples' tests on the staging cloud read. |
 

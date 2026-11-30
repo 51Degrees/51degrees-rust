@@ -30,7 +30,7 @@ mod stand_in;
 use fodid_client::{
     Error, HumanConfidence, HumanConfidenceClient, HumanConfidenceSource, RedemptionOutcome,
 };
-use stand_in::{form_value, StandIn};
+use stand_in::StandIn;
 
 const LICENSE_KEY: &str = "LK-test-0000-ABCD";
 const SEALED: &str = "c2VhbGVkLXRlc3QtdmFsdWU=";
@@ -41,6 +41,44 @@ fn client(base: &str) -> HumanConfidenceClient {
         .endpoint(base)
         .build()
         .expect("the client builds")
+}
+
+/// The body of a request the stand-in received.
+fn body_of(request: &str) -> &str {
+    request.split_once("\r\n\r\n").map_or("", |(_, body)| body)
+}
+
+/// The value of the form field `name` in a url-encoded body, decoded.
+fn form_value(body: &str, name: &str) -> Option<String> {
+    body.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (decode(key) == name).then(|| decode(value))
+    })
+}
+
+/// A url-encoded value, decoded.
+fn decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        i += 2;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            other => out.push(other),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Fail where `text` holds any run of four characters of `secret`.
@@ -74,9 +112,9 @@ async fn one_post_to_hc_redeem_carries_every_input_in_the_body() {
 
     let received = cloud.received();
     assert_eq!(received.len(), 1, "one request");
-    let request_line = received[0].head.lines().next().unwrap().to_owned();
+    let request_line = received[0].lines().next().unwrap().to_owned();
     assert_eq!(request_line, "POST /api/v4/hc/redeem HTTP/1.1");
-    let body = &received[0].body;
+    let body = body_of(&received[0]);
     assert_eq!(form_value(body, "sealedResult").as_deref(), Some(SEALED));
     assert_eq!(
         form_value(body, "transaction").as_deref(),
@@ -100,7 +138,8 @@ async fn a_passive_success_gives_passive() {
         Some(HumanConfidenceSource::Passive)
     );
     // With no transaction, the field is sent empty.
-    let body = &cloud.received()[0].body;
+    let received = cloud.received();
+    let body = body_of(&received[0]);
     assert_eq!(form_value(body, "transaction").as_deref(), Some(""));
 }
 

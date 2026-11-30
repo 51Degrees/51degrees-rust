@@ -30,6 +30,9 @@
 //!    request headers and IP address, and reads `HumanConfidenceSource` and
 //!    `HumanConfidence` from the answer. The server asks rather than reading
 //!    a level from the page, because a level a browser sends can be forged.
+//!    The call presents the Resource Key, so the cloud answers it as it
+//!    answers a browser, with a sealed result. The page is
+//!    told the result is sealed, and is never shown it as a level.
 //! 2. Active. The page loads the 51Degrees client script. When it completes,
 //!    `HumanConfidenceSource` is `Active` and `HumanConfidence` holds a
 //!    sealed value the browser can't read or change.
@@ -155,6 +158,13 @@ impl AsyncCloudHttpClient for Transport {
             })
         })
     }
+}
+
+/// The transport the demo gives the cloud request engine, over a reqwest
+/// client that never follows a redirect, for a caller that builds an engine
+/// of its own.
+pub fn transport() -> Arc<dyn AsyncCloudHttpClient> {
+    Arc::new(Transport(client()))
 }
 
 /// The API base from the value of `_51DEGREES_CLOUD_ENDPOINT`, with exactly
@@ -364,10 +374,22 @@ async fn ask_passive(
     }
     let parsed: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let derived = &parsed["derived"];
+    let value = derived["humanconfidence"].as_str();
+    // A call that presents the Resource Key gets a sealed result, which is
+    // not a level, so it is reported as sealed and its text stays here.
+    let sealed = value.is_some_and(|value| !value.trim().is_empty() && !is_level(value));
     Ok(json!({
         "source": derived["humanconfidencesource"].as_str(),
-        "humanConfidence": derived["humanconfidence"].as_str(),
+        "humanConfidence": value.filter(|value| is_level(value)),
+        "sealed": sealed,
     }))
+}
+
+/// Whether `value` is a level HumanConfidence can have in the clear, being
+/// one of the values the cloud request engine reads it as. Any other text,
+/// such as a sealed result, is not a level.
+pub fn is_level(value: &str) -> bool {
+    ["High", "Medium", "Low", "Unknown"].contains(&value)
 }
 
 /// Active. The page sends its sealed value as `humanconfidence` and its page

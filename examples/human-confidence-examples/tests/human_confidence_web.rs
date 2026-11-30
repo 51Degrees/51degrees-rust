@@ -60,6 +60,9 @@ struct Cloud {
     has_property: bool,
     /// Answer the passive call as for a key without the properties.
     no_source: bool,
+    /// Answer the passive call with a sealed result and no source, as the
+    /// cloud answers a call that presents a Resource Key.
+    passive_sealed: bool,
     /// Refuse the License Key at discovery, naming it, as a service does.
     refuse_license: bool,
 }
@@ -135,6 +138,16 @@ async fn json(
     }
     assert_eq!(file, format!("{RESOURCE_KEY}.json"));
     *cloud.passive.lock().unwrap() = Some(form);
+    if cloud.passive_sealed {
+        return Json(serde_json::json!({
+            "derived": {
+                "humanconfidence": SEALED_PASSIVE,
+                "humanconfidencesource": null,
+                "humanconfidencesourcenullreason": "The value is sealed."
+            }
+        }))
+        .into_response();
+    }
     if cloud.no_source {
         return Json(serde_json::json!({
             "derived": {
@@ -378,6 +391,38 @@ async fn passive_without_the_source_reports_none() {
     );
 }
 
+/// A sealed result, as the cloud gives one to a Resource Key call.
+const SEALED_PASSIVE: &str = "c2VhbGVkLXBhc3NpdmUtcmVzdWx0";
+
+#[tokio::test]
+async fn passive_shows_a_sealed_result_as_sealed_and_never_as_a_level() {
+    let (_, base) = demo(Cloud {
+        passive_sealed: true,
+        ..with_property()
+    })
+    .await;
+    let answer: serde_json::Value = reqwest::Client::new()
+        .get(format!("{base}passive"))
+        .header("User-Agent", "test-agent")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(answer.get("error").is_none(), "the passive call failed");
+    assert_eq!(answer["sealed"], true, "{answer}");
+    assert!(
+        answer["humanConfidence"].is_null(),
+        "a sealed result is not a level: {answer}"
+    );
+    assert!(answer["source"].is_null(), "no source is made up: {answer}");
+    assert!(
+        !answer.to_string().contains(SEALED_PASSIVE),
+        "the page has no use for the sealed text: {answer}"
+    );
+}
+
 /// The client script's address and the page id the demo put in a page.
 fn script_and_page(page: &str) -> (String, String) {
     let value = |name: &str| {
@@ -431,7 +476,8 @@ fn sealed_answer(level: &str, source: &str) -> &'static str {
 }
 
 /// The cloud's null reason for a sealed value that expired.
-const EXPIRED_REASON: &str = "No value: the sealed result expired. Redeem it within 10 seconds of it being made.";
+const EXPIRED_REASON: &str =
+    "No value: the sealed result expired. Redeem it within 10 seconds of it being made.";
 
 /// A json answer for a sealed value that did not redeem, as the cloud
 /// gives it, with a null source and the reason for the status.
@@ -529,11 +575,7 @@ async fn active_shows_the_two_properties_the_package_gives() {
 #[tokio::test]
 async fn a_sealed_value_that_did_not_redeem_shows_medium_and_no_source() {
     for (status, body, message) in [
-        (
-            200,
-            EXPIRED,
-            EXPIRED_REASON,
-        ),
+        (200, EXPIRED, EXPIRED_REASON),
         (
             200,
             r#"{"derived":{"humanconfidence":null}}"#,
@@ -567,7 +609,7 @@ async fn a_page_the_server_did_not_give_or_already_used_is_not_redeemed() {
     .await;
     assert_eq!(
         read_active(&base, "sealed-value", "made-up").await,
-        medium_and_no_source(&no_transaction)
+        medium_and_no_source(no_transaction)
     );
     assert!(
         cloud.redeem.lock().unwrap().is_none(),
@@ -579,7 +621,7 @@ async fn a_page_the_server_did_not_give_or_already_used_is_not_redeemed() {
     *cloud.redeem.lock().unwrap() = None;
     assert_eq!(
         read_active(&base, "sealed-value", &page_id).await,
-        medium_and_no_source(&no_transaction),
+        medium_and_no_source(no_transaction),
         "a page's transaction is used once"
     );
     assert!(cloud.redeem.lock().unwrap().is_none());

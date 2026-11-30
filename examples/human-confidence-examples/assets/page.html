@@ -97,6 +97,11 @@
         return;
       }
       show("passive-source", answer.source || "not returned", NONE);
+      if (answer.sealed) {
+        // A sealed result is not a level. Only a server redeems one.
+        show("passive-level", "sealed value", NONE);
+        return;
+      }
       show("passive-level", answer.humanConfidence || "not returned",
         levelClass(answer.humanConfidence));
     })

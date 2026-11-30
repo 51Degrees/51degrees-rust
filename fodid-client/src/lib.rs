@@ -196,9 +196,6 @@ pub use client::{
     DidClient, DidClientBuilder, CLOUD_ENDPOINT_VARIABLE, DEFAULT_ENDPOINT, KEY_CACHE_LIFETIME,
     LICENSE_KEY_HEADER, MAXIMUM_ENCODED_LENGTH, USER_AGENT,
 };
-// The old name, deprecated, so code written against it still builds.
-#[allow(deprecated)]
-pub use client::LICENCE_KEY_HEADER;
 pub use error::{Error, Result};
 pub use http::{DidHttpClient, DidHttpRequest, DidHttpResponse, HttpMethod, LocalBoxFuture};
 pub use human_confidence::{
@@ -215,6 +212,18 @@ pub use outcome::{
 };
 pub use redeem::RedeemResult;
 pub use verify::VerifyAnswer;
+
+/// The old name of [`LICENSE_KEY_HEADER`], kept so code written against it
+/// still builds. It is defined here, not in the client module, because a
+/// `pub use` of a deprecated item is itself a use of it. It is marked
+/// deprecated:
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// let _ = fodid_client::LICENCE_KEY_HEADER;
+/// ```
+#[deprecated(note = "Use LICENSE_KEY_HEADER, the same header.")]
+pub const LICENCE_KEY_HEADER: &str = LICENSE_KEY_HEADER;
 
 #[cfg(feature = "reqwest-client")]
 pub use http::ReqwestClient;
