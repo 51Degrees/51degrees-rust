@@ -248,10 +248,10 @@ jobs:
       #    the organization secret. The live tests read
       #    _51DEGREES_RESOURCE_KEY_BESPOKE, the key that carries every
       #    property, and skip when it is empty, which a secret that does
-      #    not exist gives. The 51Did tests of fodid also run with
-      #    _51DEGREES_RESOURCE_KEY_BASIC when it is set. They ask the staging
-      #    cloud that CLOUD_STAGING_ENDPOINT names, as the Cloud 51Did
-      #    workflow does, and every other live test asks the cloud
+      #    not exist gives. The 51Did tests of fodid and fodid-client also
+      #    run with _51DEGREES_RESOURCE_KEY_BASIC when it is set. They ask
+      #    the staging cloud that CLOUD_STAGING_ENDPOINT names, as the Cloud
+      #    51Did workflow does, and every other live test asks the cloud
       #    _51DEGREES_CLOUD_ENDPOINT names.
       - name: Cloud tests (with resource key when available)
         shell: pwsh
@@ -261,10 +261,10 @@ jobs:
           # The cloud service the tests ask. The run removes the name when the
           # variable is not set, so the tests ask the public one.
           _51DEGREES_CLOUD_ENDPOINT: ${{ vars._51DEGREES_CLOUD_ENDPOINT }}
-          # The staging cloud, which the 51Did tests of fodid ask.
+          # The staging cloud, which the 51Did tests of fodid and
+          # fodid-client ask.
           CLOUD_STAGING_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
           _51DEGREES_PACKAGES: ${{ needs.plan.outputs.packages }}
-          _51DEGREES_FODID: ${{ needs.plan.outputs.fodid }}
         run: |
           if (-not ${env:_51DEGREES_CLOUD_ENDPOINT}) {
             Remove-Item -Path 'Env:_51DEGREES_CLOUD_ENDPOINT' -ErrorAction SilentlyContinue
@@ -273,24 +273,29 @@ jobs:
             Write-Host '::warning title=No resource key::_51DEGREES_RESOURCE_KEY_BESPOKE is not available, so the live cloud tests are skipped.'
             exit 0
           }
-          if ($env:_51DEGREES_FODID -eq 'true' -and -not $env:CLOUD_STAGING_ENDPOINT) {
+          # The 51Did members' live tests run on their own below, against the
+          # staging cloud, so they are left out of this run.
+          $staging = 'fodid', 'fodid-client'
+          $packages = @($env:_51DEGREES_PACKAGES -split ' ' | Where-Object { $_ })
+          $onStaging = @()
+          if ($packages -contains '--workspace') {
+            $onStaging = $staging
+            foreach ($member in $staging) { $packages += '--exclude', $member }
+          } else {
+            $named = @()
+            for ($i = 0; $i -lt $packages.Count; $i += 2) {
+              if ($staging -contains $packages[$i + 1]) {
+                $onStaging += $packages[$i + 1]
+              } else {
+                $named += $packages[$i], $packages[$i + 1]
+              }
+            }
+            $packages = $named
+          }
+          if ($onStaging -and -not $env:CLOUD_STAGING_ENDPOINT) {
             Write-Host ('::error::CLOUD_STAGING_ENDPOINT is empty or missing. It ' +
               'comes from the organization variable of the same name.')
             exit 1
-          }
-          # fodid's live tests run on their own below, against the staging
-          # cloud, so they are left out of this run.
-          $packages = @($env:_51DEGREES_PACKAGES -split ' ' | Where-Object { $_ })
-          if ($env:_51DEGREES_FODID -eq 'true') {
-            if ($packages -contains '--workspace') {
-              $packages += '--exclude', 'fodid'
-            } else {
-              $named = @()
-              for ($i = 0; $i -lt $packages.Count; $i += 2) {
-                if ($packages[$i + 1] -ne 'fodid') { $named += $packages[$i], $packages[$i + 1] }
-              }
-              $packages = $named
-            }
           }
           # Run ONLY the ignored tests of the members built: the live cloud tests
           # that make real calls to the 51Degrees cloud, so a failure here is a
@@ -306,11 +311,11 @@ jobs:
             cargo test @packages -- --ignored --nocapture
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-          # fodid's live tests, the cloud client's among them with its opt-in
-          # feature, against the staging cloud.
-          if ($env:_51DEGREES_FODID -eq 'true') {
+          # The 51Did members' live tests, with their opt-in features, which
+          # fodid-client's live test needs, against the staging cloud.
+          if ($onStaging) {
             $env:_51DEGREES_CLOUD_ENDPOINT = $env:CLOUD_STAGING_ENDPOINT
-            cargo test -p fodid --all-features -- --ignored --nocapture
+            cargo test @($onStaging | ForEach-Object { '-p', $_ }) --all-features -- --ignored --nocapture
           }
 
   # The cloud crates must keep compiling for WebAssembly (wasm32-wasip1) so a
