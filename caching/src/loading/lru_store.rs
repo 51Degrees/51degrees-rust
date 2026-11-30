@@ -45,8 +45,14 @@ fn entry_overhead<K, V>() -> usize {
 
 /// A [`Store`] in process memory, the sharded [`LruCache`] with lifetimes.
 ///
-/// When full it evicts the least recently used entry in the entry's shard,
-/// and it drops an entry once the `keep_for` it was written with runs out. It
+/// It never holds more than its [size](LruStoreBuilder::size), on any number
+/// of processors. The size is split between shards, no more of them than the
+/// [concurrency](LruStoreBuilder::concurrency) and no more than the integer
+/// square root of the size, with capacities that add up to the size exactly.
+/// When an entry's shard is full it evicts the least recently used entry in
+/// that shard, so the store can evict before it holds its size in all, down
+/// to one shard's capacity when every key lands in one shard. It drops an
+/// entry once the `keep_for` it was written with runs out. It
 /// is the store of an [`LruLoadingCache`](crate::LruLoadingCache), and stands
 /// in for a platform store in tests. It never makes callers wait.
 ///
@@ -106,7 +112,7 @@ where
         self.cache.is_empty()
     }
 
-    /// The most entries the store holds.
+    /// The most entries the store holds, the [size](LruStoreBuilder::size).
     pub fn capacity(&self) -> usize {
         self.cache.capacity()
     }
@@ -196,15 +202,21 @@ where
     K: Hash + Eq + Clone + Send + Sync,
     V: Clone + Send + Sync,
 {
-    /// The most entries the store holds. Defaults to
-    /// [`DEFAULT_SIZE`](crate::DEFAULT_SIZE).
+    /// The most entries the store holds, on any number of processors.
+    /// Defaults to [`DEFAULT_SIZE`](crate::DEFAULT_SIZE), and a size of zero
+    /// is taken as one. The shards' capacities add up to it exactly. A full
+    /// shard evicts its own least recently used entry, so the store can
+    /// evict before it holds the size in all.
     pub fn size(mut self, size: usize) -> Self {
         self.cache = self.cache.size(size);
         self
     }
 
-    /// How many shards the entries are split into, each with its own lock.
-    /// Defaults to the number of processors.
+    /// The most shards the entries are split into, each with its own lock.
+    /// Defaults to the number of processors. There are never more shards than
+    /// the integer square root of the size, so each holds at least that many
+    /// entries and a key just used is not evicted as soon as another key
+    /// lands in its shard. 16 entries on 128 processors make 4 shards of 4.
     pub fn concurrency(mut self, concurrency: usize) -> Self {
         self.cache = self.cache.concurrency(concurrency);
         self
@@ -302,5 +314,72 @@ where
             self.weigher = Some(Arc::new(move |_: &K, _: &Kept<V>| overhead));
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The result of a future the store gives, which never waits.
+    fn now_or_never<T>(future: impl std::future::Future<Output = T>) -> T {
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        match std::pin::pin!(future).poll(&mut context) {
+            std::task::Poll::Ready(value) => value,
+            std::task::Poll::Pending => panic!("the store waited"),
+        }
+    }
+
+    /// A clock that stays at one time, since `wasm32-unknown-unknown` has
+    /// no system clock.
+    struct Stopped;
+
+    impl Clock for Stopped {
+        fn now(&self) -> SystemTime {
+            SystemTime::UNIX_EPOCH
+        }
+    }
+
+    fn store(size: usize) -> LruStoreBuilder<u64, u64> {
+        LruStore::builder().size(size).clock(Arc::new(Stopped))
+    }
+
+    fn entry(value: u64) -> Entry<u64> {
+        Entry {
+            value,
+            written: SystemTime::UNIX_EPOCH,
+            expires: None,
+            renewed: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    /// The size is the most entries held whatever the shards asked for,
+    /// including one per processor on a machine with many.
+    #[test]
+    fn the_store_never_holds_more_than_its_size() {
+        for size in [1, 2, 3, 16, 100, 10_000] {
+            for concurrency in [1, 4, 128] {
+                let store = store(size).concurrency(concurrency).build();
+                assert_eq!(store.capacity(), size, "size {size} on {concurrency}");
+                for key in 0..size as u64 * 3 {
+                    now_or_never(store.put(&key, &entry(key), None));
+                    assert!(
+                        store.len() <= size,
+                        "{} held by size {size} on {concurrency}",
+                        store.len()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_size_holds_on_the_default_concurrency() {
+        let store = store(16).build();
+        assert_eq!(store.capacity(), 16);
+        for key in 0..1_000 {
+            now_or_never(store.put(&key, &entry(key), None));
+        }
+        assert!(store.len() <= 16, "{}", store.len());
     }
 }

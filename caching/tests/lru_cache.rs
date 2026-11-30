@@ -134,12 +134,11 @@ fn capacity_scales_with_shard_count() {
 }
 
 #[test]
-fn capacity_rounds_up_when_not_divisible() {
-    // 1000 / 3 rounds up to 334 per shard so total capacity is never under the
-    // requested size.
+fn capacity_is_the_size_when_not_divisible() {
+    // 1000 over 3 shards is one shard of 334 and two of 333, 1000 in all.
     let cache: LruCache<u32, u32> = CacheBuilder::new().size(1000).concurrency(3).build();
     assert_eq!(cache.capacity_per_shard(), 334);
-    assert!(cache.capacity() >= 1000);
+    assert_eq!(cache.capacity(), 1000);
 }
 
 #[test]
@@ -166,14 +165,15 @@ fn key_maps_to_a_stable_shard() {
 
 #[test]
 fn many_shards_hold_full_capacity() {
-    // With per-shard capacity 1 the total capacity is the shard count. Filling
-    // beyond it must still evict, never exceed, the total.
+    // 8 shards asked for 8 entries are capped at the square root of the size,
+    // 2 shards of 4. Filling beyond the size must still evict, never exceed,
+    // the total.
     let cache: LruCache<u64, u64> = CacheBuilder::new().size(8).concurrency(8).build();
-    assert_eq!(cache.capacity_per_shard(), 1);
+    assert_eq!(cache.shard_count(), 2);
+    assert_eq!(cache.capacity_per_shard(), 4);
+    assert_eq!(cache.capacity(), 8);
     for k in 0..1_000u64 {
         cache.put(k, k);
+        assert!(cache.len() <= 8);
     }
-    // No shard can hold more than one entry, so the whole cache holds at most
-    // shard_count entries.
-    assert!(cache.len() <= cache.shard_count());
 }

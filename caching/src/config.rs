@@ -24,8 +24,10 @@
 //!
 //! The two tunables match the
 //! [caching specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/caching.md#cache-implementation).
-//! They are the total `size` (default 1000) and the `concurrency`, which is the
-//! number of shards (default the number of CPU cores).
+//! They are the total `size` (default 1000), the most entries the cache holds,
+//! and the `concurrency`, the most shards (default the number of CPU cores).
+//! There are never more shards than the integer square root of the size, so
+//! every shard holds at least that many entries.
 
 use std::hash::Hash;
 
@@ -77,16 +79,24 @@ impl CacheBuilder {
         }
     }
 
-    /// Set the total number of entries the cache holds before it evicts the
-    /// least-recently-used entry. Values below one are treated as one.
+    /// Set the most entries the cache holds, on any number of processors.
+    /// Values below one are treated as one. The size is split between the
+    /// shards so their capacities add up to it exactly, and a full shard
+    /// evicts its own least-recently-used entry, so the cache can evict
+    /// before it holds the size in all, down to one shard's capacity in the
+    /// worst case where every key lands in that shard. See
+    /// [`LruCache`](crate::LruCache#size-and-shards).
     pub fn size(mut self, size: usize) -> Self {
         self.size = size;
         self
     }
 
-    /// Set the number of shards (the concurrency level). More shards reduce
-    /// lock contention between threads at the cost of slightly looser global
-    /// LRU behavior. Values below one are treated as one.
+    /// Set the most shards (the concurrency level). More shards reduce lock
+    /// contention between threads at the cost of slightly looser global LRU
+    /// behavior. Values below one are treated as one, and values above the
+    /// integer square root of the size are treated as that, so no shard is
+    /// too small to keep a key just used. This applies to the default too,
+    /// so 16 entries on 128 processors make 4 shards of 4.
     pub fn concurrency(mut self, concurrency: usize) -> Self {
         self.concurrency = concurrency;
         self
@@ -97,7 +107,8 @@ impl CacheBuilder {
         self.size
     }
 
-    /// The configured shard count.
+    /// The configured shard count, before the cap by the size. The cache's
+    /// [`shard_count`](LruCache::shard_count) is the count it made.
     pub fn configured_concurrency(&self) -> usize {
         self.concurrency
     }
