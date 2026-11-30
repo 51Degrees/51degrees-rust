@@ -121,11 +121,9 @@
 //! The accessible-properties request carries the resource key and, when one is
 //! set, the license key, because the cloud adds the products the license grants
 //! to those of the resource key. An engine holding a license key and no resource
-//! key is the exception, because the endpoint takes a resource key and refuses a
-//! request without one. The builder does not call it for such an engine, which
-//! therefore starts with no accessible properties, and a downstream cloud aspect
-//! engine reads the response JSON and infers each property's type from the value,
-//! as it already does for a resource key that grants it no product.
+//! key asks with the license key, sent as `license` in the body of a POST so
+//! that the key stays out of request logs, and the cloud answers with every
+//! property the license key entitles.
 //!
 //! Because both results depend only on the keys, a consumer can persist
 //! them and skip the build-time fetch on the next start. The builder retains the
@@ -133,8 +131,9 @@
 //! serializable [`CloudEngineState`] snapshot after a build, and
 //! [`CloudRequestEngineBuilder::set_state`] injects one back in. The engine holds
 //! only the working values it needs and knows nothing about the snapshot. This is
-//! aimed at short-lived hosts such as `wasm32-wasip1` edge runtimes, where
-//! repeating the two round-trips on every cold start would be wasteful.
+//! aimed at short-lived hosts, such as edge runtimes on `wasm32-wasip1` and
+//! Cloudflare Workers on `wasm32-unknown-unknown`, where repeating the two
+//! round-trips on every cold start would be wasteful.
 //!
 //! ## Recovery mode
 //!
@@ -157,13 +156,116 @@
 //! | `process-started`| bool         | True once the engine began processing. |
 //! | `warnings`       | string list  | Advisory messages, being the service's own warnings and, once per engine, any asked-for property that did not come back. |
 //!
+//! ## Human Confidence from a sealed result
+//!
+//! Where a page runs the 51Degrees browser tests, `HumanConfidence` reaches
+//! the publisher's server sealed, and the page sends it to the server as the
+//! parameter `humanconfidence`. The engine redeems it in the json call it
+//! makes for that request, with its License Key, and gives the two
+//! Properties, `HumanConfidence` and `HumanConfidenceSource`, as a
+//! [`SealedHumanConfidence`], so a consumer reads them and never redeems a
+//! sealed result itself. `HumanConfidenceSource` is `Passive` or `Active`,
+//! as the response gives it. A sealed result that is not redeemed gives
+//! `Medium` and no source, with a message that says why, never an error.
+//!
+//! Each page that asks for Human Confidence is given a
+//! [`HumanConfidencePage`] by [`CloudRequestEngine::human_confidence_page`]:
+//! an id, and a transaction the engine keeps on the server. The page loads
+//! the client script from [`HumanConfidencePage::script_url`], which carries
+//! the transaction, so the remote server binds the page's sealed result to
+//! it. The page sends its sealed result back with the id, as the parameters
+//! `humanconfidence` and `humanconfidencepage`, which the web integration
+//! adds as the evidence [`SEALED_RESULT_EVIDENCE`] and [`PAGE_EVIDENCE`].
+//!
+//! The engine redeems that sealed result inside the flow data's own json
+//! call, with the transaction it kept for the page, and
+//! [`human_confidence()`] reads the two Properties from it. The kept
+//! transaction is the only one in the call, so `transaction` and `challenge`
+//! evidence under any prefix is left out, and it is used once. Where the
+//! engine has no License Key, or keeps no transaction for the page named,
+//! the sealed result is not sent and the Properties are `Medium` and no
+//! source. Every read gives the same Properties and makes no request, such
+//! a request is neither stored in nor served from the response cache, and
+//! the sealed result, the transaction and the License Key are never logged
+//! and are masked in every error message and warning.
+//!
+//! On a page, naming `HumanConfidence` makes the client script run the
+//! 51Degrees browser tests and send their answers with one more request, so
+//! its complete handlers run later than they would otherwise, by the time
+//! the tests take and that request. The first response's Properties can be
+//! read sooner through the client script's change handlers. Where the page
+//! sets a Content Security Policy, the browser tests run only if it allows:
+//!
+//! | Directive     | Must allow                                    |
+//! |---------------|-----------------------------------------------|
+//! | `script-src`  | The remote server's host, and `'unsafe-eval'` |
+//! | `connect-src` | The remote server's host                      |
+//! | `worker-src`  | `blob:`                                       |
+//!
+//! A page whose policy blocks any of these runs no browser tests, and its
+//! `HumanConfidenceSource` is `Passive`.
+//!
+//! ## The derived Properties as Element Data
+//!
+//! A [`DerivedCloudEngine`] after the engine gives the `derived` member of
+//! the response as [`DerivedData`], under [`DERIVED_DATA_KEY`], among it
+//! [`DerivedData::human_confidence`] and
+//! [`DerivedData::human_confidence_source`]. On a request that carries a
+//! sealed result they are the two Properties [`human_confidence()`] gives.
+//! On any other request each is the Value the response holds, or no value
+//! with the message that says why: the remote server's null reason where
+//! the response holds it as null, and the reason a missing Property gives,
+//! naming the Resource Key, where the response leaves it out. In a Pipeline
+//! with no Cloud Request Engine, built with no
+//! [`DerivedCloudEngineBuilder::cloud_request_engine`], nothing is redeemed:
+//! a request that carries a sealed result gives `Medium` and no source, and
+//! any other request gives both Properties no value with the reason.
+//!
 //! ## Testing
 //!
 //! The HTTP transport is abstracted behind [`CloudHttpClient`], so the engine
 //! can be driven against an in-process fake in unit tests. A built-in blocking
 //! transport backed by `reqwest` is available behind the `reqwest-client`
-//! feature; without it a consumer supplies its own [`CloudHttpClient`] (for
-//! example on `wasm32-wasip1`).
+//! feature. Without it a consumer supplies its own [`CloudHttpClient`] or
+//! [`AsyncCloudHttpClient`], as on the targets in
+//! [WebAssembly](#webassembly).
+//!
+//! ## WebAssembly
+//!
+//! The engine builds for `wasm32-wasip1` and for `wasm32-unknown-unknown`,
+//! the target Cloudflare Workers run. On both, leave the `reqwest-client`
+//! feature off, because reqwest's blocking client does not build there. On
+//! `wasm32-wasip1`, give the builder a [`CloudHttpClient`] of your own.
+//!
+//! A Worker can only await an HTTP request, so it gives the builder an
+//! [`AsyncCloudHttpClient`] with
+//! [`CloudRequestEngineBuilder::async_http_client`], builds the engine with
+//! [`CloudRequestEngineBuilder::build_async`], and awaits
+//! [`CloudRequestEngine::fetch`] with each flow data before processing it.
+//! The `cloudflare` feature adds `cloudflare::FetchClient`, an
+//! [`AsyncCloudHttpClient`] over the Workers `fetch`, and compiles only for
+//! `wasm32-unknown-unknown`.
+//!
+//! `wasm32-unknown-unknown` has no clock in its standard library, so the
+//! engine reads the time for its recovery mode through `web_time::Instant`
+//! from the [web-time](https://docs.rs/web-time/1.1.0) crate. On that target
+//! `web_time::Instant` reads the host's `performance.now()`, which Workers
+//! provide, and the engine panics the first time it reads the clock on a
+//! host whose JavaScript global object has no `performance`. On every other
+//! target `web_time::Instant` is `std::time::Instant`. The [`RecoveryGate`]
+//! methods that take an instant therefore take a `web_time::Instant` on
+//! `wasm32-unknown-unknown`.
+//!
+//! `fiftyone-pipeline-core` hashes with `ahash`, which seeds itself at run
+//! time through `getrandom`, and `getrandom` builds for
+//! `wasm32-unknown-unknown` only with its JavaScript backend turned on. The
+//! crate that builds the Worker turns that backend on with this line in its
+//! `[dependencies]`. Version 0.3.4 is the first in which the `wasm_js`
+//! feature alone is enough.
+//!
+//! ```toml
+//! getrandom = { version = "0.3.4", features = ["wasm_js"] }
+//! ```
 //!
 //! ## Configuration
 //!
@@ -171,21 +273,32 @@
 //! [`fiftyone_pipeline_core::configuration::BuilderRegistry`] under the name
 //! .NET gives it, with .NET's settings, so a configuration file written for
 //! .NET makes the same engine here.
+//!
+//! [`aspect`] holds the processing every Cloud Aspect Engine shares, reading
+//! the portion of this engine's response for its Data Key and each property's
+//! value or the reason it has none, which the Device Detection and IP
+//! Intelligence cloud engines use.
 
+// A warning in a documentation example is an error, as everywhere else.
+#![doc(test(attr(deny(warnings))))]
 #![warn(missing_docs)]
 
+pub mod aspect;
+#[cfg(all(feature = "cloudflare", target_arch = "wasm32", target_os = "unknown"))]
+pub mod cloudflare;
 pub mod configuration;
 mod constants;
 mod data;
+mod derived;
 mod engine;
 mod http;
+mod human_confidence;
 mod properties;
 mod recovery;
 mod response;
 mod state;
+mod transaction;
 
-#[allow(deprecated)]
-pub use constants::CLOUD_ENDPOINT_ENV_VAR;
 pub use constants::{
     CLOUD_ENDPOINT_VARIABLE, CLOUD_URI_DEFAULT, ELEMENT_DATA_KEY, EVIDENCE_KEYS_FILENAME,
     FAILURES_TO_ENTER_RECOVERY_DEFAULT, FAILURES_WINDOW_SECONDS_DEFAULT, JSON_RESPONSE_KEY,
@@ -193,14 +306,24 @@ pub use constants::{
     TIMEOUT_DEFAULT_SECONDS,
 };
 pub use data::CloudRequestData;
+pub use derived::{
+    DerivedCloudEngine, DerivedCloudEngineBuilder, DerivedData, DERIVED_DATA_KEY,
+    DERIVED_ELEMENT_DATA_KEY,
+};
 pub use engine::{CloudRequestEngine, CloudRequestEngineBuilder};
 // Re-exported so a consumer can supply a response cache to the builder (and use
 // the in-process default) without taking a direct dependency on the caching crate.
 pub use fiftyone_caching::{Cache, LruCache, PutCache};
 #[cfg(feature = "reqwest-client")]
 pub use http::ReqwestClient;
-pub use http::{CloudHttpClient, CloudHttpRequest, CloudHttpResponse, HttpMethod};
+pub use http::{
+    AsyncCloudHttpClient, CloudHttpClient, CloudHttpRequest, CloudHttpResponse, HttpMethod,
+    LocalBoxFuture,
+};
+pub use human_confidence::{human_confidence, SEALED_RESULT_EVIDENCE};
+pub use human_confidence::{HumanConfidence, HumanConfidenceSource, SealedHumanConfidence};
 pub use properties::{CloudPropertyMetaData, LicensedProducts, ProductMetaData};
 pub use recovery::{RecoveryConfig, RecoveryGate};
 pub use response::{cloud_error, parse_retry_after, validate_response, ParsedResponse};
 pub use state::{CloudEngineState, EvidenceKeyEntry};
+pub use transaction::{HumanConfidencePage, HumanConfidenceTransactions, PAGE_EVIDENCE};

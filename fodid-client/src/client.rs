@@ -26,7 +26,7 @@
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
-use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use fodid::FodId;
@@ -36,10 +36,10 @@ use crate::http::{DidHttpClient, DidHttpRequest, DidHttpResponse, HttpMethod};
 use crate::key::{candidates_for_date, covers, in_force_at, merge_keys, parse_keys, DidPublicKey};
 use crate::outcome::SignatureCheck;
 use crate::redeem::RedeemResult;
+use crate::verify::VerifyAnswer;
 
-/// The public cloud API base, used when no endpoint is given and neither
-/// [`CLOUD_ENDPOINT_VARIABLE`] nor the deprecated
-/// [`ENDPOINT_ENVIRONMENT_VARIABLE`] is set.
+/// The public cloud API base, used when no endpoint is given and
+/// [`CLOUD_ENDPOINT_VARIABLE`] is not set.
 pub const DEFAULT_ENDPOINT: &str = "https://cloud.51degrees.com/api/v4/";
 
 /// The environment variable read for the API base when the builder is given
@@ -47,14 +47,6 @@ pub const DEFAULT_ENDPOINT: &str = "https://cloud.51degrees.com/api/v4/";
 /// than the public cloud is used for a privately hosted copy of the same
 /// service.
 pub const CLOUD_ENDPOINT_VARIABLE: &str = "_51DEGREES_CLOUD_ENDPOINT";
-
-/// The old name of the environment variable read for the API base, which
-/// [`CLOUD_ENDPOINT_VARIABLE`] replaces.
-///
-/// The old name is read only when [`CLOUD_ENDPOINT_VARIABLE`] is unset or
-/// blank, and a warning is logged the first time its value is used.
-#[deprecated(note = "use CLOUD_ENDPOINT_VARIABLE, which names _51DEGREES_CLOUD_ENDPOINT")]
-pub const ENDPOINT_ENVIRONMENT_VARIABLE: &str = "FOD_CLOUD_API_URL";
 
 /// How old the held key list may be before a lookup fetches the whole list
 /// again, with no `datetime`. Only a fetch of the whole list, which the first
@@ -77,10 +69,10 @@ const REFETCH_INTERVAL: Duration = Duration::minutes(1);
 /// version.
 pub const USER_AGENT: &str = concat!("fodid-client/", env!("CARGO_PKG_VERSION"));
 
-/// The request header the signing key fetch carries the licence key in,
+/// The request header the signing key fetch carries the license key in,
 /// where the builder was given one. A header rather than the URL, because a
 /// URL is written to access logs.
-pub const LICENCE_KEY_HEADER: &str = "X-51D-License-Key";
+pub const LICENSE_KEY_HEADER: &str = "X-51D-License-Key";
 
 /// The longest encoded value the client will parse or send.
 ///
@@ -135,21 +127,22 @@ enum Need {
 /// and cache the signing public keys, verify a signature offline against the
 /// key in force when the identifier was created, verify a signature through
 /// the cloud, and redeem a sealed creator context result with the account's
-/// licence key.
+/// license key.
 ///
 /// Creating a 51Did is not part of this client. Creation is the cloud `json`
 /// endpoint through the cloud request engine and pipeline, and a page
 /// creates from the browser because the identifier describes the browser's
 /// own connection. The `verify-context` and `verify-full` endpoints are
 /// browser calls for the same reason, so they are not here either. This
-/// client is the server side, which holds the licence key the browser never
+/// client is the server side, which holds the license key the browser never
 /// sees.
 ///
-/// The licence key never travels in a URL, because a URL is written to
+/// The license key never travels in a URL, because a URL is written to
 /// access logs. The redeem call sends it in the POST form body, and the
-/// signing key fetch sends it in the [`LICENCE_KEY_HEADER`] header. The
+/// signing key fetch and [`DidClient::verify_detailed`] send it in the
+/// [`LICENSE_KEY_HEADER`] header. The
 /// resource key is part of the route for the verify call and for a key fetch
-/// made without a licence key, as those endpoints accept, and the redeem
+/// made without a license key, as those endpoints accept, and the redeem
 /// call sends it in the form body.
 ///
 /// Every method that may reach the network is `async` and is awaited. The
@@ -163,8 +156,8 @@ enum Need {
 pub struct DidClient {
     http: Arc<dyn DidHttpClient>,
     resource_key: String,
-    licence_key: Option<String>,
-    /// The resource key, and the licence key where one was given, kept so an
+    license_key: Option<String>,
+    /// The resource key, and the license key where one was given, kept so an
     /// error on the way out can have them masked by value. Matching
     /// the value itself catches a credential the shape rules in
     /// [`crate::redact`] would not recognise.
@@ -175,12 +168,12 @@ pub struct DidClient {
 }
 
 impl std::fmt::Debug for DidClient {
-    /// Names the endpoint and whether a licence key is held, and never the
-    /// licence key itself.
+    /// Names the endpoint and whether a license key is held, and never the
+    /// license key itself.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DidClient")
             .field("endpoint", &self.endpoint)
-            .field("has_licence_key", &self.licence_key.is_some())
+            .field("has_license_key", &self.license_key.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -188,32 +181,44 @@ impl std::fmt::Debug for DidClient {
 /// Builds a [`DidClient`]. Start from [`DidClient::builder`].
 pub struct DidClientBuilder {
     resource_key: String,
-    licence_key: Option<String>,
+    license_key: Option<String>,
     endpoint: Option<String>,
     http: Option<Arc<dyn DidHttpClient>>,
     clock: Option<Clock>,
 }
 
 impl DidClientBuilder {
-    /// A licence key of the same account, server side only, and never put
+    /// A license key of the same account, server side only, and never put
     /// in a URL. An empty value is the same as none.
     ///
     /// The redeem call sends it in the form body, where it is needed if the
-    /// account holds licence keys. The signing key fetch sends it in the
-    /// [`LICENCE_KEY_HEADER`] header in place of the resource key in the
+    /// account holds license keys. The signing key fetch sends it in the
+    /// [`LICENSE_KEY_HEADER`] header in place of the resource key in the
     /// route. A call from a server carries no `Origin` or `Referer`, so the
     /// cloud refuses one made on a resource key restricted to named web
     /// domains. The cloud also reads the resource key first when a request
-    /// carries both keys, which is why the fetch sends the licence key alone.
-    pub fn licence_key(mut self, licence_key: impl Into<String>) -> Self {
-        let value = licence_key.into();
-        self.licence_key = if value.is_empty() { None } else { Some(value) };
+    /// carries both keys, which is why the fetch sends the license key alone.
+    pub fn license_key(mut self, license_key: impl Into<String>) -> Self {
+        let value = license_key.into();
+        self.license_key = if value.is_empty() { None } else { Some(value) };
         self
     }
 
+    /// The old name of [`DidClientBuilder::license_key`], which it calls.
+    /// It is marked deprecated, so code that denies deprecated items does
+    /// not build with it:
+    ///
+    /// ```compile_fail
+    /// #![deny(deprecated)]
+    /// let _ = fodid_client::DidClient::builder("resource-key").licence_key("license-key");
+    /// ```
+    #[deprecated(note = "Use DidClientBuilder::license_key, which does the same.")]
+    pub fn licence_key(self, licence_key: impl Into<String>) -> Self {
+        self.license_key(licence_key)
+    }
+
     /// The API base including `/api/v4/`. When not given,
-    /// [`CLOUD_ENDPOINT_VARIABLE`] is read, then the deprecated
-    /// [`ENDPOINT_ENVIRONMENT_VARIABLE`], and when both are unset
+    /// [`CLOUD_ENDPOINT_VARIABLE`] is read, and when it is unset
     /// [`DEFAULT_ENDPOINT`] is used. A value with or without a trailing
     /// slash is accepted, and is normalised to end in exactly one.
     pub fn endpoint(mut self, endpoint: impl Into<String>) -> Self {
@@ -259,13 +264,13 @@ impl DidClientBuilder {
         let clock: Clock = self.clock.unwrap_or_else(|| Arc::new(Utc::now));
         let fetched_at = clock();
         let mut secrets = vec![self.resource_key.clone()];
-        if let Some(licence_key) = &self.licence_key {
-            secrets.push(licence_key.clone());
+        if let Some(license_key) = &self.license_key {
+            secrets.push(license_key.clone());
         }
         Ok(DidClient {
             http,
             resource_key: self.resource_key,
-            licence_key: self.licence_key,
+            license_key: self.license_key,
             secrets,
             endpoint,
             clock,
@@ -282,14 +287,14 @@ impl DidClientBuilder {
 }
 
 #[cfg(feature = "reqwest-client")]
-fn default_transport() -> Result<Arc<dyn DidHttpClient>> {
+pub(crate) fn default_transport() -> Result<Arc<dyn DidHttpClient>> {
     let client = crate::http::ReqwestClient::new(std::time::Duration::from_secs(30))
         .map_err(Error::Transport)?;
     Ok(Arc::new(client))
 }
 
 #[cfg(not(feature = "reqwest-client"))]
-fn default_transport() -> Result<Arc<dyn DidHttpClient>> {
+pub(crate) fn default_transport() -> Result<Arc<dyn DidHttpClient>> {
     Err(Error::InvalidArgument(
         "a transport is required: this build carries no HTTP client of its \
          own, so give the builder a DidHttpClient or enable the \
@@ -298,34 +303,17 @@ fn default_transport() -> Result<Arc<dyn DidHttpClient>> {
     ))
 }
 
-/// The API base from the environment. [`CLOUD_ENDPOINT_VARIABLE`] is read
-/// first. When it is unset or blank the deprecated name it replaced is read,
-/// and a warning is logged the first time that value is used.
-fn read_endpoint_variable() -> Option<String> {
-    static WARNED: Once = Once::new();
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-    };
-    if let Some(current) = read(CLOUD_ENDPOINT_VARIABLE) {
-        return Some(current);
-    }
-    #[allow(deprecated)]
-    let old_name = ENDPOINT_ENVIRONMENT_VARIABLE;
-    let old = read(old_name)?;
-    WARNED.call_once(|| {
-        log::warn!(
-            "The environment variable '{old_name}' is deprecated and \
-             '{CLOUD_ENDPOINT_VARIABLE}' replaces it."
-        );
-    });
-    Some(old)
+/// The API base from [`CLOUD_ENDPOINT_VARIABLE`], or None when it is unset
+/// or blank.
+pub(crate) fn read_endpoint_variable() -> Option<String> {
+    std::env::var(CLOUD_ENDPOINT_VARIABLE)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
 }
 
 /// Trims the endpoint, makes it end in exactly one slash, and refuses
 /// anything that is not an absolute URL.
-fn normalise_endpoint(endpoint: Option<String>) -> Result<String> {
+pub(crate) fn normalise_endpoint(endpoint: Option<String>) -> Result<String> {
     let value = match endpoint {
         Some(value) if !value.trim().is_empty() => value.trim().to_string(),
         _ => DEFAULT_ENDPOINT.to_string(),
@@ -353,7 +341,7 @@ impl DidClient {
     pub fn builder(resource_key: impl Into<String>) -> DidClientBuilder {
         DidClientBuilder {
             resource_key: resource_key.into(),
-            licence_key: None,
+            license_key: None,
             endpoint: None,
             http: None,
             clock: None,
@@ -370,9 +358,23 @@ impl DidClient {
         &self.endpoint
     }
 
-    /// Whether a licence key was given. The key itself is not exposed.
+    /// Whether a license key was given. The key itself is not exposed.
+    pub fn has_license_key(&self) -> bool {
+        self.license_key.is_some()
+    }
+
+    /// The old name of [`DidClient::has_license_key`], which it calls. It is
+    /// marked deprecated:
+    ///
+    /// ```compile_fail
+    /// #![deny(deprecated)]
+    /// fn held(client: &fodid_client::DidClient) -> bool {
+    ///     client.has_licence_key()
+    /// }
+    /// ```
+    #[deprecated(note = "Use DidClient::has_license_key, which does the same.")]
     pub fn has_licence_key(&self) -> bool {
-        self.licence_key.is_some()
+        self.has_license_key()
     }
 
     /// The signing public keys held, fetched on first use. A later fetch
@@ -387,7 +389,7 @@ impl DidClient {
     /// [`Error::UnexpectedStatus`] when it answers with a status other than
     /// 200. A 401 means the cloud refused the key the fetch was made with,
     /// for example a resource key restricted to named web domains, which a
-    /// server avoids by giving the builder a licence key.
+    /// server avoids by giving the builder a license key.
     pub async fn public_keys(&self) -> Result<Vec<DidPublicKey>> {
         let (keys, _) = self
             .keys_where(|cache| match cache.keys {
@@ -407,9 +409,9 @@ impl DidClient {
     /// before it, so the answer holds the entries starting at or after it,
     /// and `None` fetches the whole list. [`covers`] and [`merge_keys`] say
     /// which to send when. The request is the one this client's own fetches
-    /// make. With a licence key it is the bare `id/key` route carrying that
-    /// key in [`LICENCE_KEY_HEADER`] and no resource key, for the reasons
-    /// [`DidClientBuilder::licence_key`] gives, and without one the resource
+    /// make. With a license key it is the bare `id/key` route carrying that
+    /// key in [`LICENSE_KEY_HEADER`] and no resource key, for the reasons
+    /// [`DidClientBuilder::license_key`] gives, and without one the resource
     /// key is the last segment of the route. The answer is read by
     /// [`parse_keys`].
     ///
@@ -423,10 +425,10 @@ impl DidClient {
     /// 200, and [`Error::Protocol`] when the answer is not a key list or has
     /// an entry whose end is not after its start.
     pub async fn fetch_keys_from(&self, since: Option<DateTime<Utc>>) -> Result<Vec<DidPublicKey>> {
-        let (mut url, headers) = match &self.licence_key {
-            Some(licence_key) => (
+        let (mut url, headers) = match &self.license_key {
+            Some(license_key) => (
                 format!("{}id/key", self.endpoint),
-                vec![(LICENCE_KEY_HEADER.to_string(), licence_key.clone())],
+                vec![(LICENSE_KEY_HEADER.to_string(), license_key.clone())],
             ),
             None => (
                 format!(
@@ -443,9 +445,11 @@ impl DidClient {
             let datetime = since.to_rfc3339_opts(SecondsFormat::Secs, true);
             url = format!("{url}?datetime={}", escape_data_string(&datetime));
         }
-        let response = self.send(HttpMethod::Get, url, headers, Vec::new()).await?;
+        let response = self
+            .send(HttpMethod::Get, url, headers, Vec::new(), &[])
+            .await?;
         if response.status != 200 {
-            return Err(self.unexpected("key", &response));
+            return Err(self.unexpected("key", &response, &[]));
         }
         parse_keys(&response.body)
     }
@@ -517,7 +521,7 @@ impl DidClient {
     }
 
     /// Verifies the identifier's signature through the cloud's verify
-    /// endpoint, which needs no licence key and counts as one use.
+    /// endpoint, which needs no license key and counts as one use.
     ///
     /// # Errors
     ///
@@ -535,7 +539,7 @@ impl DidClient {
     }
 
     /// Verifies a 51Did string's signature through the cloud's verify
-    /// endpoint, which needs no licence key and counts as one use. The
+    /// endpoint, which needs no license key and counts as one use. The
     /// identifier is sent as `51did` and again as `owid`, the name the
     /// endpoint first went live under, so a service of either age answers.
     ///
@@ -551,7 +555,48 @@ impl DidClient {
         self.verify_encoded_unchecked(fod_id).await
     }
 
+    /// Verifies the identifier's signature through the cloud's verify
+    /// endpoint, as [`DidClient::verify`] does, and answers with the
+    /// [`HumanConfidence`](crate::HumanConfidence) Value the 51Did carries
+    /// as well as whether it is valid.
+    ///
+    /// The license key, where one was given, is sent in the
+    /// [`LICENSE_KEY_HEADER`] header, because the cloud gives the Value only
+    /// to a call that presents a license key valid for Human Confidence.
+    /// Any other call gets [`VerifyAnswer::human_confidence_null_reason`]
+    /// in its place. [`DidClient::verify`] sends no license key, as before.
+    ///
+    /// # Errors
+    ///
+    /// As [`DidClient::verify`].
+    pub async fn verify_detailed(&self, fod_id: &FodId) -> Result<VerifyAnswer> {
+        let encoded = fod_id
+            .as_base64()
+            .map_err(|e| Error::InvalidArgument(format!("the 51Did could not be encoded: {e}")))?;
+        self.verify_answer_unchecked(&encoded, true).await
+    }
+
+    /// Verifies a 51Did string's signature through the cloud's verify
+    /// endpoint and answers with the Human Confidence Value it carries. See
+    /// [`DidClient::verify_detailed`].
+    ///
+    /// # Errors
+    ///
+    /// As [`DidClient::verify_encoded`].
+    pub async fn verify_encoded_detailed(&self, fod_id: &str) -> Result<VerifyAnswer> {
+        validate_encoded_value(fod_id)?;
+        self.verify_answer_unchecked(fod_id, true).await
+    }
+
     async fn verify_encoded_unchecked(&self, fod_id: &str) -> Result<bool> {
+        Ok(self.verify_answer_unchecked(fod_id, false).await?.valid())
+    }
+
+    async fn verify_answer_unchecked(
+        &self,
+        fod_id: &str,
+        with_license: bool,
+    ) -> Result<VerifyAnswer> {
         // The documented parameter is 51did. The same value is sent again as
         // owid, the name the verify endpoint first went live under, which a
         // service that predates the 51did name reads and a current one
@@ -562,30 +607,47 @@ impl DidClient {
             self.endpoint,
             escape_data_string(&self.resource_key)
         );
+        // The license key travels in a header, never the URL, and only on
+        // the detailed call, so the plain call sends what it always has.
+        let headers = match (&self.license_key, with_license) {
+            (Some(license_key), true) => {
+                vec![(LICENSE_KEY_HEADER.to_string(), license_key.clone())]
+            }
+            _ => Vec::new(),
+        };
         let response = self
-            .send(HttpMethod::Get, url, Vec::new(), Vec::new())
+            .send(HttpMethod::Get, url, headers, Vec::new(), &[])
             .await?;
         if response.status == 200 || response.status == 400 {
-            if let Some(valid) = read_valid(&response.body) {
-                return Ok(valid);
+            if let Some(answer) = VerifyAnswer::from_response(response.status, &response.body) {
+                return Ok(answer);
             }
             if response.status == 400 {
                 if let Some(errors) = read_errors(&response.body) {
                     // The service quotes the key back inside this text when it
                     // is the key it could not read.
-                    return Err(Error::InvalidArgument(self.redacted(&errors)));
+                    return Err(Error::InvalidArgument(self.redacted(&errors, &[])));
                 }
             }
         }
-        Err(self.unexpected("verify", &response))
+        Err(self.unexpected("verify", &response, &[]))
     }
 
     /// Redeems a sealed creator context result against the identifier it
-    /// was made for, sending the licence key where one was given. Counts as
+    /// was made for, sending the license key where one was given. Counts as
     /// one use, the second of the two a browser-based context check costs.
     ///
-    /// `result` is the sealed result the browser relayed, and `challenge`
-    /// the single-use challenge given to the verify call, where one was.
+    /// `sealed_result` is the sealed result the browser relayed, and
+    /// `transaction` the single-use transaction value given to the verify
+    /// call, where one was. They are sent as `sealedResult` and
+    /// `transaction`, and again under their obsolete names `result` and
+    /// `challenge`, so a service that predates the new names still answers.
+    /// A current service reads the new names first.
+    ///
+    /// [`RedeemResult::outcome`] says what happened. On a success the answer
+    /// carries the creator context verdict, and, for a license key valid for
+    /// Human Confidence, the Value the 51Did carries in
+    /// [`RedeemResult::human_confidence`].
     ///
     /// # Errors
     ///
@@ -597,15 +659,15 @@ impl DidClient {
     pub async fn redeem(
         &self,
         fod_id: &FodId,
-        result: &str,
-        challenge: Option<&str>,
+        sealed_result: &str,
+        transaction: Option<&str>,
     ) -> Result<RedeemResult> {
         // A parsed identifier is already known to be a 51Did, so the string
         // surface's local check is not repeated.
         let encoded = fod_id
             .as_base64()
             .map_err(|e| Error::InvalidArgument(format!("the 51Did could not be encoded: {e}")))?;
-        self.redeem_encoded_unchecked(&encoded, result, challenge)
+        self.redeem_encoded_unchecked(&encoded, sealed_result, transaction)
             .await
     }
 
@@ -619,45 +681,54 @@ impl DidClient {
     pub async fn redeem_encoded(
         &self,
         fod_id: &str,
-        result: &str,
-        challenge: Option<&str>,
+        sealed_result: &str,
+        transaction: Option<&str>,
     ) -> Result<RedeemResult> {
         validate_encoded_value(fod_id)?;
-        self.redeem_encoded_unchecked(fod_id, result, challenge)
+        self.redeem_encoded_unchecked(fod_id, sealed_result, transaction)
             .await
     }
 
     async fn redeem_encoded_unchecked(
         &self,
         fod_id: &str,
-        result: &str,
-        challenge: Option<&str>,
+        sealed_result: &str,
+        transaction: Option<&str>,
     ) -> Result<RedeemResult> {
         // Everything travels in the form body, the resource key included,
         // because the redeem endpoint's POST route is the bare path and reads
         // its parameters from the form. Nothing here is written to an access
         // log.
+        let transaction = transaction.unwrap_or_default();
         let mut form = vec![
             ("resource".to_string(), self.resource_key.clone()),
             ("51did".to_string(), fod_id.to_string()),
-            ("result".to_string(), result.to_string()),
-            (
-                "challenge".to_string(),
-                challenge.unwrap_or_default().to_string(),
-            ),
+            ("sealedResult".to_string(), sealed_result.to_string()),
+            ("transaction".to_string(), transaction.to_string()),
+            // The same values under the obsolete names, which a service that
+            // predates sealedResult and transaction reads. A current service
+            // reads the new names first, so both answer.
+            ("result".to_string(), sealed_result.to_string()),
+            ("challenge".to_string(), transaction.to_string()),
         ];
-        if let Some(licence_key) = &self.licence_key {
-            form.push(("license".to_string(), licence_key.clone()));
+        if let Some(license_key) = &self.license_key {
+            form.push(("license".to_string(), license_key.clone()));
         }
         let url = format!("{}id/redeem", self.endpoint);
-        let response = self.send(HttpMethod::Post, url, Vec::new(), form).await?;
+        // The sealed result and the transaction are left out of any error
+        // whole, as the license key is.
+        let hidden = [sealed_result, transaction];
+        let response = self
+            .send(HttpMethod::Post, url, Vec::new(), form, &hidden)
+            .await?;
         match response.status {
             200 | 503 => Ok(RedeemResult::from_response(response.status, &response.body)),
             400 => Err(Error::InvalidArgument(self.redacted(
                 &read_errors(&response.body).unwrap_or_else(|| response.body.clone()),
+                &hidden,
             ))),
             404 => Err(Error::NotSupported(self.endpoint.clone())),
-            _ => Err(self.unexpected("redeem", &response)),
+            _ => Err(self.unexpected("redeem", &response, &hidden)),
         }
     }
 
@@ -792,40 +863,94 @@ impl DidClient {
         url: String,
         headers: Vec<(String, String)>,
         form: Vec<(String, String)>,
+        hidden: &[&str],
     ) -> Result<DidHttpResponse> {
-        let request = DidHttpRequest {
+        send_request(
+            self.http.as_ref(),
+            &self.secrets,
             method,
             url,
-            form,
-            user_agent: USER_AGENT.to_string(),
             headers,
-        };
-        // Every request in this crate goes through here, so a transport that
-        // quotes the address it was given is cleaned in one place rather than
-        // each caller having to remember.
-        self.http
-            .send(&request)
-            .await
-            .map_err(|message| Error::Transport(self.redacted(&message)))
+            form,
+            hidden,
+        )
+        .await
     }
 
-    /// Masks this client's own credentials in text on its way into an error,
-    /// on top of the shape-based masking [`Error`] does whenever it is
-    /// printed. A resource key that does not start `AQ`, or a licence key of
-    /// any shape, is invisible to the shape rules, so the exact values are
-    /// masked here where they are known.
-    fn redacted(&self, text: &str) -> String {
-        crate::redact::redact_with(text, &self.secrets).into_owned()
+    /// Masks this client's own credentials in text on its way into an
+    /// error, as [`redacted`] does.
+    fn redacted(&self, text: &str, hidden: &[&str]) -> String {
+        redacted(&self.secrets, text, hidden)
     }
 
     /// The error for a status this client did not expect from `endpoint`,
-    /// carrying the start of the body with the credentials masked.
-    fn unexpected(&self, endpoint: &'static str, response: &DidHttpResponse) -> Error {
-        Error::UnexpectedStatus {
-            endpoint,
-            status: response.status,
-            body: Error::truncate(&self.redacted(&response.body)),
-        }
+    /// as [`unexpected`] gives it.
+    fn unexpected(
+        &self,
+        endpoint: &'static str,
+        response: &DidHttpResponse,
+        hidden: &[&str],
+    ) -> Error {
+        unexpected(&self.secrets, endpoint, response, hidden)
+    }
+}
+
+/// Sends one request through `http`, the way every client in this crate
+/// sends, naming this crate in the `User-Agent`.
+///
+/// Every request in this crate goes through here, so a transport that
+/// quotes the address it was given is cleaned in one place rather than each
+/// caller having to remember. `secrets` are the client's own credentials and
+/// `hidden` the values of this one request, as [`redacted`] takes them.
+pub(crate) async fn send_request(
+    http: &dyn DidHttpClient,
+    secrets: &[String],
+    method: HttpMethod,
+    url: String,
+    headers: Vec<(String, String)>,
+    form: Vec<(String, String)>,
+    hidden: &[&str],
+) -> Result<DidHttpResponse> {
+    let request = DidHttpRequest {
+        method,
+        url,
+        form,
+        user_agent: USER_AGENT.to_string(),
+        headers,
+    };
+    http.send(&request)
+        .await
+        .map_err(|message| Error::Transport(redacted(secrets, &message, hidden)))
+}
+
+/// Masks a client's own credentials in text on its way into an error, on
+/// top of the shape-based masking [`Error`] does whenever it is printed. A
+/// resource key that does not start `AQ`, or a license key of any shape, is
+/// invisible to the shape rules, so the exact values are masked here where
+/// they are known. `hidden` adds the values of this one request that no part
+/// of may reach a message, being a sealed result and its transaction.
+pub(crate) fn redacted(secrets: &[String], text: &str, hidden: &[&str]) -> String {
+    let secrets: Vec<&str> = secrets
+        .iter()
+        .map(String::as_str)
+        .chain(hidden.iter().copied())
+        .collect();
+    crate::redact::hide_with(text, &secrets).into_owned()
+}
+
+/// The error for a status a client did not expect from `endpoint`, carrying
+/// the status and the start of the body with `secrets` and `hidden` masked.
+/// A redirect is one of these, because no client in this crate follows one.
+pub(crate) fn unexpected(
+    secrets: &[String],
+    endpoint: &'static str,
+    response: &DidHttpResponse,
+    hidden: &[&str],
+) -> Error {
+    Error::UnexpectedStatus {
+        endpoint,
+        status: response.status,
+        body: Error::truncate(&redacted(secrets, &response.body, hidden)),
     }
 }
 
@@ -934,19 +1059,9 @@ fn escape_data_string(value: &str) -> String {
     out
 }
 
-/// The `valid` boolean of a verify answer, or `None` when the body is not a
-/// JSON object carrying one.
-fn read_valid(body: &str) -> Option<bool> {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()?
-        .as_object()?
-        .get("valid")?
-        .as_bool()
-}
-
 /// The cloud's `errors` array joined into one message, or `None` when the
 /// body carries none.
-fn read_errors(body: &str) -> Option<String> {
+pub(crate) fn read_errors(body: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     let errors = value.as_object()?.get("errors")?.as_array()?;
     if errors.is_empty() {
@@ -965,6 +1080,9 @@ fn read_errors(body: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+// The tests read the deprecated ContextOutcome members too, to show they
+// still work.
+#[allow(deprecated)]
 mod tests {
     use std::collections::VecDeque;
     use std::rc::Rc;
@@ -976,7 +1094,7 @@ mod tests {
     use super::*;
     use crate::http::LocalBoxFuture;
     use crate::key::BOUNDARY_TOLERANCE_MINUTES;
-    use crate::outcome::ContextOutcome;
+    use crate::outcome::{ContextOutcome, HumanConfidence, RedemptionOutcome};
 
     const RESOURCE_KEY: &str = "AQS5HKcy-resource";
     const ENDPOINT: &str = "https://example.test/api/v4/";
@@ -1220,10 +1338,10 @@ mod tests {
             .expect("the client builds")
     }
 
-    fn new_client_with_licence(http: Arc<FakeHttp>) -> DidClient {
+    fn new_client_with_license(http: Arc<FakeHttp>) -> DidClient {
         DidClient::builder(RESOURCE_KEY)
             .endpoint(ENDPOINT)
-            .licence_key("licence-value")
+            .license_key("license-value")
             .http_client(http)
             .build()
             .expect("the client builds")
@@ -1289,12 +1407,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)]
     fn the_default_endpoint_and_the_environment_variable() {
-        // Only this test touches the variables, and every other test gives
-        // the builder an endpoint, so nothing else reads them.
+        // Only this test touches the variable, and every other test gives
+        // the builder an endpoint, so nothing else reads it.
         std::env::remove_var(CLOUD_ENDPOINT_VARIABLE);
-        std::env::remove_var(ENDPOINT_ENVIRONMENT_VARIABLE);
         let default = DidClient::builder(RESOURCE_KEY)
             .http_client(FakeHttp::answering(vec![]))
             .build()
@@ -1325,14 +1441,14 @@ mod tests {
     }
 
     #[test]
-    fn the_licence_key_is_held_but_never_shown() {
+    fn the_license_key_is_held_but_never_shown() {
         let without = new_client(FakeHttp::answering(vec![]));
-        assert!(!without.has_licence_key());
-        let with = new_client_with_licence(FakeHttp::answering(vec![]));
-        assert!(with.has_licence_key());
+        assert!(!without.has_license_key());
+        let with = new_client_with_license(FakeHttp::answering(vec![]));
+        assert!(with.has_license_key());
         let shown = format!("{with:?}");
-        assert!(!shown.contains("licence-value"), "{shown}");
-        assert!(shown.contains("has_licence_key: true"), "{shown}");
+        assert!(!shown.contains("license-value"), "{shown}");
+        assert!(shown.contains("has_license_key: true"), "{shown}");
     }
 
     // Keys and the cache.
@@ -1351,7 +1467,7 @@ mod tests {
             requests[0].url,
             format!("{ENDPOINT}id/key/{}", escape_data_string(RESOURCE_KEY))
         );
-        assert!(requests[0].headers.is_empty(), "no licence key, no header");
+        assert!(requests[0].headers.is_empty(), "no license key, no header");
         assert!(requests[0].form.is_empty());
         assert_eq!(requests[0].user_agent, USER_AGENT);
         assert_eq!(
@@ -1361,10 +1477,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn with_a_licence_key_the_keys_are_fetched_on_it_in_a_header() {
+    async fn with_a_license_key_the_keys_are_fetched_on_it_in_a_header() {
         let fixture = Fixture::new();
         let http = FakeHttp::answering(vec![(200, &fixture.keys_json())]);
-        let client = new_client_with_licence(http.clone());
+        let client = new_client_with_license(http.clone());
         assert_eq!(client.public_keys().await.unwrap().len(), 2);
         let requests = http.requests();
         assert_eq!(requests.len(), 1);
@@ -1374,22 +1490,46 @@ mod tests {
         assert_eq!(request.url, format!("{ENDPOINT}id/key"));
         assert_eq!(
             request.headers,
-            vec![(LICENCE_KEY_HEADER.to_string(), "licence-value".to_string())]
+            vec![(LICENSE_KEY_HEADER.to_string(), "license-value".to_string())]
         );
-        assert_eq!(LICENCE_KEY_HEADER, "X-51D-License-Key");
+        assert_eq!(LICENSE_KEY_HEADER, "X-51D-License-Key");
         assert!(request.form.is_empty());
         assert_eq!(request.user_agent, USER_AGENT);
     }
 
     #[tokio::test]
-    async fn the_licence_key_is_in_no_url_of_any_call() {
+    #[allow(deprecated)]
+    async fn the_old_licence_names_still_work_as_the_new_ones() {
+        let fixture = Fixture::new();
+        let http = FakeHttp::answering(vec![(200, &fixture.keys_json())]);
+        let client = DidClient::builder(RESOURCE_KEY)
+            .endpoint(ENDPOINT)
+            .licence_key("license-value")
+            .http_client(http.clone())
+            .build()
+            .expect("the client builds");
+        assert!(client.has_licence_key());
+        assert!(client.has_license_key());
+        assert_eq!(crate::LICENCE_KEY_HEADER, LICENSE_KEY_HEADER);
+        client.public_keys().await.unwrap();
+        assert_eq!(
+            http.requests()[0].headers,
+            vec![(LICENSE_KEY_HEADER.to_string(), "license-value".to_string())]
+        );
+
+        let without = new_client(FakeHttp::answering(vec![]));
+        assert!(!without.has_licence_key());
+    }
+
+    #[tokio::test]
+    async fn the_license_key_is_in_no_url_of_any_call() {
         let fixture = Fixture::new();
         let http = FakeHttp::answering(vec![
             (200, &fixture.keys_json()),
             (200, r#"{"valid":true}"#),
             (200, r#"{"context":"verified"}"#),
         ]);
-        let client = new_client_with_licence(http.clone());
+        let client = new_client_with_license(http.clone());
         assert!(client.verify_signature(&fixture.fod_id).await.unwrap());
         assert!(client.verify(&fixture.fod_id).await.unwrap());
         client
@@ -1400,8 +1540,8 @@ mod tests {
         assert_eq!(requests.len(), 3, "a key fetch, a verify and a redeem");
         for request in &requests {
             assert!(
-                !request.url.contains("licence-value"),
-                "the licence key is in {}",
+                !request.url.contains("license-value"),
+                "the license key is in {}",
                 request.url
             );
         }
@@ -1729,12 +1869,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_later_licence_key_fetch_sends_the_datetime_on_the_bare_route() {
+    async fn a_later_license_key_fetch_sends_the_datetime_on_the_bare_route() {
         let fixture = Fixture::new();
         let started = whole_second_now() - Duration::days(1);
         let json = key_list(&[(started, None, &fixture.public_pem)]);
         let http = FakeHttp::answering(vec![(200, &json), (200, &json)]);
-        let client = new_client_with_licence(http.clone());
+        let client = new_client_with_license(http.clone());
         client.public_keys().await.unwrap();
         assert!(client.verify_signature(&fixture.fod_id).await.unwrap());
         let requests = http.requests();
@@ -1748,7 +1888,7 @@ mod tests {
         );
         assert_eq!(
             requests[1].headers,
-            vec![(LICENCE_KEY_HEADER.to_string(), "licence-value".to_string())]
+            vec![(LICENSE_KEY_HEADER.to_string(), "license-value".to_string())]
         );
     }
 
@@ -1989,11 +2129,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetching_from_a_cutoff_on_a_licence_key_reads_the_answer_strictly() {
+    async fn fetching_from_a_cutoff_on_a_license_key_reads_the_answer_strictly() {
         let now = whole_second_now();
         let unreadable = key_list(&[(now, Some(now), "no period")]);
         let http = FakeHttp::answering(vec![(200, &unreadable)]);
-        let client = new_client_with_licence(http.clone());
+        let client = new_client_with_license(http.clone());
         let error = client.fetch_keys_from(Some(now)).await.unwrap_err();
         assert!(matches!(error, Error::Protocol(_)), "{error}");
         let requests = http.requests();
@@ -2006,7 +2146,7 @@ mod tests {
         );
         assert_eq!(
             requests[0].headers,
-            vec![(LICENCE_KEY_HEADER.to_string(), "licence-value".to_string())]
+            vec![(LICENSE_KEY_HEADER.to_string(), "license-value".to_string())]
         );
         assert!(client.lock_cache().keys.is_none(), "nothing was held");
     }
@@ -2159,7 +2299,7 @@ mod tests {
             ),
             "{error}"
         );
-        let client = new_client_with_licence(FakeHttp::answering(vec![(200, "not json")]));
+        let client = new_client_with_license(FakeHttp::answering(vec![(200, "not json")]));
         let error = client.verify(&fixture.fod_id).await.unwrap_err();
         assert!(matches!(error, Error::UnexpectedStatus { .. }), "{error}");
     }
@@ -2195,7 +2335,7 @@ mod tests {
     // Redeem.
 
     #[tokio::test]
-    async fn redeem_posts_the_form_without_a_licence_field_when_none_was_given() {
+    async fn redeem_posts_the_form_without_a_license_field_when_none_was_given() {
         let fixture = Fixture::new();
         let http = FakeHttp::answering(vec![(
             200,
@@ -2218,35 +2358,46 @@ mod tests {
             form_value(request, "51did"),
             Some(fixture.encoded().as_str())
         );
-        assert_eq!(form_value(request, "result"), Some("sealed"));
+        assert_eq!(form_value(request, "sealedResult"), Some("sealed"));
+        assert_eq!(form_value(request, "transaction"), Some(""));
+        assert_eq!(
+            form_value(request, "result"),
+            Some("sealed"),
+            "the obsolete name goes too, for a service that predates sealedResult"
+        );
         assert_eq!(form_value(request, "challenge"), Some(""));
         assert!(
             form_value(request, "license").is_none(),
-            "no licence key, no field"
+            "no license key, no field"
         );
-        assert_eq!(request.form.len(), 4);
+        assert_eq!(request.form.len(), 6);
         assert!(request.headers.is_empty());
         assert_eq!(request.user_agent, USER_AGENT);
     }
 
     #[tokio::test]
-    async fn redeem_carries_the_licence_key_and_challenge_in_the_form_only() {
+    async fn redeem_carries_the_license_key_and_transaction_in_the_form_only() {
         let fixture = Fixture::new();
         let http = FakeHttp::answering(vec![(200, r#"{"context":"verified"}"#)]);
-        let client = new_client_with_licence(http.clone());
+        let client = new_client_with_license(http.clone());
         client
-            .redeem_encoded(&fixture.encoded(), "sealed", Some("nonce-1"))
+            .redeem_encoded(&fixture.encoded(), "sealed", Some("transaction-1"))
             .await
             .unwrap();
         let requests = http.requests();
         let request = &requests[0];
-        assert_eq!(form_value(request, "license"), Some("licence-value"));
-        assert_eq!(form_value(request, "challenge"), Some("nonce-1"));
-        assert_eq!(request.form.len(), 5);
-        assert!(!request.url.contains("licence-value"));
+        assert_eq!(form_value(request, "license"), Some("license-value"));
+        assert_eq!(form_value(request, "transaction"), Some("transaction-1"));
+        assert_eq!(
+            form_value(request, "challenge"),
+            Some("transaction-1"),
+            "the obsolete name goes too, for a service that predates transaction"
+        );
+        assert_eq!(request.form.len(), 7);
+        assert!(!request.url.contains("license-value"));
         assert!(
             request.headers.is_empty(),
-            "redeem sends the licence key in the form and no header"
+            "redeem sends the license key in the form and no header"
         );
     }
 
@@ -2308,6 +2459,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_part_of_the_license_key_is_kept_in_an_error() {
+        const KEY: &str = "LK-0123456789-WXYZ";
+        let fixture = Fixture::new();
+        for (status, body) in [
+            (400, format!(r#"{{"errors":["the key {KEY} is refused"]}}"#)),
+            (500, format!("the key {KEY} is refused")),
+        ] {
+            let client = DidClient::builder(RESOURCE_KEY)
+                .endpoint(ENDPOINT)
+                .license_key(KEY)
+                .http_client(FakeHttp::answering(vec![(status, body.as_str())]))
+                .build()
+                .unwrap();
+            let error = client
+                .redeem(&fixture.fod_id, "sealed", None)
+                .await
+                .unwrap_err();
+            let message = format!("{error} {error:?}");
+            let characters: Vec<char> = KEY.chars().collect();
+            for part in characters.windows(4) {
+                let part: String = part.iter().collect();
+                assert!(!message.contains(&part), "'{part}' is in {message}");
+            }
+            assert!(message.contains("is refused"), "{message}");
+        }
+    }
+
+    #[tokio::test]
     async fn redeem_reports_404_as_not_supported() {
         let fixture = Fixture::new();
         let client = new_client(FakeHttp::answering(vec![(404, "")]));
@@ -2351,6 +2530,192 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, Error::Transport(_)), "{error}");
+    }
+
+    // The answers of a service that sends status and humanConfidence.
+
+    /// A redeem answer from a service that sends the new fields, as the
+    /// cloud answers a call that sent the obsolete names beside the new ones
+    /// with a license key valid for Human Confidence.
+    const NEW_VERIFIED_ANSWER: &str = r#"{"signature":"verified","context":"verified",
+        "humanConfidence":"High","status":"success",
+        "verifiedAt":"2026-11-25T10:15:30Z","secondsSinceVerified":2,
+        "obsolete":["result is obsolete. Use sealedResult.",
+                    "challenge is obsolete. Use transaction."]}"#;
+
+    #[tokio::test]
+    async fn redeem_reads_a_new_answer_exactly_as_before() {
+        let fixture = Fixture::new();
+        let client = new_client_with_license(FakeHttp::answering(vec![(200, NEW_VERIFIED_ANSWER)]));
+        let result = client
+            .redeem(&fixture.fod_id, "sealed", Some("transaction-1"))
+            .await
+            .unwrap();
+        assert_eq!(result.context(), ContextOutcome::Verified);
+        assert_eq!(result.context_value(), Some("verified"));
+        assert_eq!(result.signature(), crate::SignatureOutcome::Verified);
+        assert!(result.factors().is_none());
+        assert_eq!(result.seconds_since_verified(), Some(2));
+        assert_eq!(result.status(), 200);
+        assert_eq!(result.outcome(), RedemptionOutcome::Success);
+        assert_eq!(result.status_value(), Some("success"));
+        assert_eq!(result.human_confidence(), Some(HumanConfidence::High));
+        assert!(result.body().contains("obsolete"), "the body is kept whole");
+    }
+
+    #[tokio::test]
+    async fn redeem_reads_a_new_failure_from_status_and_context() {
+        let fixture = Fixture::new();
+        for (word, context, outcome) in [
+            (
+                "expired",
+                ContextOutcome::Expired,
+                RedemptionOutcome::Expired,
+            ),
+            (
+                "replayed",
+                ContextOutcome::Replayed,
+                RedemptionOutcome::Replayed,
+            ),
+            (
+                "unreadable",
+                ContextOutcome::Unreadable,
+                RedemptionOutcome::Unreadable,
+            ),
+        ] {
+            let body = format!(
+                r#"{{"context":"{word}","status":"{word}",
+                    "obsolete":["result is obsolete. Use sealedResult."]}}"#
+            );
+            let client = new_client(FakeHttp::answering(vec![(200, body.as_str())]));
+            let result = client
+                .redeem(&fixture.fod_id, "sealed", None)
+                .await
+                .unwrap();
+            assert_eq!(result.context(), context, "{word}");
+            assert_eq!(result.outcome(), outcome, "{word}");
+            assert_eq!(result.human_confidence(), None, "{word}");
+        }
+        let client = new_client(FakeHttp::answering(vec![(
+            503,
+            r#"{"context":"unconfirmed","status":"unconfirmed"}"#,
+        )]));
+        let result = client
+            .redeem(&fixture.fod_id, "sealed", None)
+            .await
+            .unwrap();
+        assert_eq!(result.context(), ContextOutcome::Unconfirmed);
+        assert_eq!(result.outcome(), RedemptionOutcome::Unconfirmed);
+        assert_eq!(result.status(), 503);
+    }
+
+    #[tokio::test]
+    async fn verify_reads_a_new_answer_exactly_as_before() {
+        let fixture = Fixture::new();
+        let client = new_client(FakeHttp::answering(vec![(
+            200,
+            r#"{"valid":true,"humanConfidenceNullReason":"humanConfidence is a paid feature. You need a License Key valid for Human Confidence, presented on this call, to retrieve it."}"#,
+        )]));
+        assert!(client.verify(&fixture.fod_id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn verify_sends_no_license_key_as_before() {
+        let fixture = Fixture::new();
+        let http = FakeHttp::answering(vec![(200, r#"{"valid":true}"#)]);
+        let client = new_client_with_license(http.clone());
+        assert!(client.verify(&fixture.fod_id).await.unwrap());
+        let requests = http.requests();
+        assert!(
+            requests[0].headers.is_empty(),
+            "the plain call is unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_detailed_sends_the_license_key_in_a_header_and_reads_the_value() {
+        let fixture = Fixture::new();
+        let http = FakeHttp::answering(vec![(200, r#"{"valid":true,"humanConfidence":"Medium"}"#)]);
+        let client = new_client_with_license(http.clone());
+        let answer = client.verify_detailed(&fixture.fod_id).await.unwrap();
+        assert!(answer.valid());
+        assert_eq!(answer.human_confidence(), Some(HumanConfidence::Medium));
+        assert_eq!(answer.human_confidence_null_reason(), None);
+        let requests = http.requests();
+        assert_eq!(requests.len(), 1);
+        let encoded = escape_data_string(&fixture.encoded());
+        assert_eq!(
+            requests[0].url,
+            format!(
+                "{ENDPOINT}id/verify/{}?51did={encoded}&owid={encoded}",
+                escape_data_string(RESOURCE_KEY)
+            ),
+            "the same route as the plain call"
+        );
+        assert!(!requests[0].url.contains("license-value"));
+        assert_eq!(
+            requests[0].headers,
+            vec![(LICENSE_KEY_HEADER.to_string(), "license-value".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_detailed_without_a_license_key_reads_the_reason() {
+        let fixture = Fixture::new();
+        let http = FakeHttp::answering(vec![
+            (
+                200,
+                r#"{"valid":true,"humanConfidenceNullReason":"humanConfidence is a paid feature."}"#,
+            ),
+            (400, r#"{"valid":false}"#),
+            (400, r#"{"errors":["bad 51did"]}"#),
+        ]);
+        let client = new_client(http.clone());
+        let answer = client
+            .verify_encoded_detailed(&fixture.encoded())
+            .await
+            .unwrap();
+        assert!(answer.valid());
+        assert_eq!(answer.human_confidence(), None);
+        assert_eq!(
+            answer.human_confidence_null_reason(),
+            Some("humanConfidence is a paid feature.")
+        );
+        assert!(
+            http.requests()[0].headers.is_empty(),
+            "no license key, no header"
+        );
+
+        let answer = client.verify_detailed(&fixture.fod_id).await.unwrap();
+        assert!(!answer.valid());
+        assert_eq!(answer.status(), 400);
+
+        let error = client.verify_detailed(&fixture.fod_id).await.unwrap_err();
+        assert!(
+            matches!(error, Error::InvalidArgument(ref m) if m == "bad 51did"),
+            "{error}"
+        );
+        let error = client.verify_encoded_detailed("AAAA").await.unwrap_err();
+        assert!(matches!(error, Error::InvalidArgument(_)), "{error}");
+    }
+
+    #[tokio::test]
+    async fn only_a_200_verifies() {
+        let fixture = Fixture::new();
+        let refused = r#"{"valid":true,"humanConfidence":"High"}"#;
+        let http = FakeHttp::answering(vec![
+            (400, refused),
+            (400, refused),
+            (500, r#"{"valid":true}"#),
+        ]);
+        let client = new_client_with_license(http);
+        let answer = client.verify_detailed(&fixture.fod_id).await.unwrap();
+        assert!(!answer.valid(), "a 400 is invalid whatever its body says");
+        assert_eq!(answer.human_confidence(), None);
+        assert_eq!(answer.human_confidence_value(), None);
+        assert!(!client.verify(&fixture.fod_id).await.unwrap());
+        let error = client.verify_detailed(&fixture.fod_id).await.unwrap_err();
+        assert!(matches!(error, Error::UnexpectedStatus { .. }), "{error}");
     }
 
     // Helpers.

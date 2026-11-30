@@ -26,10 +26,6 @@
 //! The on-premise tests need the Lite file `_51DEGREES_DD_PATH` names, or the
 //! one at `cxx/data/device-detection`, and skip with a note without it.
 
-#[allow(dead_code)]
-#[path = "../../deprecated-names/environment.rs"]
-mod deprecated_names;
-
 use std::sync::Arc;
 
 use fiftyone_device_detection::configuration::{self, ElementOptions, PipelineOptions};
@@ -37,10 +33,11 @@ use fiftyone_device_detection::{Error, Pipeline, PipelineBuilder, Result};
 
 const NO_INNER: &str = "No Inner Exception.";
 
-/// The builders .NET's package gave that make an element, in the order
-/// this crate adds them. .NET's also gave `AppleProfileEngineBuilder`, whose
-/// engine the crates do not have, and its abstract builder classes, which
-/// make nothing.
+/// The builders .NET's package gives that make an element, in the order
+/// this crate adds them, as at .NET's rc, whose cloud request engine package
+/// adds `DerivedCloudEngineBuilder`. .NET's also gives
+/// `AppleProfileEngineBuilder`, whose engine the crates do not have, and its
+/// abstract builder classes, which make nothing.
 fn expected_builders() -> Vec<&'static str> {
     let mut names = vec![
         "SequenceElementBuilder",
@@ -50,6 +47,7 @@ fn expected_builders() -> Vec<&'static str> {
     if cfg!(feature = "cloud") {
         names.extend([
             "CloudRequestEngineBuilder",
+            "DerivedCloudEngineBuilder",
             "DeviceDetectionCloudEngineBuilder",
             "HardwareProfileCloudEngineBuilder",
         ]);
@@ -152,9 +150,7 @@ mod on_premise {
     /// The file `variable` names, or the one at `bundled` under `cxx/data`,
     /// or `None` with a note that the test is skipped.
     fn data_file(variable: &str, bundled: &str) -> Option<String> {
-        let given = crate::deprecated_names::var(variable)
-            .ok()
-            .map(PathBuf::from);
+        let given = std::env::var(variable).ok().map(PathBuf::from);
         let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../cxx/data")
             .join(bundled);

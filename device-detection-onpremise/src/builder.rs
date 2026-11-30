@@ -191,11 +191,14 @@ impl DeviceDetectionOnPremiseEngineBuilder {
     /// and with [`Self::create_temp_data_copy`] every profile does. Defaults to
     /// the system's temporary folder, [`std::env::temp_dir`].
     ///
-    /// The engine removes each copy it reads once it no longer reads it, and
-    /// leaves any other copy of the data file in the folder, such as one a
-    /// process that stopped left behind. .NET, through the C library, removes
-    /// those after each load from a copy other than on Apple systems, and on
-    /// Linux skips any that a process has open.
+    /// The engine removes each copy it reads once it no longer reads it. Once
+    /// it has loaded from a copy, on build and on each refresh, it also
+    /// removes every other copy of the data file in the folder, such as one a
+    /// process that stopped left behind, as the C library and .NET do. It
+    /// keeps a copy this process reads or is about to read, and on Linux and
+    /// Android one any process has open, and removes nothing on Apple
+    /// systems, as the C library does. A copy another process has open on
+    /// Windows cannot be removed and is left.
     pub fn temp_dir_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.temp_dir = Some(path.into());
         self
@@ -353,7 +356,8 @@ impl DeviceDetectionOnPremiseEngineBuilder {
     /// with that service before the engine is returned, so a startup poll (if
     /// requested) and the polling schedule are in effect. A startup poll that
     /// fails leaves the engine on the data file it loaded, as the
-    /// specification says, and the service logs the failure.
+    /// specification says, and the build logs the failure as a warning,
+    /// naming the data file and the status.
     pub fn build(self) -> Result<Arc<DeviceDetectionOnPremiseEngine>> {
         // The data-file configuration the engine carries. When auto-update was
         // requested, use that configuration; otherwise build a static one with
@@ -369,6 +373,10 @@ impl DeviceDetectionOnPremiseEngineBuilder {
                 None,
             ),
         };
+        let mut data_file_config = data_file_config;
+        data_file_config
+            .product_from_file
+            .get_or_insert(DeviceDetectionOnPremiseEngine::product_from_file);
         data_file_config.check_license_keys()?;
         let mut options = self.options;
         options
@@ -393,6 +401,9 @@ impl DeviceDetectionOnPremiseEngineBuilder {
             &self.requested_properties,
             &options,
         )?;
+        if let Some(copy) = &copy {
+            copy.remove_others(&self.data_file_path);
+        }
 
         let engine = Arc::new(
             DeviceDetectionOnPremiseEngine::from_manager(
@@ -414,9 +425,13 @@ impl DeviceDetectionOnPremiseEngineBuilder {
                 .cloned()
                 .ok_or_else(|| Error::configuration("engine has no data file to register"))?;
             let as_engine: Arc<dyn OnPremiseAspectEngine> = engine.clone();
-            // A failed update on start-up leaves the engine on the data file it
-            // loaded, as the specification says, and the service logs it.
-            let _ = service.register(as_engine, data_file);
+            // The service passes a failed update on start-up to its caller,
+            // as the errors table says. The engine already reads the data
+            // file it has, so the build falls back to it, as the update on
+            // start-up process says, and logs why, as nothing else would.
+            if let Err(error) = service.register(as_engine, Arc::clone(&data_file)) {
+                log::warn!("{}", error.on_startup_message(data_file.identifier()));
+            }
         }
 
         Ok(engine)

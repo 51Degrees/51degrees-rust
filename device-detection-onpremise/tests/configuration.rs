@@ -28,10 +28,6 @@
 //! `_51DEGREES_DD_PATH` names, or the one at `cxx/data/device-detection`, and
 //! skip with a note without it.
 
-#[allow(dead_code)]
-#[path = "../../deprecated-names/environment.rs"]
-mod deprecated_names;
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
@@ -55,9 +51,7 @@ const MOBILE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) \
 const DISTRIBUTOR: &str = "https://distributor.51degrees.com/api/v2/download";
 
 fn lite_data_file() -> Option<PathBuf> {
-    let given = crate::deprecated_names::var("_51DEGREES_DD_PATH")
-        .ok()
-        .map(PathBuf::from);
+    let given = std::env::var("_51DEGREES_DD_PATH").ok().map(PathBuf::from);
     let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../cxx/data/device-detection/51Degrees-LiteV4.1.hash");
     given
@@ -852,9 +846,11 @@ fn a_copy_of_the_data_file_is_read_when_asked() {
 /// `SetReuseTempFile` true reads a copy of the data file already in the
 /// temporary folder, found as the C library that .NET passes the setting to
 /// finds one, and the engine removes it as it removes a copy it made. With
-/// false a new copy is made beside it, and the copy already there stays. The
-/// files expected are read from the C library's `dataset.c` and `file.c`,
-/// not from a .NET run.
+/// false a new copy is made beside it and read, and the copy already there is
+/// then removed, as the C library removes the other copies after a load from
+/// a copy, other than on Apple systems, where it stays. The files expected
+/// are read from the C library's `dataset.c` and `file.c`, not from a .NET
+/// run.
 #[test]
 fn reuse_temp_file_reads_a_copy_already_in_the_folder() {
     let Some(lite) = lite() else { return };
@@ -887,10 +883,14 @@ fn reuse_temp_file_reads_a_copy_already_in_the_folder() {
         if reuse == "true" {
             assert_eq!(read, [left.as_str()], "{reuse}");
             assert_eq!(kept, Vec::<String>::new(), "{reuse}");
-        } else {
+        } else if cfg!(target_vendor = "apple") {
             assert_eq!(read.len(), 2, "{reuse}");
             assert_eq!(kept, [left.as_str()], "{reuse}");
             std::fs::remove_file(folder.join(&left)).unwrap();
+        } else {
+            assert_eq!(read.len(), 1, "{reuse}");
+            assert_ne!(read[0], left, "{reuse}");
+            assert_eq!(kept, Vec::<String>::new(), "{reuse}");
         }
     }
     std::fs::remove_dir_all(&folder).unwrap();

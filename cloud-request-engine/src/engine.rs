@@ -24,27 +24,36 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use fiftyone_caching::PutCache;
 use fiftyone_pipeline_core::constants::EVIDENCE_HTTP_REQUEST_KEY;
-use fiftyone_pipeline_core::redact::{mask, redact_with};
+use fiftyone_pipeline_core::redact::{hide_with, mask, redact, redact_with, HIDDEN};
 use fiftyone_pipeline_core::{
     Error, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, EvidencePrefix, FlowData,
     FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result, TypedKey,
 };
 use fiftyone_pipeline_engines::{AspectEngine, AspectPropertyMetaData, EngineDeployment};
 use serde::de::IgnoredAny;
+// std::time::Instant panics on wasm32-unknown-unknown, which has no clock.
+use web_time::Instant;
 
 use crate::constants;
-use crate::data::CloudRequestData;
-use crate::http::{CloudHttpClient, CloudHttpRequest, HttpMethod};
+use crate::data::{CloudRequestData, Fetched};
+use crate::http::{
+    AsyncCloudHttpClient, CloudHttpClient, CloudHttpRequest, CloudHttpResponse, HttpMethod,
+};
+use crate::human_confidence::{self, SealedHumanConfidence};
 use crate::properties::LicensedProducts;
 use crate::recovery::{RecoveryConfig, RecoveryGate};
-use crate::response::{cloud_error, validate_keeping_warnings, validate_response, ParsedResponse};
+use crate::response::{cloud_error, validate_hiding, validate_keeping_warnings, ParsedResponse};
 use crate::state::CloudEngineState;
+use crate::transaction::{self, HumanConfidencePage, HumanConfidenceTransactions};
 
 /// The longest recovery period the engine holds, 100 years in seconds, so
 /// that adding it to the current instant cannot overflow.
@@ -57,6 +66,19 @@ const NO_CLIENT: &str = "no CloudHttpClient was supplied and the `reqwest-client
                          supply one with CloudRequestEngineBuilder::http_client(..) or \
                          enable the `reqwest-client` feature to use the built-in reqwest \
                          client";
+
+/// What processing says when the engine has only an asynchronous client and
+/// the flow data was not given to [`CloudRequestEngine::fetch`] first.
+const NOT_FETCHED: &str = "the CloudRequestEngine has only an asynchronous client, so its \
+                           request is made by CloudRequestEngine::fetch, which must be \
+                           awaited with the flow data before the flow data is processed";
+
+/// What `build` says when the builder has only an asynchronous client and no
+/// saved state, so it cannot make the discovery requests.
+const BUILD_ASYNC: &str = "the CloudRequestEngineBuilder has only an asynchronous client, \
+                           so build cannot fetch the evidence keys and accessible \
+                           properties. Use build_async, or supply a saved state with \
+                           set_state";
 
 /// The set of resolved endpoint URLs the engine talks to.
 #[derive(Debug, Clone)]
@@ -153,13 +175,10 @@ struct Endpoints {
 /// [`CloudRequestEngine::accepted_evidence_keys`] return an error and the
 /// engine's evidence key filter accepts nothing.
 ///
-/// An engine holding a license key and no resource key is the exception,
-/// because the accessible-properties endpoint takes a resource key and refuses
-/// a request without one. The builder therefore does not call it, and
-/// [`CloudRequestEngine::public_properties`] is empty for such an engine. A
-/// downstream cloud aspect engine treats that the same way as a resource key
-/// that grants it no product, reading the response JSON and inferring each
-/// property's type from the value.
+/// An engine holding a license key and no resource key asks for the
+/// accessible properties with the license key, sent as `license` in the body
+/// of a POST so that the key stays out of request logs. The cloud answers it
+/// with every property the license key entitles.
 ///
 /// # Persisting discovered state
 ///
@@ -223,7 +242,7 @@ pub struct CloudRequestEngine {
     /// error on the way out can have them taken out of it by value. Matching
     /// the value itself catches a credential that the shape-based rules in
     /// [`fiftyone_pipeline_core::redact`] would not recognise.
-    secrets: Vec<String>,
+    secrets: Secrets,
     /// The properties the caller asked for, sent as the `values` parameter.
     /// Never empty with a license key alone, and empty or not with a resource
     /// key.
@@ -234,7 +253,12 @@ pub struct CloudRequestEngine {
     values_checked: AtomicBool,
     cloud_request_origin: Option<String>,
     endpoints: Endpoints,
-    http: Arc<dyn CloudHttpClient>,
+    /// The client `process` sends through. [`None`] when the engine has only
+    /// an asynchronous client.
+    http: Option<Arc<dyn CloudHttpClient>>,
+    /// The client [`CloudRequestEngine::fetch`] sends through, when one was
+    /// supplied.
+    async_http: Option<Arc<dyn AsyncCloudHttpClient>>,
     /// The request timeout the builder was given, which the built-in client
     /// applies. A client supplied to the builder keeps its own.
     timeout: Duration,
@@ -270,6 +294,9 @@ pub struct CloudRequestEngine {
     /// The evidence key filter until the evidence keys are known, which
     /// accepts nothing.
     no_evidence_keys: EvidenceKeyFilterWhitelist,
+    /// The transaction kept for each page, for sealed Human Confidence
+    /// results.
+    transactions: Arc<HumanConfidenceTransactions>,
 }
 
 impl CloudRequestEngine {
@@ -326,9 +353,8 @@ impl CloudRequestEngine {
     /// failure at build time it returns an [`Error::CloudRequest`] until a
     /// process call has fetched them.
     ///
-    /// It is empty for an engine authenticating with a license key, because the
-    /// accessible-properties endpoint takes a resource key and refuses a request
-    /// without one, so there is nothing for the builder to fetch.
+    /// For an engine authenticating with a license key alone they are the
+    /// properties the license key entitles.
     pub fn public_properties(&self) -> Result<&LicensedProducts> {
         self.public_properties.get().ok_or_else(discovery_pending)
     }
@@ -363,7 +389,7 @@ impl CloudRequestEngine {
     /// outage costs one failed request per call. A failed request logs the
     /// discovery error, as .NET does, and is returned, so suppressed process
     /// exceptions cover it. The warm-up warning is for the build alone.
-    fn discover(&self) -> Result<()> {
+    fn discover(&self, http: &dyn CloudHttpClient, made: &mut bool) -> Result<()> {
         if self.has_loaded_metadata() {
             return Ok(());
         }
@@ -371,39 +397,247 @@ impl CloudRequestEngine {
             .discovery
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        run_blocking(self.discover_through(Transport::Blocking(http), made))
+    }
+
+    /// The discovery of [`CloudRequestEngine::discover`] through either
+    /// client, without its lock. An asynchronous caller does not take the
+    /// lock, because on a single-threaded host a second request waiting on
+    /// it would stop the thread, so requests that arrive during an attempt
+    /// each make their own. `made` is set once the recovery gate lets a
+    /// request be sent.
+    async fn discover_through(&self, transport: Transport<'_>, made: &mut bool) -> Result<()> {
         if self.has_loaded_metadata() {
             return Ok(());
         }
         self.recovery
             .check()
             .map_err(|message| cloud_error(0, None, message))?;
+        *made = true;
         let origin = self.cloud_request_origin.as_deref();
         if self.evidence_filter.get().is_none() {
             let filter = fetch_evidence_keys(
-                self.http.as_ref(),
+                transport,
                 &self.recovery,
                 &self.endpoints,
                 origin,
                 &self.secrets,
-            )?;
+            )
+            .await?;
             let _ = self.evidence_filter.set(filter);
         }
         if self.public_properties.get().is_none() {
-            let products = match &self.resource_key {
-                Some(key) => fetch_public_properties(
-                    self.http.as_ref(),
-                    &self.recovery,
-                    &self.endpoints,
-                    key,
-                    self.license_key.as_deref(),
-                    origin,
-                    &self.secrets,
-                ),
-                None => Ok(LicensedProducts::default()),
-            }?;
+            let products = fetch_public_properties(
+                transport,
+                &self.recovery,
+                &self.endpoints,
+                self.resource_key.as_deref(),
+                self.license_key.as_deref(),
+                origin,
+                &self.secrets,
+            )
+            .await?;
             let _ = self.public_properties.set(products);
         }
         Ok(())
+    }
+
+    /// Make this flow data's cloud request ahead of processing, through the
+    /// asynchronous client, or through the blocking one when the engine has
+    /// no asynchronous client.
+    ///
+    /// A host that can only await its HTTP requests, such as a
+    /// single-threaded `wasm32-unknown-unknown` host, awaits this with each
+    /// flow data and then processes the flow data. Processing uses the outcome left here instead
+    /// of making the request, so a failure is recorded on the flow data and
+    /// returned as the pipeline's `suppress_process_exceptions` setting says.
+    /// Discovery is retried first when it failed at build time, and the
+    /// response cache and recovery mode apply as they do to processing.
+    ///
+    /// The request carries the evidence the flow data holds when this is
+    /// called, so evidence that an element placed before this engine adds
+    /// while processing is not sent. A second call for the same flow data,
+    /// or a call for one already processed, does nothing.
+    ///
+    /// ```no_run
+    /// # use std::sync::Arc;
+    /// # use fiftyone_cloud_request_engine::{AsyncCloudHttpClient, CloudRequestEngine};
+    /// # use fiftyone_pipeline_core::{Evidence, Pipeline};
+    /// # async fn run(client: Arc<dyn AsyncCloudHttpClient>) -> fiftyone_pipeline_core::Result<()> {
+    /// let engine = Arc::new(
+    ///     CloudRequestEngine::builder()
+    ///         .resource_key("my-resource-key")
+    ///         .async_http_client(client)
+    ///         .build_async()
+    ///         .await?,
+    /// );
+    /// let pipeline = Pipeline::builder()
+    ///     .add_element(engine.clone())
+    ///     .build()?;
+    /// let mut data = pipeline.create_flow_data_with(
+    ///     Evidence::builder().add("header.user-agent", "Mozilla/5.0").build(),
+    /// );
+    /// engine.fetch(&mut data).await;
+    /// data.process()?;
+    /// # Ok(())
+    /// # }
+    /// # let _ = run;
+    /// ```
+    pub async fn fetch(&self, data: &mut FlowData) {
+        if data.is_processed() {
+            return;
+        }
+        match data.get_or_add(Self::DATA_KEY, started_data) {
+            Ok(cloud) if !cloud.has_fetched() => {}
+            _ => return,
+        }
+        self.keep_unanswered_human_confidence(data);
+        let outcome = match (&self.async_http, &self.http) {
+            (Some(http), _) => self.fetch_through(data, Transport::Async(http.as_ref())),
+            (None, Some(http)) => self.fetch_through(data, Transport::Blocking(http.as_ref())),
+            (None, None) => return,
+        }
+        .await;
+        let fetched = match outcome {
+            Ok(()) => Fetched::Answered,
+            Err(error) => Fetched::Failed(error),
+        };
+        if let Some(cloud) = data.get_mut_cloud() {
+            cloud.set_fetched(fetched);
+        }
+    }
+
+    /// The request of [`CloudRequestEngine::fetch`], after discovery.
+    async fn fetch_through(&self, data: &mut FlowData, transport: Transport<'_>) -> Result<()> {
+        let mut made = false;
+        let discovered = match transport {
+            Transport::Blocking(http) => self.discover(http, &mut made),
+            Transport::Async(_) => self.discover_through(transport, &mut made).await,
+        };
+        if let Err(error) = discovered {
+            self.keep_failed_discovery(data, made);
+            return Err(error);
+        }
+        self.request(data, transport).await
+    }
+
+    /// Issue a page its id and transaction for a sealed Human Confidence
+    /// result, keeping the transaction here. The page loads the client script
+    /// from [`HumanConfidencePage::script_url`] and sends
+    /// [`HumanConfidencePage::id`] back beside its sealed result, as
+    /// [`HumanConfidenceTransactions`] sets out. `None` only where the platform gives
+    /// no random bytes.
+    pub fn human_confidence_page(&self) -> Option<HumanConfidencePage> {
+        self.transactions.issue()
+    }
+
+    /// Set the Human Confidence fields of a flow data's json call, as
+    /// [Redeeming through the JSON call](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#redeeming-through-the-json-call)
+    /// sets out, and return the transaction the call redeems with, if any.
+    ///
+    /// The page id in [`PAGE_EVIDENCE`](crate::PAGE_EVIDENCE) is only for
+    /// the engine, so it is never sent. Where the request carries a sealed
+    /// result, evidence that strips to `transaction` or `challenge` is left
+    /// out, and the transaction kept for the page is taken, whether or not it
+    /// is used, so it is used once. The call then redeems only where the
+    /// engine has a License Key and the page has a transaction kept: it sends
+    /// that transaction as `transaction`, and names `derived.HumanConfidence`
+    /// and `derived.HumanConfidenceSource` in the Requested Properties,
+    /// added only to the call and never to the list the missing-property
+    /// check compares. Otherwise the sealed result is left out of the call,
+    /// nothing is redeemed, and the result says why.
+    fn human_confidence_fields(
+        &self,
+        data: &FlowData,
+        form: &mut Vec<(String, String)>,
+        sealed: bool,
+    ) -> SealedCall {
+        let page_field = strip_prefix(transaction::PAGE_EVIDENCE);
+        form.retain(|(name, _)| !name.eq_ignore_ascii_case(&page_field));
+        if !sealed {
+            leave_out_stray_sealed_result(form);
+            return SealedCall::None;
+        }
+        leave_out_transactions(form);
+        let transaction = data
+            .evidence()
+            .get(transaction::PAGE_EVIDENCE)
+            .and_then(|page| self.transactions.take(page));
+        match (transaction, &self.license_key) {
+            (Some(transaction), Some(_)) => {
+                for property in human_confidence::PROPERTIES {
+                    add_requested_property(form, property);
+                }
+                form.push((
+                    human_confidence::TRANSACTION_FIELD.to_owned(),
+                    transaction.clone(),
+                ));
+                SealedCall::Sent(transaction)
+            }
+            (_, license_key) => {
+                form.retain(|(name, _)| {
+                    !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
+                });
+                SealedCall::NotSent(if license_key.is_none() {
+                    human_confidence::NO_LICENSE_KEY
+                } else {
+                    human_confidence::NO_TRANSACTION
+                })
+            }
+        }
+    }
+
+    /// Keep the Human Confidence Properties a request that carries a sealed
+    /// result has before its call is made, so a call that is never made
+    /// leaves them saying why. Nothing is kept where the flow data already
+    /// holds them, as from [`CloudRequestEngine::fetch`]. A recovery period
+    /// replaces them with its own message later, so a call left unmade here,
+    /// as by an engine with only an asynchronous client whose fetch was not
+    /// awaited, is a failed request.
+    fn keep_unanswered_human_confidence(&self, data: &mut FlowData) {
+        if human_confidence::sealed_result(data.evidence()).is_none() {
+            return;
+        }
+        let message = self.unanswered_message(data, true);
+        if let Some(cloud) = data.get_mut_cloud() {
+            if cloud.human_confidence().is_none() {
+                cloud.set_human_confidence(SealedHumanConfidence::not_redeemed(message));
+            }
+        }
+    }
+
+    /// Keep the Human Confidence Properties of a request that carries a
+    /// sealed result whose discovery failed before its json call: the
+    /// request failed where a discovery request was made, and no request
+    /// made where the recovery gate held it back.
+    fn keep_failed_discovery(&self, data: &mut FlowData, made: bool) {
+        if human_confidence::sealed_result(data.evidence()).is_none() {
+            return;
+        }
+        let message = self.unanswered_message(data, made);
+        if let Some(cloud) = data.get_mut_cloud() {
+            cloud.set_human_confidence(SealedHumanConfidence::not_redeemed(message));
+        }
+    }
+
+    /// The message for a sealed result whose json call was not answered,
+    /// the first case that applies: no License Key, no transaction kept for
+    /// the page, then the request failed, or no request made where
+    /// `failed` is false because a recovery period held it back.
+    fn unanswered_message(&self, data: &FlowData, failed: bool) -> &'static str {
+        let kept = data
+            .evidence()
+            .get(transaction::PAGE_EVIDENCE)
+            .is_some_and(|page| self.transactions.holds(page));
+        if self.license_key.is_none() {
+            human_confidence::NO_LICENSE_KEY
+        } else if !kept {
+            human_confidence::NO_TRANSACTION
+        } else if failed {
+            human_confidence::REQUEST_FAILED
+        } else {
+            human_confidence::NO_REQUEST
+        }
     }
 
     /// Build the url-encoded form body for a flow data from the evidence
@@ -487,7 +721,7 @@ impl CloudRequestEngine {
                 if from == FormEvidence::All
                     && !key_prefix(key).eq_ignore_ascii_case(EvidencePrefix::Query.as_str())
                 {
-                    log_conflict(key, value, &field, &entries);
+                    log_conflict(entry, &field, &entries);
                 }
                 existing.1 = name;
                 existing.2 = value.to_owned();
@@ -504,9 +738,10 @@ impl CloudRequestEngine {
     ///
     /// The cloud service leaves out a property the credential does not cover
     /// without saying so. Asked for on its own it answers `200` with a top-level
-    /// `errors` list, which [`validate_response`] already raises, but asked for
-    /// alongside a property the credential does cover it answers `200` carrying
-    /// the covered one and nothing at all about the one it dropped. Silence is
+    /// `errors` list, which [`validate_response`](crate::validate_response)
+    /// already raises, but asked for alongside a property the credential does
+    /// cover it answers `200` carrying the covered one and nothing at all
+    /// about the one it dropped. Silence is
     /// then the only symptom, so the engine looks for it rather than leaving a
     /// caller to work out why a property it asked for never appears. With a
     /// resource key and no license key, a listed property the credential does
@@ -619,10 +854,10 @@ impl CloudRequestEngine {
 /// The cloud service's warnings with the engine's own credentials masked. The
 /// shape rules that cleaned them cannot find a licence key, which has no
 /// shape of its own, so the values the engine holds are masked here.
-fn mask_warnings(warnings: Vec<String>, secrets: &[String]) -> Vec<String> {
+fn mask_warnings(warnings: Vec<String>, secrets: &Secrets) -> Vec<String> {
     warnings
         .into_iter()
-        .map(|warning| redact_with(&warning, secrets).into_owned())
+        .map(|warning| secrets.clean(&warning))
         .collect()
 }
 
@@ -656,6 +891,68 @@ enum FormEvidence {
     /// [caching specification](https://github.com/51Degrees/specifications/blob/d72eb074feb014a22e67d19802e1158a27658664/pipeline-specification/features/caching.md#generation-of-keys)
     /// asks.
     Accepted,
+}
+
+/// What a flow data's json call does with a sealed result.
+enum SealedCall {
+    /// The request carries no sealed result.
+    None,
+    /// The sealed result is not sent, for the reason given.
+    NotSent(&'static str),
+    /// The sealed result is sent, with this transaction.
+    Sent(String),
+}
+
+/// The fields a transaction is sent under, `transaction` and its older name
+/// `challenge`, which evidence may not add beside the one the engine keeps.
+const TRANSACTION_FIELDS: [&str; 2] = [human_confidence::TRANSACTION_FIELD, "challenge"];
+
+/// Leave every field that strips to `transaction` or `challenge` out of a
+/// call.
+fn leave_out_transactions(form: &mut Vec<(String, String)>) {
+    form.retain(|(name, _)| {
+        !TRANSACTION_FIELDS
+            .iter()
+            .any(|field| name.eq_ignore_ascii_case(field))
+    });
+}
+
+/// Only a `query.humanconfidence` that is not blank, as
+/// [`human_confidence::is_blank`] decides, is a sealed result. A value that
+/// reaches the call as `humanconfidence` from any other evidence, being a
+/// header, a cookie, `server.` or no prefix, is left out, and so are the
+/// request's own `transaction` and `challenge`, so the remote server is
+/// never asked to redeem with a transaction the request chose. A blank one
+/// is left out too, and changes nothing else.
+fn leave_out_stray_sealed_result(form: &mut Vec<(String, String)>) {
+    let stray = form.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
+            && !human_confidence::is_blank(value)
+    });
+    form.retain(|(name, _)| !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD));
+    if stray {
+        leave_out_transactions(form);
+    }
+}
+
+/// Add `property` to the call's Requested Properties where they don't name
+/// it in any letter case, writing a `values` field where there is none.
+fn add_requested_property(form: &mut Vec<(String, String)>, property: &str) {
+    match form
+        .iter_mut()
+        .find(|(name, _)| name == constants::VALUES_PARAMETER)
+    {
+        Some((_, values)) => {
+            if !values
+                .split(',')
+                .any(|name| name.trim().eq_ignore_ascii_case(property))
+            {
+                values.push(',');
+                values.push_str(property);
+            }
+        }
+        None => form.push((constants::VALUES_PARAMETER.to_owned(), property.to_owned())),
+    }
 }
 
 /// Whether a field is a reserved name, being the credentials in either
@@ -719,37 +1016,16 @@ fn carries_identifier(json: &str) -> bool {
     }
 }
 
-/// The base endpoint from the environment. `_51DEGREES_CLOUD_ENDPOINT` is
-/// read first. When it is unset or empty the deprecated name it replaced is
-/// read. Whatever that name is set to is returned, an empty value included,
-/// and a warning is logged the first time.
+/// The base endpoint from `_51DEGREES_CLOUD_ENDPOINT`, whatever it is set
+/// to, an empty value included.
 fn endpoint_from_environment() -> Option<String> {
-    static WARNED: Once = Once::new();
-    let current = std::env::var(constants::CLOUD_ENDPOINT_VARIABLE).ok();
-    if current.as_deref().is_some_and(|value| !value.is_empty()) {
-        return current;
-    }
-    #[allow(deprecated)]
-    let old_name = constants::CLOUD_ENDPOINT_ENV_VAR;
-    match std::env::var(old_name) {
-        Ok(old) => {
-            WARNED.call_once(|| {
-                log::warn!(
-                    "The environment variable '{old_name}' is deprecated and '{}' replaces it.",
-                    constants::CLOUD_ENDPOINT_VARIABLE
-                );
-            });
-            Some(old)
-        }
-        Err(_) => current,
-    }
+    std::env::var(constants::CLOUD_ENDPOINT_VARIABLE).ok()
 }
 
 /// Validate that a resolved endpoint is a well-formed absolute http(s) URL.
 ///
 /// The base endpoint can come from the builder's `endpoint`/`*_endpoint` setters,
-/// the environment (`_51DEGREES_CLOUD_ENDPOINT`, or the deprecated
-/// `51DEGREES_CLOUD_ENDPOINT` it replaced), or the default, so a value with
+/// the environment (`_51DEGREES_CLOUD_ENDPOINT`), or the default, so a value with
 /// no scheme, an empty host, or stray whitespace is caught here rather than
 /// producing a malformed request URL later. This checks the format only: it
 /// cannot know a deployment-specific path (such as `/api/v4`) is missing, since a
@@ -830,51 +1106,112 @@ fn request_precedence(key: &str) -> (u32, &str, &str) {
     (rank, prefix, key)
 }
 
-/// Log a warning that `key` replaces evidence sent under the same `field`,
+/// Log a warning that `entry` replaces evidence sent under the same `field`,
 /// naming every other entry whose key ends with that field, as .NET does.
-/// A credential can be among them, as `query.resource` ends with `source`, so
-/// each value is written as [`shown_value`] gives it.
-fn log_conflict(key: &str, value: &str, field: &str, entries: &[EvidenceEntry<'_>]) {
+/// Each key is written as it was first spelled. A credential can be among
+/// them, as `query.resource` ends with `source`, so each value is written as
+/// [`shown_value`] gives it.
+fn log_conflict(entry: &EvidenceEntry<'_>, field: &str, entries: &[EvidenceEntry<'_>]) {
     let conflicts: Vec<String> = entries
         .iter()
-        .map(|entry| (entry.key(), entry.value()))
-        .filter(|(other, _)| *other != key && other.ends_with(field))
-        .map(|(other, other_value)| format!("{other}={}", shown_value(other, other_value)))
+        .filter(|other| other.key() != entry.key() && other.key().ends_with(field))
+        .map(|other| {
+            format!(
+                "{}={}",
+                other.key_as_given(),
+                shown_value(other.key(), other.value())
+            )
+        })
         .collect();
     log::warn!(
-        "'{key}={}' evidence conflicts with '{}'",
-        shown_value(key, value),
+        "'{}={}' evidence conflicts with '{}'",
+        entry.key_as_given(),
+        shown_value(entry.key(), entry.value()),
         conflicts.join("', '")
     );
 }
 
-/// An evidence value as a log record shows it. The value of a resource key
-/// or licence key field, in either spelling, is masked to its last 4
-/// characters.
+/// An evidence value as a log record shows it, decided by the field the
+/// entry's own key strips to. A licence key in either spelling, a sealed
+/// Human Confidence result, its page id, and a transaction or challenge are
+/// left out whole, because no part of any of them may be logged. A resource
+/// key is masked to its last 4 characters.
 fn shown_value<'a>(key: &str, value: &'a str) -> Cow<'a, str> {
     let field = strip_prefix(key);
-    let is_credential = CREDENTIAL_FIELDS
-        .iter()
-        .any(|name| field.eq_ignore_ascii_case(name));
-    if is_credential {
+    let is = |names: &[&str]| names.iter().any(|name| field.eq_ignore_ascii_case(name));
+    if is(&HIDDEN_IN_LOGS) || is(&TRANSACTION_FIELDS) {
+        Cow::Borrowed(HIDDEN)
+    } else if is(&CREDENTIAL_FIELDS) {
         Cow::Owned(mask(value))
     } else {
         Cow::Borrowed(value)
     }
 }
 
+/// The evidence fields whose values a log record leaves out whole, beside
+/// [`TRANSACTION_FIELDS`].
+const HIDDEN_IN_LOGS: [&str; 4] = [
+    constants::LICENSE_PARAMETER,
+    LICENCE_SPELLING,
+    human_confidence::SEALED_RESULT_FIELD,
+    "humanconfidencepage",
+];
+
 impl FlowElement for CloudRequestEngine {
     fn process(&self, data: &mut FlowData) -> Result<()> {
         // Record that the engine started before making the request, so a
         // consumer can tell the engine ran even if the request then fails.
-        data.get_or_add(Self::DATA_KEY, || {
-            CloudRequestData::new(constants::ELEMENT_DATA_KEY).with_process_started(true)
-        })?;
+        let cloud = data.get_or_add(Self::DATA_KEY, started_data)?;
+
+        // A request made by fetch stands in for this one.
+        match cloud.take_fetched() {
+            Some(Fetched::Answered) => return Ok(()),
+            Some(Fetched::Failed(error)) => return Err(error),
+            None => {}
+        }
+        self.keep_unanswered_human_confidence(data);
+        let Some(http) = &self.http else {
+            return Err(Error::configuration(NOT_FETCHED));
+        };
 
         // Discovery normally completed at build time. After a transient
         // failure then, it is retried here and the request fails until it
         // succeeds.
-        self.discover()?;
+        let mut made = false;
+        if let Err(error) = self.discover(http.as_ref(), &mut made) {
+            self.keep_failed_discovery(data, made);
+            return Err(error);
+        }
+        run_blocking(self.request(data, Transport::Blocking(http.as_ref())))
+    }
+
+    fn data_key(&self) -> &str {
+        constants::ELEMENT_DATA_KEY
+    }
+
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        self.accepted()
+    }
+
+    fn is_evidence_key_filter_complete(&self) -> bool {
+        self.evidence_filter.get().is_some()
+    }
+
+    fn properties(&self) -> &[PropertyMetaData] {
+        &self.properties
+    }
+}
+
+impl CloudRequestEngine {
+    /// The request for a flow data whose discovery is complete, through
+    /// either client. Serves a stored response when the response cache holds
+    /// one, and otherwise sends the request and stores the answer in the flow
+    /// data.
+    async fn request(&self, data: &mut FlowData, transport: Transport<'_>) -> Result<()> {
+        // A request that carries a sealed Human Confidence result redeems it,
+        // and the answer is for that request alone, so it is neither served
+        // from nor stored in the cache.
+        let sealed = human_confidence::sealed_result(data.evidence()).map(str::to_owned);
 
         // When a response cache is configured, key on this request's accepted
         // evidence and serve a stored response without calling the cloud. The
@@ -887,7 +1224,14 @@ impl FlowElement for CloudRequestEngine {
         let cache_key = self
             .response_cache
             .as_ref()
-            .map(|_| cache_key(&self.build_content(data, FormEvidence::Accepted)));
+            .filter(|_| sealed.is_none())
+            .map(|_| {
+                // A stray sealed result is not sent, so it is not part of the
+                // request a stored response is found by either.
+                let mut accepted = self.build_content(data, FormEvidence::Accepted);
+                leave_out_stray_sealed_result(&mut accepted);
+                cache_key(&accepted)
+            });
         if let (Some(cache), Some(key)) = (&self.response_cache, &cache_key) {
             if let Some(body) = cache.get(key).filter(|body| !carries_identifier(body)) {
                 // The body validated when it was stored, so re-validating it
@@ -898,7 +1242,9 @@ impl FlowElement for CloudRequestEngine {
                     body,
                     retry_after: None,
                 };
-                if let Ok(mut parsed) = validate_response(&cached, &self.endpoints.data, true) {
+                if let Ok(mut parsed) =
+                    validate_hiding(&cached, &self.endpoints.data, true, &self.secrets.hidden)
+                {
                     // A cached body is as good a sample as a live one for the
                     // asked-for property check, and on a short-lived host the
                     // first response after a cold start may well be this one.
@@ -921,21 +1267,68 @@ impl FlowElement for CloudRequestEngine {
 
         // The request sends every evidence value, including evidence the
         // service does not list, because what the service uses changes over time.
+        let mut form = self.build_content(data, FormEvidence::All);
+        let call = self.human_confidence_fields(data, &mut form, sealed.is_some());
+        let unanswered = match &call {
+            SealedCall::None => None,
+            SealedCall::NotSent(message) => Some(*message),
+            // Kept only where the recovery gate holds the call back, as any
+            // call it lets through replaces it below.
+            SealedCall::Sent(_) => Some(human_confidence::NO_REQUEST),
+        };
+        if let (Some(message), Some(cloud)) = (unanswered, data.get_mut_cloud()) {
+            cloud.set_human_confidence(SealedHumanConfidence::not_redeemed(message));
+        }
+        let transaction = match call {
+            SealedCall::Sent(transaction) => Some(transaction),
+            _ => None,
+        };
+        let transaction_sent = transaction.is_some();
         let request = CloudHttpRequest {
             method: HttpMethod::Post,
             url: self.endpoints.data.clone(),
-            form: self.build_content(data, FormEvidence::All),
+            form,
             origin: self.cloud_request_origin.clone(),
         };
-        let mut parsed = send_and_validate(
-            self.http.as_ref(),
+        // The sealed result and the transaction are masked as the keys are,
+        // so no warning logged and no error returned can carry them.
+        let mut secrets = self.secrets.clone();
+        secrets.hidden.extend(sealed.iter().cloned());
+        secrets.hidden.extend(transaction);
+        let mut errors = Vec::new();
+        let mut made = false;
+        let sent = send_and_validate_reading_errors(
+            transport,
             &self.recovery,
-            Gate::Check,
             &request,
-            true,
-            &self.secrets,
-        )?;
+            &secrets,
+            &mut errors,
+            &mut made,
+        )
+        .await;
+        let mut parsed = match sent {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                if transaction_sent && made {
+                    let message = if human_confidence::errors_name_human_confidence(&errors) {
+                        human_confidence::NOT_COVERED
+                    } else {
+                        human_confidence::REQUEST_FAILED
+                    };
+                    if let Some(cloud) = data.get_mut_cloud() {
+                        cloud.set_human_confidence(SealedHumanConfidence::not_redeemed(message));
+                    }
+                }
+                return Err(error);
+            }
+        };
         self.add_missing_values_warning(&mut parsed);
+        if transaction_sent {
+            let properties = human_confidence::from_response(&parsed.json);
+            if let Some(cloud) = data.get_mut_cloud() {
+                cloud.set_human_confidence(properties);
+            }
+        }
 
         // Store the successful response so the next identical request is a hit,
         // unless it carries 51Did values, which were created for this request.
@@ -956,22 +1349,12 @@ impl FlowElement for CloudRequestEngine {
         }
         Ok(())
     }
+}
 
-    fn data_key(&self) -> &str {
-        constants::ELEMENT_DATA_KEY
-    }
-
-    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
-        self.accepted()
-    }
-
-    fn is_evidence_key_filter_complete(&self) -> bool {
-        self.evidence_filter.get().is_some()
-    }
-
-    fn properties(&self) -> &[PropertyMetaData] {
-        &self.properties
-    }
+/// The engine's data as it is first added, recording that the engine
+/// started.
+fn started_data() -> CloudRequestData {
+    CloudRequestData::new(constants::ELEMENT_DATA_KEY).with_process_started(true)
 }
 
 impl AspectEngine for CloudRequestEngine {
@@ -1008,10 +1391,8 @@ impl CloudDataAccess for FlowData {
     fn get_mut_cloud(&mut self) -> Option<&mut CloudRequestData> {
         // get_or_add returns a &mut T, so re-add with a no-op create closure to
         // obtain the existing instance mutably.
-        self.get_or_add(CloudRequestEngine::DATA_KEY, || {
-            CloudRequestData::new(constants::ELEMENT_DATA_KEY).with_process_started(true)
-        })
-        .ok()
+        self.get_or_add(CloudRequestEngine::DATA_KEY, started_data)
+            .ok()
     }
 }
 
@@ -1038,10 +1419,12 @@ pub struct CloudRequestEngineBuilder {
     failures_window: Duration,
     recovery: Duration,
     http: Option<Arc<dyn CloudHttpClient>>,
+    async_http: Option<Arc<dyn AsyncCloudHttpClient>>,
     /// What the build says when it has no client and no built-in one.
     no_client_message: &'static str,
     cloud_state: Option<CloudEngineState>,
     response_cache: Option<Arc<dyn PutCache<String, String>>>,
+    human_confidence_transactions: Option<Arc<HumanConfidenceTransactions>>,
 }
 
 impl CloudRequestEngineBuilder {
@@ -1061,9 +1444,11 @@ impl CloudRequestEngineBuilder {
             failures_window: Duration::from_secs(constants::FAILURES_WINDOW_SECONDS_DEFAULT),
             recovery: Duration::from_secs_f64(constants::RECOVERY_SECONDS_DEFAULT),
             http: None,
+            async_http: None,
             no_client_message: NO_CLIENT,
             cloud_state: None,
             response_cache: None,
+            human_confidence_transactions: None,
         }
     }
 
@@ -1071,7 +1456,7 @@ impl CloudRequestEngineBuilder {
     /// authenticates the request and specifies which properties are returned,
     /// and a property list given with [`CloudRequestEngineBuilder::values`] adds
     /// to them. Create one for free at
-    /// <https://configure.51degrees.com?utm_source=code&utm_medium=comment&utm_campaign=51degrees-rust&utm_content=cloud-request-engine-src-engine.rs&utm_term=resource_key>.
+    /// <https://51degrees.com/configure?utm_source=code&utm_medium=comment&utm_campaign=51degrees-rust&utm_content=cloud-request-engine-src-engine.rs&utm_term=resource_key>.
     ///
     /// A resource key is public by design, since it travels to the browser inside
     /// a script URL, so it is scoped to what a page is meant to read. A caller
@@ -1135,8 +1520,7 @@ impl CloudRequestEngineBuilder {
     /// Set the base endpoint, from which the data, properties and evidence-keys
     /// endpoints are derived by appending `json`, `accessibleproperties` and
     /// `evidencekeys`. A trailing slash is added if missing. Without it, the
-    /// `_51DEGREES_CLOUD_ENDPOINT` environment variable is used, then the
-    /// deprecated `51DEGREES_CLOUD_ENDPOINT` it replaced, then
+    /// `_51DEGREES_CLOUD_ENDPOINT` environment variable is used, then
     /// [`CLOUD_URI_DEFAULT`](crate::CLOUD_URI_DEFAULT).
     pub fn endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.endpoint = Some(endpoint.into());
@@ -1215,6 +1599,22 @@ impl CloudRequestEngineBuilder {
         self
     }
 
+    /// Supply an [`AsyncCloudHttpClient`], whose requests are awaited, for a
+    /// host that cannot block on a request, such as a single-threaded
+    /// `wasm32-unknown-unknown` host.
+    ///
+    /// [`CloudRequestEngineBuilder::build_async`] makes the discovery
+    /// requests through it, and [`CloudRequestEngine::fetch`] makes the
+    /// request for each flow data. An engine with this client and no
+    /// [`CloudRequestEngineBuilder::http_client`] has no blocking client, so
+    /// each flow data must go through [`CloudRequestEngine::fetch`] before it
+    /// is processed. The engine's timeout is not applied to this client,
+    /// which keeps its own.
+    pub fn async_http_client(mut self, client: Arc<dyn AsyncCloudHttpClient>) -> Self {
+        self.async_http = Some(client);
+        self
+    }
+
     /// Say `message` when the build has no client and no built-in one, for
     /// a caller that gives the client some other way than
     /// [`Self::http_client`].
@@ -1247,6 +1647,19 @@ impl CloudRequestEngineBuilder {
     /// across cold starts rather than being lost when the instance is discarded.
     pub fn cache(mut self, cache: Arc<dyn PutCache<String, String>>) -> Self {
         self.response_cache = Some(cache);
+        self
+    }
+
+    /// Share the store of Human Confidence page transactions with the code
+    /// that serves the pages, which gives each page its id and transaction
+    /// with [`HumanConfidenceTransactions::issue`]. Without one the engine
+    /// keeps its own, which [`CloudRequestEngine::human_confidence_page`]
+    /// issues from.
+    pub fn human_confidence_transactions(
+        mut self,
+        transactions: Arc<HumanConfidenceTransactions>,
+    ) -> Self {
+        self.human_confidence_transactions = Some(transactions);
         self
     }
 
@@ -1320,7 +1733,46 @@ impl CloudRequestEngineBuilder {
     /// must build with no discovery request at all supplies a cached state
     /// with `set_state`. A discovery request that fails, or is answered with
     /// an error, is also logged at error level.
+    ///
+    /// A builder given only an asynchronous client with
+    /// [`CloudRequestEngineBuilder::async_http_client`] cannot make the
+    /// discovery requests here, so without a saved state this returns an
+    /// [`Error::PipelineConfiguration`] that names
+    /// [`CloudRequestEngineBuilder::build_async`].
     pub fn build(&mut self) -> Result<CloudRequestEngine> {
+        let parts = self.prepare()?;
+        if self.cloud_state.is_none() {
+            let Some(http) = &parts.http else {
+                return Err(Error::configuration(BUILD_ASYNC));
+            };
+            run_blocking(self.discover(&parts, Transport::Blocking(http.as_ref())))?;
+        }
+        Ok(self.finish(parts))
+    }
+
+    /// Build the engine as [`CloudRequestEngineBuilder::build`] does, making
+    /// the discovery requests through the asynchronous client, or through the
+    /// blocking one when there is no asynchronous client.
+    ///
+    /// This is the build for a host that can only await its HTTP requests,
+    /// such as a single-threaded `wasm32-unknown-unknown` host. The rules and
+    /// errors are those of [`CloudRequestEngineBuilder::build`].
+    pub async fn build_async(&mut self) -> Result<CloudRequestEngine> {
+        let parts = self.prepare()?;
+        if self.cloud_state.is_none() {
+            let transport = match (&parts.async_http, &parts.http) {
+                (Some(http), _) => Transport::Async(http.as_ref()),
+                (None, Some(http)) => Transport::Blocking(http.as_ref()),
+                (None, None) => return Err(Error::configuration(self.no_client_message)),
+            };
+            self.discover(&parts, transport).await?;
+        }
+        Ok(self.finish(parts))
+    }
+
+    /// Settle everything a build needs before discovery, taking the
+    /// discovery results from the saved state when there is one.
+    fn prepare(&self) -> Result<Parts> {
         let (resource_key, license_key, values) = self.resolve_credentials()?;
 
         let endpoints = self.resolve_endpoints();
@@ -1332,9 +1784,12 @@ impl CloudRequestEngineBuilder {
         validate_endpoint_url(&endpoints.properties, "accessible-properties endpoint")?;
         validate_endpoint_url(&endpoints.evidence_keys, "evidence-keys endpoint")?;
 
-        let http: Arc<dyn CloudHttpClient> = match &self.http {
-            Some(client) => Arc::clone(client),
-            None => default_http_client(self.timeout, self.no_client_message)?,
+        // The built-in client is the fallback only when no client of either
+        // kind was given.
+        let http: Option<Arc<dyn CloudHttpClient>> = match (&self.http, &self.async_http) {
+            (Some(client), _) => Some(Arc::clone(client)),
+            (None, Some(_)) => None,
+            (None, None) => Some(default_http_client(self.timeout, self.no_client_message)?),
         };
 
         let recovery = RecoveryGate::new(RecoveryConfig {
@@ -1343,90 +1798,112 @@ impl CloudRequestEngineBuilder {
             recovery: self.recovery,
         });
 
-        let (properties, aspect_properties) = build_property_metadata();
-
-        // Resolve the discovery state and retain it on the builder. A supplied
-        // state is used verbatim and no request is made. Otherwise the builder
-        // fetches both discovery documents from the cloud now, and keeps the
-        // result when both arrive so it can export the state afterwards.
+        // A supplied state is used verbatim and no request is made.
         let secrets = credentials(resource_key.as_deref(), license_key.as_deref());
         let evidence_filter = OnceLock::new();
         let public_properties = OnceLock::new();
         if let Some(state) = &self.cloud_state {
             let _ = evidence_filter.set(state.evidence_filter());
             let _ = public_properties.set(state.accessible_properties.clone());
-        } else {
-            let origin = self.cloud_request_origin.as_deref();
-            let evidence =
-                fetch_evidence_keys(http.as_ref(), &recovery, &endpoints, origin, &secrets);
-            let products = match &resource_key {
-                Some(key) => fetch_public_properties(
-                    http.as_ref(),
-                    &recovery,
-                    &endpoints,
-                    key,
-                    license_key.as_deref(),
-                    origin,
-                    &secrets,
-                ),
-                // The accessible-properties endpoint takes a resource key and
-                // refuses a request without one, so an engine holding only a
-                // license key has nothing to fetch and starts with none. A
-                // downstream cloud aspect engine already handles empty
-                // metadata, reading the response JSON and inferring each
-                // property's type from its value, which is what it does today
-                // for a resource key that grants it no product.
-                None => Ok(LicensedProducts::default()),
-            };
-            // Both requests are made first, so a 4xx answer to either fails
-            // the build even when the other failed for a transient reason.
-            // Neither checks the recovery gate, so a failure that opens a
-            // recovery period cannot stop the second request, which the
-            // specification says the build must attempt.
-            let evidence = definitive_fails_build(evidence)?;
-            let products = definitive_fails_build(products)?;
-            match (evidence, products) {
-                (Ok(evidence), Ok(products)) => {
-                    self.cloud_state =
-                        Some(CloudEngineState::from_parts(&evidence, products.clone()));
-                    let _ = evidence_filter.set(evidence);
-                    let _ = public_properties.set(products);
-                }
-                (evidence, products) => {
-                    if let Ok(evidence) = evidence {
-                        let _ = evidence_filter.set(evidence);
-                    }
-                    if let Ok(products) = products {
-                        let _ = public_properties.set(products);
-                    }
-                    log::warn!(
-                        "Failed to warm up the cloud request engine due to a transient \
-                         error. The engine will retry the discovery requests when it is \
-                         first used."
-                    );
-                }
-            }
         }
-
-        Ok(CloudRequestEngine {
+        Ok(Parts {
             resource_key,
             license_key,
-            secrets,
             values,
-            values_checked: AtomicBool::new(false),
-            cloud_request_origin: self.cloud_request_origin.clone(),
             endpoints,
             http,
-            timeout: self.timeout,
+            async_http: self.async_http.clone(),
             recovery,
+            secrets,
+            evidence_filter,
+            public_properties,
+        })
+    }
+
+    /// Fetch both discovery documents from the cloud into `parts`, and keep
+    /// the result on the builder when both arrive so it can export the state
+    /// afterwards.
+    async fn discover(&mut self, parts: &Parts, transport: Transport<'_>) -> Result<()> {
+        let origin = self.cloud_request_origin.as_deref();
+        let evidence = fetch_evidence_keys(
+            transport,
+            &parts.recovery,
+            &parts.endpoints,
+            origin,
+            &parts.secrets,
+        )
+        .await;
+        // Both discovery requests are made whatever the credential. On a
+        // license key alone the accessible properties are asked for with
+        // the license key, which the service answers with every property
+        // the key entitles.
+        let products = fetch_public_properties(
+            transport,
+            &parts.recovery,
+            &parts.endpoints,
+            parts.resource_key.as_deref(),
+            parts.license_key.as_deref(),
+            origin,
+            &parts.secrets,
+        )
+        .await;
+        // Both requests are made first, so a 4xx answer to either fails
+        // the build even when the other failed for a transient reason.
+        // Neither checks the recovery gate, so a failure that opens a
+        // recovery period cannot stop the second request, which the
+        // specification says the build must attempt.
+        let evidence = definitive_fails_build(evidence)?;
+        let products = definitive_fails_build(products)?;
+        match (evidence, products) {
+            (Ok(evidence), Ok(products)) => {
+                self.cloud_state = Some(CloudEngineState::from_parts(&evidence, products.clone()));
+                let _ = parts.evidence_filter.set(evidence);
+                let _ = parts.public_properties.set(products);
+            }
+            (evidence, products) => {
+                if let Ok(evidence) = evidence {
+                    let _ = parts.evidence_filter.set(evidence);
+                }
+                if let Ok(products) = products {
+                    let _ = parts.public_properties.set(products);
+                }
+                log::warn!(
+                    "Failed to warm up the cloud request engine due to a transient \
+                     error. The engine will retry the discovery requests when it is \
+                     first used."
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The engine made from `parts`.
+    fn finish(&self, parts: Parts) -> CloudRequestEngine {
+        let (properties, aspect_properties) = build_property_metadata();
+        CloudRequestEngine {
+            resource_key: parts.resource_key,
+            license_key: parts.license_key,
+            secrets: parts.secrets,
+            values: parts.values,
+            values_checked: AtomicBool::new(false),
+            cloud_request_origin: self.cloud_request_origin.clone(),
+            endpoints: parts.endpoints,
+            http: parts.http,
+            async_http: parts.async_http,
+            timeout: self.timeout,
+            recovery: parts.recovery,
             response_cache: self.response_cache.clone(),
             properties,
             aspect_properties,
-            evidence_filter,
-            public_properties,
+            evidence_filter: parts.evidence_filter,
+            public_properties: parts.public_properties,
             discovery: Mutex::new(()),
             no_evidence_keys: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
-        })
+            transactions: self
+                .human_confidence_transactions
+                .clone()
+                .unwrap_or_default(),
+        }
     }
 
     /// Export the discovery state the builder resolved during
@@ -1478,9 +1955,11 @@ impl CloudRequestEngineBuilder {
         match (&resource_key, &license_key) {
             (None, None) => Err(Error::configuration(
                 "a CloudRequestEngine needs a credential and this one was given \
-                 none. Either set a resource key with resource_key(..), which \
+                 none, so there is nothing to authenticate its requests with \
+                 and the cloud service would answer every one with 401 \
+                 Unauthorized. Either set a resource key with resource_key(..), which \
                  you can create for free at \
-                 https://configure.51degrees.com?utm_source=code&utm_medium=comment&utm_campaign=51degrees-rust&utm_content=cloud-request-engine-src-engine.rs&utm_term=credential-required, \
+                 https://51degrees.com/configure?utm_source=code&utm_medium=comment&utm_campaign=51degrees-rust&utm_content=cloud-request-engine-src-engine.rs&utm_term=credential-required, \
                  or set a license key with license_key(..) and name the \
                  properties you want with values(..).",
             )),
@@ -1557,39 +2036,127 @@ fn default_http_client(
     Err(Error::configuration(message))
 }
 
-/// Whether a send checks the recovery gate first.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Gate {
-    /// Refuse the send during a recovery period, as for the data request.
-    Check,
-    /// Send whatever the gate says, as for the two discovery requests, which
-    /// `discover` checks once for both and the build always sends.
-    Skip,
+/// The client a request goes through.
+#[derive(Clone, Copy)]
+enum Transport<'a> {
+    /// A client whose send returns the answer.
+    Blocking(&'a dyn CloudHttpClient),
+    /// A client whose send is awaited.
+    Async(&'a dyn AsyncCloudHttpClient),
+}
+
+impl Transport<'_> {
+    /// Send `request` through the client.
+    async fn send(
+        self,
+        request: &CloudHttpRequest,
+    ) -> std::result::Result<CloudHttpResponse, String> {
+        match self {
+            Transport::Blocking(http) => http.send(request),
+            Transport::Async(http) => http.send(request).await,
+        }
+    }
+}
+
+/// Run a future whose requests all go through [`Transport::Blocking`] to its
+/// end. Such a future never waits, because nothing it awaits can be pending,
+/// so one poll finishes it.
+fn run_blocking<F: Future>(future: F) -> F::Output {
+    let mut future = pin!(future);
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(output) => output,
+        Poll::Pending => unreachable!("a request through a blocking client waited"),
+    }
+}
+
+/// What a build settles before discovery.
+struct Parts {
+    resource_key: Option<String>,
+    license_key: Option<String>,
+    values: Vec<String>,
+    endpoints: Endpoints,
+    http: Option<Arc<dyn CloudHttpClient>>,
+    async_http: Option<Arc<dyn AsyncCloudHttpClient>>,
+    recovery: RecoveryGate,
+    secrets: Secrets,
+    evidence_filter: OnceLock<EvidenceKeyFilterWhitelist>,
+    public_properties: OnceLock<LicensedProducts>,
 }
 
 /// Send a request through the transport, record success or failure with the
-/// recovery gate, and validate the response. Shared by the discovery fetches
-/// and the per-process data request.
-fn send_and_validate(
-    http: &dyn CloudHttpClient,
+/// recovery gate, and validate the response, whatever the gate says. Used
+/// for the two discovery requests, which `discover` checks the gate once for
+/// and the build always sends.
+async fn send_and_validate(
+    transport: Transport<'_>,
     recovery: &RecoveryGate,
-    gate: Gate,
     request: &CloudHttpRequest,
     check_for_error_messages: bool,
-    secrets: &[String],
+    secrets: &Secrets,
 ) -> Result<crate::response::ParsedResponse> {
     // Every failing exit of the inner function goes through one place here, so
     // no error can leave this crate carrying the engine's own credentials
     // however the request failed.
     send_and_validate_inner(
-        http,
+        transport,
         recovery,
-        gate,
         request,
         check_for_error_messages,
         secrets,
+        &mut Vec::new(),
     )
+    .await
     .map_err(|error| redact_secrets(error, secrets))
+}
+
+/// [`send_and_validate`] for the data request, with the entries of the
+/// response's top-level `errors` list added to `errors`, so the caller can
+/// tell what they named, and `made` set once the recovery gate lets the
+/// request be sent. The entries are only compared, and never written to a
+/// message or a log from here.
+async fn send_and_validate_reading_errors(
+    transport: Transport<'_>,
+    recovery: &RecoveryGate,
+    request: &CloudHttpRequest,
+    secrets: &Secrets,
+    errors: &mut Vec<String>,
+    made: &mut bool,
+) -> Result<crate::response::ParsedResponse> {
+    check_gate(recovery, secrets)?;
+    *made = true;
+    send_and_validate_inner(transport, recovery, request, true, secrets, errors)
+        .await
+        .map_err(|error| redact_secrets(error, secrets))
+}
+
+/// Refuse a send during a recovery period.
+fn check_gate(recovery: &RecoveryGate, secrets: &Secrets) -> Result<()> {
+    recovery
+        .check_at(Instant::now())
+        .map_err(|message| redact_secrets(cloud_error(0, None, message), secrets))
+}
+
+/// The entries of a body's top-level `errors` list, or none where the body
+/// is not a JSON object holding one.
+fn response_errors(body: &str) -> Vec<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .as_ref()
+        .and_then(|body| body.get("errors"))
+        .and_then(serde_json::Value::as_array)
+        .map(|errors| {
+            errors
+                .iter()
+                .map(|error| match error.as_str() {
+                    Some(text) => text.to_owned(),
+                    None => error.to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Mask the engine's own credentials in an error by value, on top of the
@@ -1600,7 +2167,7 @@ fn send_and_validate(
 /// they are known. Only the two variants that carry free text need it, and the
 /// enum is marked `non_exhaustive`, so the remaining arm returns the error as
 /// it stands.
-fn redact_secrets(error: Error, secrets: &[String]) -> Error {
+fn redact_secrets(error: Error, secrets: &Secrets) -> Error {
     match error {
         Error::CloudRequest {
             status_code,
@@ -1609,46 +2176,55 @@ fn redact_secrets(error: Error, secrets: &[String]) -> Error {
         } => Error::CloudRequest {
             status_code,
             retry_after_seconds,
-            message: redact_with(&message, secrets).into_owned(),
+            message: secrets.clean(&message),
         },
         Error::PipelineConfiguration { message } => Error::PipelineConfiguration {
-            message: redact_with(&message, secrets).into_owned(),
+            message: secrets.clean(&message),
         },
         other => other,
     }
 }
 
-/// The credentials an engine holds, as the list the redaction takes. Either
-/// key may be absent, and the license key is included because it is sent on
-/// the data request and the service can repeat it back.
-fn credentials(resource_key: Option<&str>, license_key: Option<&str>) -> Vec<String> {
-    let mut secrets = Vec::with_capacity(2);
-    if let Some(resource_key) = resource_key {
-        secrets.push(resource_key.to_owned());
+/// The values an engine leaves out of its messages. Each in `hidden` is
+/// written as `(hidden)`, being the License Key and, during a redemption, the
+/// sealed result and the transaction, as
+/// [What a package never exposes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes)
+/// asks. Each in `masked`, being the Resource Key, shows its last 4
+/// characters, as for any key the shape rules find.
+#[derive(Clone, Default)]
+struct Secrets {
+    hidden: Vec<String>,
+    masked: Vec<String>,
+}
+
+impl Secrets {
+    /// `text` with every value here left out or masked.
+    fn clean(&self, text: &str) -> String {
+        redact_with(&hide_with(text, &self.hidden), &self.masked).into_owned()
     }
-    if let Some(license_key) = license_key {
-        secrets.push(license_key.to_owned());
+}
+
+/// The credentials an engine holds, as the redaction takes them. Either key
+/// may be absent, and the License Key is included because it is sent on the
+/// data request and the service can repeat it back.
+fn credentials(resource_key: Option<&str>, license_key: Option<&str>) -> Secrets {
+    Secrets {
+        hidden: license_key.map(str::to_owned).into_iter().collect(),
+        masked: resource_key.map(str::to_owned).into_iter().collect(),
     }
-    secrets
 }
 
 /// The body of [`send_and_validate`], kept separate so that its caller can
 /// clean every failing exit in one place.
-fn send_and_validate_inner(
-    http: &dyn CloudHttpClient,
+async fn send_and_validate_inner(
+    transport: Transport<'_>,
     recovery: &RecoveryGate,
-    gate: Gate,
     request: &CloudHttpRequest,
     check_for_error_messages: bool,
-    secrets: &[String],
+    secrets: &Secrets,
+    errors: &mut Vec<String>,
 ) -> Result<crate::response::ParsedResponse> {
-    if gate == Gate::Check {
-        recovery
-            .check_at(Instant::now())
-            .map_err(|message| cloud_error(0, None, message))?;
-    }
-
-    let response = match http.send(request) {
+    let response = match transport.send(request).await {
         Ok(response) => response,
         Err(message) => {
             // The request did not complete: a transport failure. Record it and
@@ -1657,12 +2233,49 @@ fn send_and_validate_inner(
             return Err(cloud_error(0, None, message));
         }
     };
+    if check_for_error_messages {
+        errors.extend(response_errors(&response.body));
+    }
 
     // The query string of a discovery request carries the keys, so messages
     // name the endpoint without it.
     let endpoint = url_without_query(&request.url);
-    let (outcome, warnings) =
-        validate_keeping_warnings(&response, endpoint, check_for_error_messages);
+
+    // A redirect is never followed, whatever credential the request
+    // carries, so a redirect answer is a failure naming the endpoint and
+    // the status, and nothing from the answer, as the
+    // [HTTP requests](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests)
+    // rules ask.
+    if is_redirect(response.status) {
+        recovery.record_failure();
+        return Err(cloud_error(
+            response.status,
+            None,
+            format!(
+                "Cloud service at '{}' returned status code '{}', a redirect, which is not \
+                 followed",
+                redact(endpoint),
+                response.status
+            ),
+        ));
+    }
+    // A failed answer's body is quoted in the error cut short, so the values
+    // the engine holds are taken out before that, or a cut could leave the
+    // front of one behind where nothing can match it afterwards.
+    let response = if response.is_success() {
+        response
+    } else {
+        CloudHttpResponse {
+            body: secrets.clean(&response.body),
+            ..response
+        }
+    };
+    let (outcome, warnings) = validate_keeping_warnings(
+        &response,
+        endpoint,
+        check_for_error_messages,
+        &secrets.hidden,
+    );
     let warnings = mask_warnings(warnings, secrets);
     // Every live response's warnings are logged here, discovery included, and
     // before any errors it carries are raised, as .NET does.
@@ -1679,6 +2292,11 @@ fn send_and_validate_inner(
             Err(error)
         }
     }
+}
+
+/// Whether a status is a redirect, which no request follows.
+fn is_redirect(status: u16) -> bool {
+    (300..400).contains(&status)
 }
 
 /// Whether a failed answer with this status counts towards a recovery period.
@@ -1732,12 +2350,12 @@ fn log_discovery_failure(what: &str, endpoint: &str) {
 /// Fetch the accepted evidence keys from the cloud, mapping any failure to an
 /// [`Error::CloudRequest`]. The evidence-keys body is a flat JSON array, so
 /// error-message checking is disabled for it.
-fn fetch_evidence_keys(
-    http: &dyn CloudHttpClient,
+async fn fetch_evidence_keys(
+    transport: Transport<'_>,
     recovery: &RecoveryGate,
     endpoints: &Endpoints,
     origin: Option<&str>,
-    secrets: &[String],
+    secrets: &Secrets,
 ) -> Result<EvidenceKeyFilterWhitelist> {
     let request = CloudHttpRequest {
         method: HttpMethod::Get,
@@ -1745,7 +2363,8 @@ fn fetch_evidence_keys(
         form: Vec::new(),
         origin: origin.map(str::to_owned),
     };
-    let parsed = send_and_validate(http, recovery, Gate::Skip, &request, false, secrets)
+    let parsed = send_and_validate(transport, recovery, &request, false, secrets)
+        .await
         .inspect_err(|_| log_discovery_failure("evidence keys", &endpoints.evidence_keys))?;
     let keys: Vec<String> = serde_json::from_str(&parsed.json).map_err(|e| {
         redact_secrets(
@@ -1770,35 +2389,64 @@ fn fetch_evidence_keys(
 /// blank, as the data request does, because the cloud adds the products the
 /// license key grants to those of the resource key. Asking with the resource
 /// key alone left those products out of the engine's metadata.
-fn fetch_public_properties(
-    http: &dyn CloudHttpClient,
+///
+/// A license key, alone or beside a resource key, is sent as `license` in
+/// the body of a POST rather than in the URL, so that the key stays out of
+/// request logs. On a license key alone the service answers with every
+/// property the license key entitles, as it answers a resource key with the
+/// properties the key carries.
+async fn fetch_public_properties(
+    transport: Transport<'_>,
     recovery: &RecoveryGate,
     endpoints: &Endpoints,
-    resource_key: &str,
+    resource_key: Option<&str>,
     license_key: Option<&str>,
     origin: Option<&str>,
-    secrets: &[String],
+    secrets: &Secrets,
 ) -> Result<LicensedProducts> {
-    let mut url = format!(
-        "{}?{}={}",
-        endpoints.properties,
-        constants::RESOURCE_PARAMETER,
-        encode_query_value(resource_key)
-    );
-    if let Some(license) = license_key.filter(|l| !l.trim().is_empty()) {
-        url.push_str(&format!(
-            "&{}={}",
-            constants::LICENSE_PARAMETER,
-            encode_query_value(license)
-        ));
-    }
-    let request = CloudHttpRequest {
-        method: HttpMethod::Get,
-        url,
-        form: Vec::new(),
-        origin: origin.map(str::to_owned),
+    // With a resource key this is the GET the service has always answered,
+    // with a license key beside it in the query string, because the cloud
+    // adds the products the license grants to those of the resource key. A
+    // license key alone goes in the body of a POST instead, so that it stays
+    // out of request logs.
+    let license = license_key.filter(|l| !l.trim().is_empty());
+    let request = match (resource_key, license) {
+        (Some(resource_key), license) => {
+            let mut url = format!(
+                "{}?{}={}",
+                endpoints.properties,
+                constants::RESOURCE_PARAMETER,
+                encode_query_value(resource_key)
+            );
+            if let Some(license) = license {
+                url.push_str(&format!(
+                    "&{}={}",
+                    constants::LICENSE_PARAMETER,
+                    encode_query_value(license)
+                ));
+            }
+            CloudHttpRequest {
+                method: HttpMethod::Get,
+                url,
+                form: Vec::new(),
+                origin: origin.map(str::to_owned),
+            }
+        }
+        (None, Some(license)) => CloudHttpRequest {
+            method: HttpMethod::Post,
+            url: endpoints.properties.clone(),
+            form: vec![(constants::LICENSE_PARAMETER.to_owned(), license.to_owned())],
+            origin: origin.map(str::to_owned),
+        },
+        (None, None) => CloudHttpRequest {
+            method: HttpMethod::Get,
+            url: endpoints.properties.clone(),
+            form: Vec::new(),
+            origin: origin.map(str::to_owned),
+        },
     };
-    let parsed = send_and_validate(http, recovery, Gate::Skip, &request, true, secrets)
+    let parsed = send_and_validate(transport, recovery, &request, true, secrets)
+        .await
         .inspect_err(|_| log_discovery_failure("available properties", &endpoints.properties))?;
     LicensedProducts::parse(&parsed.json).map_err(|e| {
         // The address of this one request carries both keys, so the message
@@ -1820,7 +2468,7 @@ fn fetch_public_properties(
 
 /// Percent-encode a query string value, leaving only the characters that
 /// never need it (letters, digits, `-`, `.`, `_` and `~`).
-fn encode_query_value(value: &str) -> String {
+pub(crate) fn encode_query_value(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
@@ -1832,9 +2480,9 @@ fn encode_query_value(value: &str) -> String {
     encoded
 }
 
-/// The URL without its query string, for messages. The discovery requests
-/// carry the resource and license keys in the query string, and neither
-/// belongs in an error message or a log.
+/// The URL without its query string, for messages. The accessible
+/// properties request carries the resource key in the query string, which
+/// belongs in no error message or log.
 pub(crate) fn url_without_query(url: &str) -> &str {
     url.split_once('?').map_or(url, |(endpoint, _)| endpoint)
 }
@@ -2084,6 +2732,23 @@ mod tests {
     }
 
     #[test]
+    fn no_credential_refusal_explains_why_it_cannot_work() {
+        // cloud-request-engine.md line 171: "The error raised MUST explain why
+        // the combination cannot work rather than restating the rule." The
+        // table's reason for neither key is that there is nothing to
+        // authenticate with and the cloud service answers 401.
+        let message = refusal(CloudRequestEngine::builder().build());
+        assert!(
+            message.contains("nothing to authenticate"),
+            "the message should say there is nothing to authenticate with, got {message}"
+        );
+        assert!(
+            message.contains("401"),
+            "the message should say the cloud service answers 401, got {message}"
+        );
+    }
+
+    #[test]
     fn both_credentials_build_an_engine() {
         // A license key alongside a resource key is accepted and both keys are
         // sent. With no property list the license key adds no property.
@@ -2327,13 +2992,17 @@ mod tests {
         );
     }
 
+    /// With no endpoint given to the builder, the base is the one the
+    /// environment names, or else the default. The variable is left as the
+    /// environment has it, because tests/endpoint_variable.rs is the one
+    /// test binary that sets and clears it.
     #[test]
-    fn default_endpoints_use_cloud_default() {
+    fn with_no_endpoint_given_the_environment_or_the_default_is_used() {
+        let base =
+            endpoint_from_environment().unwrap_or_else(|| constants::CLOUD_URI_DEFAULT.to_owned());
+        let separator = if base.ends_with('/') { "" } else { "/" };
         let engine = engine_with_dummy_client();
-        assert_eq!(
-            engine.data_endpoint(),
-            "https://cloud.51degrees.com/api/v4/json"
-        );
+        assert_eq!(engine.data_endpoint(), format!("{base}{separator}json"));
     }
 
     #[test]

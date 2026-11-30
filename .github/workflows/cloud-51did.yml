@@ -1,29 +1,38 @@
 name: Cloud 51Did Tests
 
-# Runs the two live cloud 51Did integration tests once for every
-# _51DEGREES_RESOURCE_KEY* key passed in below. Each run sets the single
-# _51DEGREES_RESOURCE_KEY both tests read first.
+# Runs the two live cloud 51Did integration tests. Each test runs once for
+# each resource key it is given below, read under the key's own name.
 #
-# The secrets are named one by one rather than passed as toJSON(secrets).
+# The keys are named one by one rather than passed as toJSON(secrets).
 # GitHub marks a workflow that hands every secret to a step as possibly
-# malicious and holds each run until someone approves it by hand. A new
-# resource key therefore needs a line here as well as the organisation secret.
+# malicious and holds each run until someone approves it by hand. The
+# resource keys and the license key come from organization secrets. A new
+# resource key therefore needs a line here and in the tests as well as the
+# organization secret.
 #
-# The two tests cover different halves. fodid/tests/cloud_51did.rs creates an
-# identifier at each usage the key grants and checks it parses.
-# fodid-client/tests/live_cloud.rs takes the server side further, verifying
-# through the cloud and offline, sealing a creator context result and
-# redeeming it with the license key to read the nine factors. The service
-# only opens a sealed result for a license key of the account whose resource
-# key sealed it, so each pass is given only the license key with the same
-# suffix as its resource key. A pass with no matching license key still
-# passes, asserting the refusal the cloud gives a caller who has none.
+# A call with a resource key is the browser's route. Where the cloud hands
+# out the browser tests, as it does for a key whose properties include
+# HumanConfidence, both tests check that the answer carries no 51Did. Where
+# it hands out none, the 51Did comes on that call. A 51Did is also made on a
+# call with _51DEGREES_LICENSE_KEY_51DID, the license key of the account of
+# _51DEGREES_RESOURCE_KEY_51DID. fodid/tests/cloud_51did.rs checks a 51Did at
+# each usage the key grants. fodid-client/tests/live_cloud.rs makes one as a
+# server does where the resource key was handed the browser tests,
+# requesting HumanConfidence with the visitor's ja4, h2 and client-ip, then
+# verifies it through the cloud and offline, seals a creator context result
+# and redeems it with the license key to read the nine factors. A pass with
+# no license key stops once any identifier it was given is read back.
 #
 # Both tests carry #[ignore] so a plain `cargo test` leaves them alone, which
 # is why the runs below pass --include-ignored. Each skips itself when no key
-# is set, so a run with no secrets is green and proves nothing. That is
-# deliberate, because a pull request from a fork has no secrets, and it is the
-# reason the loop below reports which key each run used.
+# is set, so a run with no keys would be green and prove nothing. A pull
+# request from a fork has no secrets and is the one run allowed to skip.
+# Anywhere else the step fails, naming each missing key, because a secret
+# that does not exist reaches the step as an empty value.
+#
+# The tests ask the staging cloud that the organization variable
+# CLOUD_STAGING_ENDPOINT names, because they check what the staging cloud
+# does.
 #
 # The fodid and fodid-client crates are pure Rust, taking the OWID library as
 # copied source rather than through the -sys crates, so this needs none of the
@@ -36,7 +45,7 @@ on:
   # again, so a field the cloud starts writing, stops writing or changes goes
   # unnoticed until a customer finds it. That is what happened when the cloud service began
   # writing the Terms byte. The six 51Did packages are
-  # staggered ten minutes apart so they do not all ask production at once.
+  # staggered ten minutes apart so they do not all ask the cloud at once.
   schedule:
     - cron: '50 5 * * *'
   pull_request:
@@ -49,6 +58,11 @@ on:
       - '.github/workflows/cloud-51did.yml'
 
 env:
+  # Fail the build on any compiler or rustdoc warning.
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+  # Make every C compiler warning in the -sys crates' build scripts an error.
+  _51DEGREES_WARNINGS_AS_ERRORS: 'true'
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -56,7 +70,7 @@ jobs:
     name: Cloud 51Did
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # fodid compiles the owid-rust submodule source, copied in below.
           submodules: recursive
@@ -64,53 +78,44 @@ jobs:
       - name: Copy the OWID source into the crate
         shell: pwsh
         run: ./ci/copy-owid-source.ps1
-      - name: Cloud 51Did tests for each resource key secret
+      - name: Cloud 51Did tests with each resource key
         shell: pwsh
         env:
-          _51DEGREES_RESOURCE_KEY_BASIC: ${{ vars._51DEGREES_RESOURCE_KEY_BASIC }}
+          _51DEGREES_RESOURCE_KEY_51DID: ${{ secrets._51DEGREES_RESOURCE_KEY_51DID }}
           _51DEGREES_RESOURCE_KEY_BESPOKE: ${{ secrets._51DEGREES_RESOURCE_KEY_BESPOKE }}
-          _51DEGREES_RESOURCE_KEY_51DID: ${{ vars._51DEGREES_RESOURCE_KEY_51DID }}
-          # A license key reads a sealed result only with the resource key of
-          # the same suffix, so the loop pairs them by name. The BESPOKE
-          # license key is left out because the BESPOKE resource key's sealed
-          # results answer unreadable with it, so that pass runs with none.
+          _51DEGREES_RESOURCE_KEY_BASIC: ${{ secrets._51DEGREES_RESOURCE_KEY_BASIC }}
+          # The license key of the account _51DEGREES_RESOURCE_KEY_51DID
+          # belongs to, which the client test redeems with on that pass.
           _51DEGREES_LICENSE_KEY_51DID: ${{ secrets._51DEGREES_LICENSE_KEY_51DID }}
+          # The staging cloud, which the tests ask under the name the cloud
+          # crates read.
+          _51DEGREES_CLOUD_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
+          _51DEGREES_FROM_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
         run: |
-          # The client test reads the suffixed license names before
-          # _51DEGREES_LICENSE_KEY, so they are taken out of the environment
-          # here and each pass sets only the general name to its match.
-          $licenses = @{}
-          Get-ChildItem env: |
-            Where-Object { $_.Name -like '_51DEGREES_LICENSE_KEY*' } |
-            ForEach-Object {
-              $licenses[$_.Name] = $_.Value
-              Remove-Item -Path "Env:$($_.Name)"
-            }
-          $keys = Get-ChildItem env: |
-            Where-Object { $_.Name -like '_51DEGREES_RESOURCE_KEY*' -and $_.Value }
-          if (-not $keys) {
-            Write-Host 'No _51DEGREES_RESOURCE_KEY* secrets available; skipping.'
+          # Each name, with where it comes from. A secret or variable that
+          # does not exist reaches here as an empty value.
+          $names = [ordered]@{
+            _51DEGREES_RESOURCE_KEY_51DID = 'organization secret'
+            _51DEGREES_RESOURCE_KEY_BESPOKE = 'organization secret'
+            _51DEGREES_RESOURCE_KEY_BASIC = 'organization secret'
+            _51DEGREES_LICENSE_KEY_51DID = 'organization secret'
+            _51DEGREES_CLOUD_ENDPOINT = 'organization variable CLOUD_STAGING_ENDPOINT'
+          }
+          $missing = @($names.Keys | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+          if ($missing -and $env:_51DEGREES_FROM_FORK -eq 'true') {
+            Write-Host ("::warning title=No keys::A fork has no secrets, so " +
+              "the cloud 51Did tests check nothing.")
             exit 0
           }
-          $failed = $false
-          foreach ($k in $keys) {
-            Write-Host "::group::51Did cloud tests with $($k.Name)"
-            # Both tests read _51DEGREES_RESOURCE_KEY before the tiered names,
-            # so the loop sets that one. Setting a name the tests read later
-            # would leave every iteration on the first tiered name they find.
-            Set-Item -Path 'Env:_51DEGREES_RESOURCE_KEY' -Value $k.Value
-            $licenseName = $k.Name -replace '^_51DEGREES_RESOURCE_KEY', '_51DEGREES_LICENSE_KEY'
-            if ($licenses[$licenseName]) {
-              Set-Item -Path 'Env:_51DEGREES_LICENSE_KEY' -Value $licenses[$licenseName]
-              Write-Host "License key: $licenseName"
-            } else {
-              Remove-Item -Path 'Env:_51DEGREES_LICENSE_KEY' -ErrorAction SilentlyContinue
-              Write-Host 'License key: none'
-            }
-            cargo test -p fodid --test cloud_51did -- --include-ignored
-            if ($LASTEXITCODE -ne 0) { $failed = $true }
-            cargo test -p fodid-client --test live_cloud -- --include-ignored --nocapture
-            if ($LASTEXITCODE -ne 0) { $failed = $true }
-            Write-Host '::endgroup::'
+          foreach ($name in $missing) {
+            Write-Host "::error::$name is empty or missing. It comes from the $($names[$name])."
           }
+          if ($missing) { exit 1 }
+          Write-Host "Keys set: $(@($names.Keys | Where-Object { $_ -like '*_KEY_*' }) -join ', ')"
+          Write-Host "Cloud: $env:_51DEGREES_CLOUD_ENDPOINT"
+          $failed = $false
+          cargo test -p fodid --test cloud_51did -- --include-ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          cargo test -p fodid-client --test live_cloud -- --include-ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
           if ($failed) { exit 1 }

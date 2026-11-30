@@ -14,6 +14,9 @@ name: Data Files
 # their own only while no daily entry exists, for later runs of the same
 # workflow on the same ref that day. GitHub runs a schedule only from the
 # default branch.
+#
+# The licensed data files are not kept here. Each job that reads one fetches
+# it for itself, without the Actions cache.
 
 on:
   schedule:
@@ -32,7 +35,7 @@ jobs:
       # The cxx submodule brings the data repository and its script at
       # cxx/data.
       - name: Checkout workspace
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -48,26 +51,26 @@ jobs:
         continue-on-error: true
         shell: pwsh
         env:
-          PATHS: ${{ steps.data.outputs.paths }}
+          _51DEGREES_PATHS: ${{ steps.data.outputs.paths }}
         run: |
-          $names = $env:PATHS.Trim() -split '\r?\n' |
+          $names = $env:_51DEGREES_PATHS.Trim() -split '\r?\n' |
             ForEach-Object { Split-Path -Leaf $_.Trim() }
           ./cxx/data/get-data-files.ps1 @names -Update
 
       - name: Check the data files
         shell: bash
         env:
-          PATHS: ${{ steps.data.outputs.paths }}
+          _51DEGREES_PATHS: ${{ steps.data.outputs.paths }}
         run: |
           while IFS= read -r file; do
             if [ -n "$file" ] && [ ! -f "$file" ]; then
               echo "::error::$file is missing, so no entry is saved"
               exit 1
             fi
-          done <<< "$PATHS"
+          done <<< "$_51DEGREES_PATHS"
 
       - name: Save the data files
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ${{ steps.data.outputs.paths }}
           key: ${{ steps.data.outputs.key }}

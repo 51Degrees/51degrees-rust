@@ -654,3 +654,174 @@ fn a_script_can_be_read_from_a_file() {
 
     std::fs::remove_file(&path).ok();
 }
+
+/// Element data is read only once its element has finished, as the
+/// thread-safety specification's Element Data section requires.
+#[test]
+fn its_element_data_is_read_only_once_processed() {
+    let pipeline = pipeline_with(device_data(), ip_data());
+    let mut data = pipeline.create_flow_data();
+    data.process().unwrap();
+    assert!(
+        data.get(DerivedPropertyElement::KEY).is_some(),
+        "no data under '{}'",
+        DerivedPropertyElement::KEY.name()
+    );
+    match data.get_or_add(DerivedPropertyElement::KEY, || {
+        unreachable!("the element added its data")
+    }) {
+        Err(fiftyone_pipeline_core::Error::PipelineConfiguration { message }) => {
+            assert!(message.contains("cannot be written"), "{message}")
+        }
+        Err(other) => panic!("not a configuration error: {other}"),
+        Ok(_) => panic!(
+            "the data under '{}' was written after processing",
+            DerivedPropertyElement::KEY.name()
+        ),
+    }
+}
+
+// A sealed Human Confidence result can't be redeemed by this element, so on a
+// request that carries one, HumanConfidence is Medium and
+// HumanConfidenceSource has no value, with the message that says why, never
+// the script's value. See
+// https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#where-the-sealed-result-is-not-redeemed
+
+/// The derived element data of a request carrying this evidence, through
+/// `pipeline`.
+fn derived_with(pipeline: &Arc<Pipeline>, evidence: &[(&str, &str)]) -> FlowData {
+    let mut builder = fiftyone_pipeline_core::Evidence::builder();
+    for (key, value) in evidence {
+        builder = builder.add(*key, *value);
+    }
+    let mut data = pipeline.create_flow_data_with(builder.build());
+    data.process().unwrap();
+    data
+}
+
+fn read(data: &FlowData, name: &str) -> std::result::Result<PropertyValue, String> {
+    data.get_str(DERIVED_DEFAULT_ELEMENT_DATA_KEY)
+        .expect("the derived element data")
+        .get(name)
+        .map_err(|no_value| no_value.message)
+}
+
+/// Why HumanConfidenceSource has no value from this element on a request
+/// that carries a sealed result, with or without a Cloud Request Engine in
+/// the Pipeline.
+const NOTHING_REDEEMS: &str = "No value: nothing in the Pipeline redeems the sealed result. Add a Cloud Request Engine with a License Key valid for Human Confidence, as the package documentation shows.";
+
+/// An element under the Cloud Request Engine's data key that makes no
+/// request, so nothing in the Pipeline redeems a sealed result.
+struct RequestEngineStandIn(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for RequestEngineStandIn {
+    fn process(&self, _: &mut FlowData) -> Result<()> {
+        Ok(())
+    }
+
+    fn data_key(&self) -> &str {
+        "cloud-response"
+    }
+
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+}
+
+#[test]
+fn with_a_cloud_request_engine_a_sealed_result_gives_medium_and_nothing_redeems() {
+    let derived = DerivedPropertyElement::builder()
+        .add_built_in(BuiltInScript::HumanConfidence)
+        .build()
+        .expect("the shipped script is sound");
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::new(RequestEngineStandIn(
+            EvidenceKeyFilterWhitelist::new(Vec::<&str>::new()),
+        )))
+        .add_element(Arc::new(StubElement::new("device", device_data())))
+        .add_element(Arc::new(StubElement::new("ip", ip_data())))
+        .add_element(Arc::new(derived))
+        .build()
+        .expect("the pipeline");
+    let data = derived_with(&pipeline, &[("query.humanconfidence", "sealed")]);
+    assert_eq!(
+        read(&data, "HumanConfidence"),
+        Ok(PropertyValue::String("Medium".to_owned()))
+    );
+    assert_eq!(
+        read(&data, "HumanConfidenceSource"),
+        Err(NOTHING_REDEEMS.to_owned())
+    );
+}
+
+#[test]
+fn a_sealed_result_gives_medium_and_no_source_not_the_scripts_value() {
+    let pipeline = pipeline_with(device_data(), ip_data());
+    let data = derived_with(
+        &pipeline,
+        &[(
+            "query.humanconfidence",
+            "c2VhbGVkLXJlc3VsdC1mb3ItdGhpcy1wYWdl",
+        )],
+    );
+    assert_eq!(
+        read(&data, "HumanConfidence"),
+        Ok(PropertyValue::String("Medium".to_owned()))
+    );
+    assert_eq!(
+        read(&data, "HumanConfidenceSource"),
+        Err(NOTHING_REDEEMS.to_owned())
+    );
+}
+
+#[test]
+fn a_sealed_result_gives_medium_and_no_source_where_the_script_has_no_value() {
+    let device = StubData::default()
+        .with_no_value("IsCrawler", "No matching profiles")
+        .with("IsHeadless", false)
+        .with("HasWebDriver", "False")
+        .with("IsVisible", "True")
+        .with("BrowserReleaseYear", 2026i64)
+        .with("BrowserReleaseAge", 1i64)
+        .with("BrowserPreviewYear", 2026i64)
+        .with("BrowserPreviewAge", 2i64);
+    let pipeline = pipeline_with(device, ip_data());
+    // Without a sealed result the script has no value.
+    assert!(read(&derived_with(&pipeline, &[]), "HumanConfidence").is_err());
+    let data = derived_with(&pipeline, &[("query.humanconfidence", "sealed")]);
+    assert_eq!(
+        read(&data, "HumanConfidence"),
+        Ok(PropertyValue::String("Medium".to_owned()))
+    );
+    assert_eq!(
+        read(&data, "HumanConfidenceSource"),
+        Err(NOTHING_REDEEMS.to_owned())
+    );
+}
+
+#[test]
+fn without_a_sealed_result_the_script_decides() {
+    let pipeline = pipeline_with(device_data(), ip_data());
+    for evidence in [
+        &[][..],
+        &[("query.humanconfidence", "")][..],
+        &[("query.humanconfidence", " ")][..],
+        &[("query.humanconfidence", "\t ")][..],
+    ] {
+        let data = derived_with(&pipeline, evidence);
+        assert_eq!(
+            read(&data, "HumanConfidence"),
+            Ok(PropertyValue::String("High".to_owned())),
+            "{evidence:?}"
+        );
+        assert!(
+            read(&data, "HumanConfidenceSource").is_err(),
+            "{evidence:?}"
+        );
+    }
+}

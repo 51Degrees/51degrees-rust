@@ -334,7 +334,7 @@ fn the_builder_is_not_found_by_its_rust_name() {
             name,
             &format!(
                 "Could not find builder matching '{name}' for element 1. Available builders are: \
-                 CloudRequestEngineBuilder,IpiCloudEngineBuilder"
+                 CloudRequestEngineBuilder,DerivedCloudEngineBuilder,IpiCloudEngineBuilder"
             )
         )
     );

@@ -26,10 +26,6 @@
 //! The on-premise test needs the ASN file `_51DEGREES_IPI_PATH` names, or the
 //! one at `cxx/data/ip-intelligence`, and skips with a note without it.
 
-#[allow(dead_code)]
-#[path = "../../deprecated-names/environment.rs"]
-mod deprecated_names;
-
 use std::sync::Arc;
 
 use fiftyone_ip_intelligence::configuration::{self, ElementOptions, PipelineOptions};
@@ -37,10 +33,12 @@ use fiftyone_pipeline_core::{Error, Pipeline, PipelineBuilder, Result};
 
 const NO_INNER: &str = "No Inner Exception.";
 
-/// The builders .NET's package gave that make an element, in the order
-/// this crate adds them. .NET's also gave four translation engine builders,
-/// which the fiftyone-ip-intelligence-translation crate has and this crate
-/// does not, and its abstract builder classes, which make nothing.
+/// The builders .NET's package gives that make an element, in the order
+/// this crate adds them, as at .NET's rc, whose cloud request engine package
+/// adds `DerivedCloudEngineBuilder`. .NET's also gives four translation
+/// engine builders, which the fiftyone-ip-intelligence-translation crate has
+/// and this crate does not, and its abstract builder classes, which make
+/// nothing.
 fn expected_builders() -> Vec<&'static str> {
     let mut names = vec![
         "SequenceElementBuilder",
@@ -48,7 +46,11 @@ fn expected_builders() -> Vec<&'static str> {
         "ShareUsageBuilder",
     ];
     if cfg!(feature = "cloud") {
-        names.extend(["CloudRequestEngineBuilder", "IpiCloudEngineBuilder"]);
+        names.extend([
+            "CloudRequestEngineBuilder",
+            "DerivedCloudEngineBuilder",
+            "IpiCloudEngineBuilder",
+        ]);
     }
     if cfg!(feature = "on-premise") {
         names.push("IpiOnPremiseEngineBuilder");
@@ -137,7 +139,7 @@ fn asn_file() -> Option<String> {
 
     let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../cxx/data/ip-intelligence/51Degrees-IPIV4AsnIpiV41.ipi");
-    let found = crate::deprecated_names::var("_51DEGREES_IPI_PATH")
+    let found = std::env::var("_51DEGREES_IPI_PATH")
         .ok()
         .map(PathBuf::from)
         .into_iter()
