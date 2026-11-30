@@ -712,9 +712,11 @@ fn a_copy_of_the_data_file_is_read_when_asked() {
 /// `SetReuseTempFile` true reads a copy of the data file already in the
 /// temporary folder, found as the C library that .NET passes the setting to
 /// finds one, and the engine removes it as it removes a copy it made. With
-/// false a new copy is made beside it, and the copy already there stays. The
-/// files expected are read from the C library's `dataset.c` and `file.c`,
-/// not from a .NET run.
+/// false a new copy is made beside it and read, and the copy already there is
+/// then removed, as the C library removes the other copies after a load from
+/// a copy, other than on Apple systems, where it stays. The files expected
+/// are read from the C library's `dataset.c` and `file.c`, not from a .NET
+/// run.
 #[test]
 fn reuse_temp_file_reads_a_copy_already_in_the_folder() {
     let Some(asn) = asn() else { return };
@@ -747,10 +749,14 @@ fn reuse_temp_file_reads_a_copy_already_in_the_folder() {
         if reuse == "true" {
             assert_eq!(read, [left.as_str()], "{reuse}");
             assert_eq!(kept, Vec::<String>::new(), "{reuse}");
-        } else {
+        } else if cfg!(target_vendor = "apple") {
             assert_eq!(read.len(), 2, "{reuse}");
             assert_eq!(kept, [left.as_str()], "{reuse}");
             std::fs::remove_file(folder.join(&left)).unwrap();
+        } else {
+            assert_eq!(read.len(), 1, "{reuse}");
+            assert_ne!(read[0], left, "{reuse}");
+            assert_eq!(kept, Vec::<String>::new(), "{reuse}");
         }
     }
     std::fs::remove_dir_all(&folder).unwrap();

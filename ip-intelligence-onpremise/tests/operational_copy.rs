@@ -267,3 +267,76 @@ fn a_refresh_with_reuse_reads_the_copy_already_made() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The names the tests of the removal of other copies leave in the
+/// temporary folder beside the engine's own copy, being files that are not
+/// copies of the data file.
+const NOT_COPIES: [&str; 2] = ["51Degrees-shorter.ipi", "Other.ipi.1.0.operational"];
+
+/// Once the engine has loaded from its own copy, on build and on each
+/// refresh, every other copy of the data file in the temporary folder is
+/// removed, such as one a process that stopped left, as the C library and
+/// .NET remove them. Files that are not copies of the data file stay. Apple
+/// systems remove nothing, as in the C library.
+#[test]
+fn a_load_removes_other_copies_of_the_data_file() {
+    let Some(asn) = std::env::var("_51DEGREES_IPI_PATH")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+    else {
+        eprintln!("skipping operational copies: set _51DEGREES_IPI_PATH to the ASN file");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("fiftyone-ipi-others-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let temp = dir.join("temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let path = dir.join("51Degrees.ipi");
+    std::fs::copy(&asn, &path).unwrap();
+    let left = temp.join("51Degrees.ipi.0.0.operational");
+    std::fs::copy(&asn, &left).unwrap();
+    std::fs::copy(&asn, temp.join(NOT_COPIES[1])).unwrap();
+    std::fs::write(
+        temp.join(NOT_COPIES[0]),
+        &std::fs::read(&asn).unwrap()[..1024],
+    )
+    .unwrap();
+    let copies_in = || {
+        files_in(&temp)
+            .into_iter()
+            .filter(|name| !NOT_COPIES.contains(&name.as_str()))
+            .collect::<Vec<_>>()
+    };
+
+    let engine = IpIntelligenceOnPremiseEngine::builder(&path)
+        .properties(["Asn"])
+        .temp_dir_path(&temp)
+        .create_temp_data_copy(true)
+        .reuse_temp_file(false)
+        .auto_update(false)
+        .file_system_watcher(false)
+        .build_shared()
+        .expect("the data file loads");
+    let built = copies_in();
+    if cfg!(target_vendor = "apple") {
+        assert!(left.exists(), "Apple systems remove nothing");
+    } else {
+        assert_eq!(built.len(), 1, "only the engine's copy: {built:?}");
+        assert!(!left.exists(), "the copy left on build");
+    }
+
+    std::fs::copy(&asn, &left).unwrap();
+    engine.refresh(None).expect("the data file reloads");
+    let refreshed = copies_in();
+    if !cfg!(target_vendor = "apple") {
+        assert_eq!(refreshed.len(), 1, "only the engine's copy: {refreshed:?}");
+        assert!(!left.exists(), "the copy left on refresh");
+    }
+    assert!(finds_cloudflare(&engine), "the refreshed data looks up");
+
+    drop(engine);
+    let _ = std::fs::remove_file(&left);
+    assert_eq!(files_in(&temp), NOT_COPIES);
+    let _ = std::fs::remove_dir_all(&dir);
+}
