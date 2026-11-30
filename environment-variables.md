@@ -16,17 +16,18 @@ A variable that one workflow sets for its own steps also starts with
 
 ## Names a person sets
 
-An example reads them as a customer sets them. `_51DEGREES_LICENSE_KEY` is
-also an organization secret and `_51DEGREES_CLOUD_ENDPOINT` an organization
-variable, which the workflows pass under the same name. No other name here
-has an organization secret or variable. The example's own test, or the script that starts the
+An example reads them as a customer sets them. `_51DEGREES_CLOUD_ENDPOINT`
+is also an organization variable, which the workflows pass under the same
+name. No other name here has an organization secret or variable. A workflow
+step that needs `_51DEGREES_LICENSE_KEY` sets it from the secret that carries
+the products it needs, listed under "Keys the tests read" or "Secrets and variables only CI uses". The example's own test, or the script that starts the
 example, sets them for the example.
 
 | Name | What it holds |
 | --- | --- |
 | `_51DEGREES_RESOURCE_KEY` | The Resource Key a cloud example reads. |
-| `_51DEGREES_LICENSE_KEY` | A 51Degrees License Key. The data file update examples and the 51Did demo read it, the shared fetch step reads it from its step's environment to download licensed data files, and one live test of the cloud request engine reads it. |
-| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one. Unset means the public service. A workflow that runs cloud tests or examples passes the organization variable of the same name from `vars.`. |
+| `_51DEGREES_LICENSE_KEY` | A 51Degrees License Key. The data file update examples and the 51Did demo read it, the shared fetch step reads it from its step's environment to download licensed data files, one live test of the cloud request engine reads it, and so do the Human Confidence examples' tests of a call through a server. |
+| `_51DEGREES_CLOUD_ENDPOINT` | The address of the cloud service, in place of the public one. Unset means the public service. A workflow that runs cloud tests or examples passes the organization variable of the same name from `vars.`, apart from the 51Did live tests, which are given `CLOUD_STAGING_ENDPOINT` under this name. |
 | `_51DEGREES_DD_PATH` | The path of a Device Detection data file, for the tests and the examples. |
 | `_51DEGREES_IPI_PATH` | The path of an IP Intelligence data file, for the tests and the examples. An Enterprise file is given this way. |
 | `_51DEGREES_EXAMPLE_HTTP_PORTS` | The port a web example listens on. Each web example listens on one port, so it takes the first of a list. |
@@ -37,6 +38,8 @@ example, sets them for the example.
 The three Resource Keys and `_51DEGREES_LICENSE_KEY_51DID` are organization
 secrets of the same name. A job in one of this repository's own workflows
 sets each from `secrets.` on the step that reads it, and on no other step.
+`_51DEGREES_LICENSE_KEY_BESPOKE` is an organization secret too, which a step
+sets `_51DEGREES_LICENSE_KEY` from.
 The name check fails on a workflow that reads any `_51DEGREES_RESOURCE_KEY`
 name from `vars.`.
 
@@ -49,9 +52,10 @@ above fails on a call that passes a secret any other way.
 | Name | What it holds |
 | --- | --- |
 | `_51DEGREES_RESOURCE_KEY_BESPOKE` | A Resource Key that carries every property. The live cloud tests and the examples' own live tests read it. |
-| `_51DEGREES_RESOURCE_KEY_BASIC` | A Resource Key on the basic tier, which the 51Did live tests also run with. |
+| `_51DEGREES_RESOURCE_KEY_BASIC` | A Resource Key on the basic tier, which the 51Did live tests also run with, and which the Human Confidence examples' test on the staging cloud expects to get no `HumanConfidenceSource`. |
 | `_51DEGREES_RESOURCE_KEY_51DID` | The Resource Key for the 51Did live tests and the 51Did demo page check. |
-| `_51DEGREES_LICENSE_KEY_51DID` | The License Key of the account `_51DEGREES_RESOURCE_KEY_51DID` belongs to. |
+| `_51DEGREES_LICENSE_KEY_51DID` | The License Key of the account `_51DEGREES_RESOURCE_KEY_51DID` belongs to. The fodid consent string test also sends it alone. |
+| `_51DEGREES_LICENSE_KEY_BESPOKE` | A License Key valid for Human Confidence. The step that runs the cloud examples' tests sets `_51DEGREES_LICENSE_KEY` from it, for the Human Confidence tests of a server's call. |
 
 ## Settings of the tests and the release scripts
 
@@ -62,6 +66,7 @@ above fails on a call that passes a secret any other way.
 | `_51DEGREES_REQUIRE_TAC` | Makes the TAC tests fail rather than skip. |
 | `_51DEGREES_IPI_MEMORY_PROFILES` | The performance profiles the IP Intelligence memory test measures. |
 | `_51DEGREES_SPIN` | The Spin program the caching host test starts, in place of `spin` on the path. |
+| `_51DEGREES_WARNINGS_AS_ERRORS` | `true`, in any case, makes every C compiler warning in the -sys crates' build scripts an error (`-Werror`, or `/WX` with MSVC). Any other value, or none, leaves them as warnings, which is how a user's build compiles the published crates. Every workflow here that builds the crates, and `ci/setup-environment.ps1`, set it to `true`. |
 | `_51DEGREES_ALLOW_VERSION_BUMP` | `true` lets a publish move the major or minor version. The publish workflow sets it from its input. |
 
 ## Names a build or a test sets for itself
@@ -78,6 +83,18 @@ a script sets it for the process it starts.
 | `_51DEGREES_CACHING_HELD_FOLDER` | Set by the disk cache test for its child process. |
 | `_51DEGREES_EXAMPLE_URL` | Set by the browser contract script for the shared browser test suite, which is told where the running example answers. |
 | `_51DEGREES_EXAMPLE_LANG` | Set by the browser contract script for the shared browser test suite, which is told the example's language. |
+
+## Secrets and variables only CI uses
+
+No customer sets these, so they have no `_51DEGREES_` start. A step sets the
+name a customer uses from one of them, on that step alone, or a test that
+the step runs reads it.
+
+| Name | What it holds |
+| --- | --- |
+| `CLOUD_STAGING_ENDPOINT` | An organization variable naming the staging cloud, the API base including `/api/v4/`. The production cloud does not serve `HumanConfidenceSource` yet, so the Human Confidence examples' tests on the staging cloud read the cloud from it, and skip without it. It has no default address. |
+| `LICENSE_KEY_V4TAC_IPIV4ENTERPRISE` | A License Key that carries the V4TAC and IPIV4Enterprise products, which the TAC and Enterprise data files need. The steps that fetch the TAC and Enterprise data files set `_51DEGREES_LICENSE_KEY` from it, and the steps that check it is there read it. |
+| `RESOURCE_KEY_BESPOKE_STAGING` | A Bespoke Resource Key the staging cloud resolves, which the Human Confidence examples' tests on the staging cloud read. |
 
 ## Names other tools define
 
