@@ -52,9 +52,10 @@ pub enum Error {
 
     /// The service answered with a status this client did not expect for that
     /// endpoint, carrying the status and the start of the body.
-    #[error("the 51Did {endpoint} endpoint answered {status}: {}", crate::redact::redact(.body))]
+    #[error("the {} endpoint answered {status}: {}", endpoint_name(.endpoint), crate::redact::redact(.body))]
     UnexpectedStatus {
-        /// Which endpoint answered.
+        /// Which endpoint answered, being `key`, `verify` or `redeem` for
+        /// the 51Did endpoints, and `hc/redeem` for Human Confidence.
         endpoint: &'static str,
         /// The HTTP status.
         status: u16,
@@ -119,6 +120,16 @@ impl core::fmt::Debug for Error {
                 .field(&crate::redact::redact(message))
                 .finish(),
         }
+    }
+}
+
+/// The endpoint as a message names it: `hc/redeem` as it is, and a 51Did
+/// endpoint after the word 51Did, as in `51Did redeem`.
+fn endpoint_name(endpoint: &str) -> String {
+    if endpoint.starts_with("hc/") {
+        endpoint.to_owned()
+    } else {
+        format!("51Did {endpoint}")
     }
 }
 

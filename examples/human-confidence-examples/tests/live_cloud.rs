@@ -47,7 +47,7 @@
 
 use std::net::SocketAddr;
 
-use human_confidence_examples::{api_from, app, has_human_confidence, Settings};
+use human_confidence_examples::{api_from, app, has_human_confidence, is_level, Settings};
 
 /// The staging cloud's API base, a name only CI sets.
 const STAGING_ENDPOINT_ENV_VAR: &str = "CLOUD_STAGING_ENDPOINT";
@@ -84,13 +84,13 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 /// whatever the key's own property list holds.
 const VALUES: &str = "derived.humanconfidence,derived.humanconfidencesource";
 
-/// The values HumanConfidence takes as a level. Anything else non-empty is a
-/// sealed result.
+/// The levels a server's call gets HumanConfidence as.
 const LEVELS: [&str; 3] = ["High", "Medium", "Low"];
 
-/// Whether `value` is a sealed result, being non-empty and not a level.
+/// Whether `value` is a sealed result, being non-empty and not a level, as
+/// the demo decides it.
 fn is_sealed(value: &str) -> bool {
-    !value.trim().is_empty() && !LEVELS.contains(&value)
+    !value.trim().is_empty() && !is_level(value)
 }
 
 /// The passive call the demo makes, a browser's User-Agent posted to the
@@ -181,7 +181,7 @@ async fn the_key_carries_human_confidence() {
 
 #[tokio::test]
 #[ignore = "requires the staging cloud (set CLOUD_STAGING_ENDPOINT and RESOURCE_KEY_BESPOKE_STAGING)"]
-async fn the_demos_passive_call_gets_a_sealed_result() {
+async fn the_demos_passive_call_shows_a_sealed_result_as_no_level() {
     let Some(api) = staging_api() else {
         eprintln!("skipping: {STAGING_ENDPOINT_ENV_VAR} is not set");
         return;
@@ -218,9 +218,14 @@ async fn the_demos_passive_call_gets_a_sealed_result() {
         .unwrap();
     assert!(answer.get("error").is_none(), "the passive call failed");
     // The demo's own call presents the Resource Key, which is the browser's
-    // route, so the cloud gives a sealed result and the demo passes it on.
-    let value = answer["humanConfidence"].as_str().unwrap_or_default();
-    assert!(is_sealed(value), "a sealed result, got {answer}");
+    // route, so the cloud gives a sealed result, which the demo reports as
+    // sealed and never as a level. A source given beside it is Passive, as
+    // no browser tests ran.
+    assert_eq!(answer["sealed"], true, "{answer}");
+    assert!(answer["humanConfidence"].is_null(), "{answer}");
+    if let Some(source) = answer["source"].as_str() {
+        assert_eq!(source, "Passive", "{answer}");
+    }
 }
 
 /// A visitor's JA4, in the form a TLS terminator reports it.
