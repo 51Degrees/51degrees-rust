@@ -790,6 +790,9 @@ impl DeviceDetectionOnPremiseEngine {
         check_metadata(Manager::open(source, PerformanceProfile::LowMemory)?)?;
         let manager = Arc::clone(&self.loaded.load().manager);
         manager.reload_from_file(source)?;
+        if let Some(copy) = &copy {
+            copy.remove_others(path);
+        }
         self.swap_in(copy, manager)
     }
 
