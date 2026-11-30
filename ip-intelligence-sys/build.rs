@@ -52,6 +52,8 @@ use std::path::{Path, PathBuf};
 mod cxx_dir;
 
 fn main() {
+    let warnings_as_errors = warnings_as_errors();
+
     let cxx_src = resolve_cxx_dir().join("src");
     let src = cxx_src.join("ipi");
     let common_cxx = cxx_src.join("common");
@@ -91,8 +93,16 @@ fn main() {
     println!("cargo:rerun-if-changed={}", shim.display());
     sources.push(shim);
 
+    // Every warning is turned on, as in the 51degrees-cxx build: /W4 on MSVC,
+    // -Wall -Wextra on GCC and Clang. Set explicitly, so CFLAGS in the
+    // environment do not drop them. Warnings are errors (/WX, -Werror) only
+    // when `warnings_as_errors` says so.
     let mut build = cc::Build::new();
-    build.files(&sources).warnings(false);
+    build
+        .files(&sources)
+        .warnings(true)
+        .extra_warnings(true)
+        .warnings_into_errors(warnings_as_errors);
 
     // Give this copy of the common C library its own linked names, so one
     // program can link both engines. With this define every common header
@@ -129,20 +139,10 @@ fn main() {
     // outside the C source tree, resolve `#include "ipi.h"`.
 
     if build.get_compiler().is_like_msvc() {
-        // Upstream builds warning-as-error under its own known toolchain. A
-        // consumer toolchain version may differ, so warnings are not promoted
-        // to errors here. `/w` silences them. Correctness is unaffected because
-        // the sources are released warning-clean upstream.
-        build.flag("/w");
         // Mirror the defines the upstream build applies on MSVC. UNICODE
-        // selects the wide Windows APIs and the secure-warnings suppression
-        // matches the upstream build.
-        build
-            .define("_CRT_SECURE_NO_WARNINGS", None)
-            .define("UNICODE", None)
-            .define("_UNICODE", None);
+        // selects the wide Windows APIs.
+        build.define("UNICODE", None).define("_UNICODE", None);
     } else {
-        build.flag_if_supported("-w");
         // POSIX needs 64 bit `off_t` so that `fseeko`/`ftello` match the widened
         // file offset type used by the large data file support above.
         build.define("_FILE_OFFSET_BITS", "64");
@@ -151,7 +151,10 @@ fn main() {
     build.compile("fiftyone-ip-intelligence-c");
 
     // Check the hand-written structures in src/lib.rs against the C headers
-    // being compiled (see src/declarations.c). The object is not linked.
+    // being compiled (see src/declarations.c). The declarations are compiled
+    // to an object only, with no library made of it, as a library whose
+    // members define no global symbol draws a warning from the archive tool
+    // on macOS. The object is not linked.
     let declarations = PathBuf::from(
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is always set by cargo"),
     )
@@ -163,8 +166,11 @@ fn main() {
         .define("FIFTYONE_DEGREES_IPI_SYMBOLS", None)
         .define("FIFTYONE_DEGREES_LARGE_DATA_FILE_SUPPORT", None)
         .define("FIFTYONE_DEGREES_REDUCED_FILE", None)
+        .warnings(true)
+        .extra_warnings(true)
+        .warnings_into_errors(warnings_as_errors)
         .cargo_metadata(false)
-        .compile("fiftyone-ip-intelligence-declarations");
+        .compile_intermediates();
 
     // The math library is required by the graph and weighted value code. The
     // threading layer's double-width (128-bit) compare-exchange lowers to a
@@ -210,6 +216,18 @@ fn collect_c_sources(dir: &Path, sources: &mut Vec<PathBuf>) {
             sources.push(path);
         }
     }
+}
+
+/// The variable 51Degrees' own builds set to `true`, ignoring case, so that a
+/// C compiler warning fails the build. Unset, or any other value, leaves
+/// warnings as warnings, so a newer compiler cannot stop a user's build.
+const WARNINGS_AS_ERRORS_VARIABLE: &str = "_51DEGREES_WARNINGS_AS_ERRORS";
+
+/// Whether C compiler warnings are errors, as
+/// [`WARNINGS_AS_ERRORS_VARIABLE`] says.
+fn warnings_as_errors() -> bool {
+    println!("cargo:rerun-if-env-changed={WARNINGS_AS_ERRORS_VARIABLE}");
+    std::env::var(WARNINGS_AS_ERRORS_VARIABLE).is_ok_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 /// A file every directory holding the sources this crate compiles contains.

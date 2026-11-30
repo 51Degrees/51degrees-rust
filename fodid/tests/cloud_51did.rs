@@ -62,7 +62,7 @@
 
 use fodid::{FodId, IdType, Usage};
 
-mod layout;
+use fodid_test_layout as layout;
 
 /// The names of the resource keys the tests run with, one pass for each that
 /// is set.
@@ -249,6 +249,36 @@ fn request_with(resource_key: &str, name: &str, value: &str) -> serde_json::Valu
     serde_json::from_str(&body).expect("cloud response should be JSON")
 }
 
+/// The License Key the consent strings are also sent with, alone. A
+/// Resource Key whose properties include HumanConfidence requests it on
+/// every call, so where the cloud hands out the browser tests its first
+/// answer carries no 51Did. A License Key alone requests only the
+/// properties it names.
+const LICENSE_KEY_ENV: &str = "_51DEGREES_LICENSE_KEY_51DID";
+
+/// The request header the cloud reads a License Key from, so the key never
+/// goes in the URL.
+const LICENSE_KEY_HEADER: &str = "X-51D-License-Key";
+
+/// The 51Did properties a License Key call names.
+const FODID_VALUES: &str = "fodid.idprobglobal,fodid.idproblic";
+
+/// As [`request_with`], with the License Key alone in place of a Resource
+/// Key, naming the 51Did properties.
+fn request_with_license(license: &str, name: &str, value: &str) -> serde_json::Value {
+    let body = ureq::get(&cloud_json_url())
+        .set(LICENSE_KEY_HEADER, license)
+        .query("values", FODID_VALUES)
+        .query("user-agent", USER_AGENT)
+        .query("client-ip", CLIENT_IP)
+        .query(name, value)
+        .call()
+        .unwrap_or_else(|e| panic!("cloud request for {name}={value} should succeed: {e}"))
+        .into_string()
+        .expect("cloud response should be readable");
+    serde_json::from_str(&body).expect("cloud response should be JSON")
+}
+
 /// A consent management platform sends an IAB TCF consent string and no usage
 /// of its own. The service decodes the string, decides the usage from the
 /// purposes it grants, and records in the identifier that it did so, which is
@@ -267,18 +297,39 @@ fn request_with(resource_key: &str, name: &str, value: &str) -> serde_json::Valu
 fn consent_string_sets_the_usage_is_indirect_bit() {
     for (key_name, resource_key) in resource_keys() {
         eprintln!("Consent strings with {key_name}.");
-        consent_string_sets_the_usage_is_indirect_bit_with(&resource_key);
+        consent_string_sets_the_usage_is_indirect_bit_with(|name, value| {
+            request_with(&resource_key, name, value)
+        });
+    }
+    // The License Key pass must prove the bit, because the Resource Key
+    // passes can't where the cloud holds the 51Did back.
+    let license = std::env::var(LICENSE_KEY_ENV)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if let Some(license) = license {
+        eprintln!("Consent strings with {LICENSE_KEY_ENV} alone.");
+        let proven = consent_string_sets_the_usage_is_indirect_bit_with(|name, value| {
+            request_with_license(&license, name, value)
+        });
+        assert!(
+            proven > 0,
+            "{LICENSE_KEY_ENV} alone returned no identifier for either consent string"
+        );
     }
 }
 
-/// The consent string check for one resource key.
-fn consent_string_sets_the_usage_is_indirect_bit_with(resource_key: &str) {
+/// The consent string check for one key, sending each request with
+/// `request`, and the number of identifiers whose bit it read.
+fn consent_string_sets_the_usage_is_indirect_bit_with(
+    request: impl Fn(&str, &str) -> serde_json::Value,
+) -> usize {
     let mut proven = 0;
     for (tc_string, expected) in CONSENT_STRINGS {
         // No id.usage is sent. A stated usage wins over a consent string, so
         // sending one would leave the bit clear and this would prove the
         // opposite of what it says.
-        let response = request_with(resource_key, "tcstring", tc_string);
+        let response = request("tcstring", tc_string);
 
         let Some(fodid) = response.get("fodid") else {
             eprintln!(
@@ -308,13 +359,14 @@ fn consent_string_sets_the_usage_is_indirect_bit_with(resource_key: &str) {
     // rather than leaving a pass to be read as proof.
     if proven == 0 {
         eprintln!(
-            "NOTHING PROVEN: this resource key returned no identifier for \
-             either consent string, so the usage is indirect bit was never \
-             read. Use a key entitled to the standard or personalized usage."
+            "NOTHING PROVEN: this key returned no identifier for either \
+             consent string, so the usage is indirect bit was never read. \
+             Use a key entitled to the standard or personalized usage."
         );
     } else {
         eprintln!("Usage is indirect read on {proven} identifier(s).");
     }
+    proven
 }
 
 /// Asserts that `base64` is a real 51Did: a signed OWID envelope whose payload

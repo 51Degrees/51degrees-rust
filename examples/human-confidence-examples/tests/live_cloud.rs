@@ -24,9 +24,9 @@
 //! are ignored, run with `cargo test -p human-confidence-examples --
 //! --ignored`, and check nothing when their key or cloud is not set.
 //!
-//! The production cloud does not serve `HumanConfidenceSource` yet, and
-//! answers a passive call with the level `Unknown`. So the tests of the
-//! source and of the sealed result ask the staging cloud that
+//! The production cloud does not seal HumanConfidence on a Resource Key
+//! call yet. So the tests of the source and of the sealed result, and of a
+//! server's call, ask the staging cloud that
 //! `CLOUD_STAGING_ENDPOINT` names, with the Bespoke key in
 //! `RESOURCE_KEY_BESPOKE_STAGING`, which the staging cloud resolves. Only CI
 //! sets those two names. A key outside the Bespoke product, in
@@ -34,9 +34,11 @@
 //! `HumanConfidenceSource` name the properties in the request, so the answer
 //! carries them whatever the key's own property list holds.
 //!
-//! The tests of a call through a server present the License Key in
-//! `_51DEGREES_LICENSE_KEY` to the staging cloud, through the cloud request
-//! engine, and request HumanConfidence. They skip when either name is not
+//! A call that presents a Resource Key is the browser's route, so the cloud
+//! seals HumanConfidence. A server's call presents a License Key valid for
+//! Human Confidence, from `_51DEGREES_LICENSE_KEY`, requests HumanConfidence
+//! and supplies the visitor's `ja4`, `h2` and `client-ip`, and gets the level
+//! itself. Those tests skip when the staging cloud or the License Key is not
 //! set.
 //!
 //! The test that the key includes `HumanConfidence` asks the cloud
@@ -89,6 +91,15 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 /// whatever the key's own property list holds.
 const VALUES: &str = "derived.humanconfidence,derived.humanconfidencesource";
 
+/// The values HumanConfidence takes as a level. Anything else non-empty is a
+/// sealed result.
+const LEVELS: [&str; 3] = ["High", "Medium", "Low"];
+
+/// Whether `value` is a sealed result, being non-empty and not a level.
+fn is_sealed(value: &str) -> bool {
+    !value.trim().is_empty() && !LEVELS.contains(&value)
+}
+
 /// The passive call the demo makes, a browser's User-Agent posted to the
 /// key's JSON path, naming the two properties. Returns the answer's derived
 /// object. The key is taken out of any message.
@@ -118,20 +129,20 @@ async fn the_bespoke_key_gets_a_sealed_result() {
         eprintln!("skipping: {STAGING_RESOURCE_KEY_ENV_VAR} is not set");
         return;
     };
-    // A call that presents a Resource Key comes the browser's route, so
-    // HumanConfidence is a sealed result, never a level. The route decides
-    // the sealing, never the source, so a source given beside it is
-    // Passive or Active. Only the derived member is printed, never the key.
+    // A call that presents a Resource Key is the browser's route, so
+    // HumanConfidence is a sealed result whatever the source. A source given
+    // beside it is Passive, as no browser tests ran. Only the derived member
+    // is printed, never the key.
     let derived = passive_naming_the_properties(&api, &resource_key).await;
     let value = derived["humanconfidence"].as_str().unwrap_or_default();
     assert!(
-        !value.trim().is_empty() && !is_level(value),
+        is_sealed(value),
         "a Resource Key call gets a sealed result, got {derived}"
     );
     if let Some(source) = derived["humanconfidencesource"].as_str() {
-        assert!(
-            ["Passive", "Active"].contains(&source),
-            "a source given with a sealed result is Passive or Active, got {derived}"
+        assert_eq!(
+            source, "Passive",
+            "a request with no browser tests is passive, got {derived}"
         );
     }
 }
@@ -213,33 +224,33 @@ async fn the_demos_passive_call_shows_a_sealed_result_as_no_level() {
         .await
         .unwrap();
     assert!(answer.get("error").is_none(), "the passive call failed");
-    // The demo's own call presents the Resource Key, so the cloud gives a
-    // sealed result, which the demo reports as sealed and never as a level.
-    // A source the cloud gives beside it is passed on as it is.
+    // The demo's own call presents the Resource Key, which is the browser's
+    // route, so the cloud gives a sealed result, which the demo reports as
+    // sealed and never as a level. A source given beside it is Passive, as
+    // no browser tests ran.
     assert_eq!(answer["sealed"], true, "{answer}");
     assert!(answer["humanConfidence"].is_null(), "{answer}");
     if let Some(source) = answer["source"].as_str() {
-        assert!(["Passive", "Active"].contains(&source), "{answer}");
+        assert_eq!(source, "Passive", "{answer}");
     }
 }
 
-/// A JA4 fingerprint of the form a TLS terminator reports for a visitor.
+/// A visitor's JA4, in the form a TLS terminator reports it.
 const VISITOR_JA4: &str = "t13d1516h2_8daaf6152771_02713d6af862";
 
-/// An HTTP/2 fingerprint of a visitor, being its SETTINGS, WINDOW_UPDATE,
-/// PRIORITY and pseudo-header order, separated by `|`.
+/// A visitor's HTTP/2 SETTINGS, WINDOW_UPDATE, PRIORITY and pseudo-header
+/// order, separated by `|`.
 const VISITOR_H2: &str = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p";
 
 /// A public address for the visitor, which the cloud can look up.
 const VISITOR_IP: &str = "8.8.8.8";
 
 /// The `derived` member of the staging cloud's answer to a server's call,
-/// made by the cloud request engine, that presents the License Key and
-/// requests HumanConfidence. The visitor's `ja4`, `h2` and `client-ip` go
-/// as query evidence where `fingerprints` is set, and the engine sends each
-/// under that name. `None` where the staging cloud or the License Key is
-/// not set.
-async fn server_call(fingerprints: bool) -> Option<serde_json::Value> {
+/// which presents the License Key alone and requests HumanConfidence. With
+/// `visitor` set it supplies the visitor's `ja4`, `h2` and `client-ip`.
+/// `None` where the staging cloud or the License Key is not set. The License
+/// Key goes in the body, never the URL, and is taken out of any message.
+async fn server_call(visitor: bool) -> Option<serde_json::Value> {
     let Some(api) = staging_api() else {
         eprintln!("skipping: {STAGING_ENDPOINT_ENV_VAR} is not set");
         return None;
@@ -251,62 +262,57 @@ async fn server_call(fingerprints: bool) -> Option<serde_json::Value> {
         );
         return None;
     };
-    let engine = Arc::new(
-        CloudRequestEngine::builder()
-            .license_key(license_key)
-            .values(["derived.HumanConfidence", "derived.HumanConfidenceSource"])
-            .endpoint(api)
-            .timeout(Duration::from_secs(10))
-            .async_http_client(transport())
-            .build_async()
-            .await
-            .expect("an engine authenticating on a License Key alone builds"),
-    );
-    let pipeline = Pipeline::builder()
-        .add_element(engine.clone())
-        .build()
-        .unwrap();
-    let mut evidence = Evidence::builder().add("header.user-agent", USER_AGENT);
-    if fingerprints {
-        evidence = evidence
-            .add("query.ja4", VISITOR_JA4)
-            .add("query.h2", VISITOR_H2)
-            .add("query.client-ip", VISITOR_IP);
+    let redact = |text: String| text.replace(&license_key, "<key>");
+    let mut form = vec![
+        ("license", license_key.as_str()),
+        ("values", VALUES),
+        ("user-agent", USER_AGENT),
+    ];
+    if visitor {
+        form.extend([
+            ("ja4", VISITOR_JA4),
+            ("h2", VISITOR_H2),
+            ("client-ip", VISITOR_IP),
+        ]);
     }
-    let mut data = pipeline.create_flow_data_with(evidence.build());
-    engine.fetch(&mut data).await;
-    data.process().expect("the live request succeeds");
-    let cloud = data.get(CloudRequestEngine::DATA_KEY).unwrap();
-    let json = cloud.json_response().expect("a JSON response");
-    let body: serde_json::Value = serde_json::from_str(json).unwrap();
-    Some(body["derived"].clone())
+    let response = reqwest::Client::new()
+        .post(format!("{api}json"))
+        .form(&form)
+        .send()
+        .await
+        .unwrap_or_else(|e| panic!("the server's call failed: {}", redact(e.to_string())));
+    let status = response.status();
+    let body = redact(response.text().await.unwrap_or_default());
+    assert_eq!(status, 200, "the server's call failed: {body}");
+    let answer: serde_json::Value = serde_json::from_str(&body).expect("the answer is JSON");
+    Some(answer["derived"].clone())
 }
 
 /// A server's call that presents a License Key valid for Human Confidence,
 /// requests HumanConfidence and supplies the visitor's `ja4`, `h2` and
-/// `client-ip` gets the Value in the clear, with the source `Passive`.
+/// `client-ip` gets the level itself, with the source `Passive`.
 #[tokio::test]
 #[ignore = "requires the staging cloud and a License Key (set CLOUD_STAGING_ENDPOINT and _51DEGREES_LICENSE_KEY)"]
-async fn a_servers_call_with_the_three_fingerprints_gets_the_value_in_the_clear() {
+async fn a_servers_call_with_the_visitors_values_gets_a_level() {
     let Some(derived) = server_call(true).await else {
         return;
     };
     let value = derived["humanconfidence"].as_str().unwrap_or_default();
     assert!(
-        ["High", "Medium", "Low"].contains(&value),
-        "a call through a server gets the Value in the clear, got {derived}"
+        LEVELS.contains(&value),
+        "a server's call gets the level itself, got {derived}"
     );
     assert_eq!(
         derived["humanconfidencesource"], "Passive",
-        "the Value is worked out from the three fingerprints, got {derived}"
+        "the level comes from the visitor's ja4, h2 and client-ip, got {derived}"
     );
 }
 
-/// The same call without `ja4`, `h2` and `client-ip` gets no Value, with the
-/// cloud's message that says why.
+/// The same call without the visitor's `ja4`, `h2` and `client-ip` gets no
+/// value, with the cloud's reason.
 #[tokio::test]
 #[ignore = "requires the staging cloud and a License Key (set CLOUD_STAGING_ENDPOINT and _51DEGREES_LICENSE_KEY)"]
-async fn a_servers_call_without_the_three_fingerprints_gets_no_value() {
+async fn a_servers_call_without_the_visitors_values_gets_no_value() {
     let Some(derived) = server_call(false).await else {
         return;
     };
@@ -314,12 +320,12 @@ async fn a_servers_call_without_the_three_fingerprints_gets_no_value() {
         derived
             .get("humanconfidence")
             .is_none_or(serde_json::Value::is_null),
-        "without the fingerprints there is no Value, got {derived}"
+        "without the visitor's values there is no value, got {derived}"
     );
     assert!(
         derived["humanconfidencenullreason"]
             .as_str()
             .is_some_and(|reason| !reason.trim().is_empty()),
-        "the answer says why there is no Value, got {derived}"
+        "the answer says why there is no value, got {derived}"
     );
 }

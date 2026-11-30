@@ -34,6 +34,13 @@ on:
 permissions:
   contents: read
 
+env:
+  # Fail the build on any compiler or rustdoc warning.
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+  # Make every C compiler warning in the -sys crates' build scripts an error.
+  _51DEGREES_WARNINGS_AS_ERRORS: 'true'
+
 jobs:
   timing:
     name: ${{ inputs.head }} against ${{ inputs.base }}
@@ -42,7 +49,7 @@ jobs:
       _51DEGREES_ROUNDS: ${{ inputs.rounds }}
     steps:
       - name: Checkout the base
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.base }}
           path: base
@@ -50,25 +57,20 @@ jobs:
           fetch-depth: 0
 
       - name: Checkout the head
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.head }}
           path: head
           submodules: recursive
           fetch-depth: 0
 
-      # The free data files come from the run's asset cache, never a download
-      # per job. The download below is the fallback for a file the cache lacks.
-      - name: Restore the data files
-        uses: ./head/.github/actions/restore-data-files
+      # The free data files come from the assets common-ci fetches and keeps
+      # in the Actions cache for the day, never from the data repository's
+      # links. A file that is missing fails the job here.
+      - name: Put the fetched data files in place
+        uses: ./head/.github/actions/fetched-data-files
         with:
           root: head
-
-      - name: Download any data file the cache did not hold
-        continue-on-error: true
-        shell: pwsh
-        working-directory: head
-        run: ./cxx/data/get-data-files.ps1 51Degrees-LiteV4.1.hash "20000 Evidence Records.yml" 51Degrees-IPIV4AsnIpiV41.ipi
 
       # Both sides must read the same bytes, or the comparison measures the
       # data files. The head's copies of the evidence are put where the base
@@ -109,7 +111,7 @@ jobs:
       # The comparison script comes from the ref this run was started on, not
       # from either side, because a head being timed need not carry it.
       - name: Checkout the scripts this run uses
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: scripts
 
@@ -181,7 +183,7 @@ jobs:
 
       - name: Keep the rounds' output
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: release-timing
           path: out/

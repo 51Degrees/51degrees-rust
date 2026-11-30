@@ -76,7 +76,7 @@ use fodid_client::{
     ContextOutcome, DidClient, DidHttpClient, Factor, FactorOutcome, RedemptionOutcome,
 };
 
-async fn redeem(
+pub async fn redeem(
     transport: Arc<dyn DidHttpClient>,
     encoded_51did: &str,
     sealed_result: &str,
@@ -171,6 +171,8 @@ async fn redeem(
     }
     Ok(())
 }
+
+fn main() {}
 ```
 
 `sealed_result` and `transaction` are sent as `sealedResult` and
@@ -283,7 +285,7 @@ use std::sync::Arc;
 use fodid::FodId;
 use fodid_client::{DidClient, DidHttpClient, SignatureCheck};
 
-async fn check(
+pub async fn check(
     transport: Arc<dyn DidHttpClient>,
     encoded_51did: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -312,6 +314,8 @@ async fn check(
     let _ = (answer.valid(), answer.human_confidence());
     Ok(())
 }
+
+fn main() {}
 ```
 
 Only `SignatureCheck::Invalid` means the identifier should be distrusted. The
@@ -335,7 +339,7 @@ use fodid_client::{
     DidHttpClient, DidHttpRequest, DidHttpResponse, HttpMethod, LocalBoxFuture,
 };
 
-struct HostTransport;
+pub struct HostTransport;
 
 impl DidHttpClient for HostTransport {
     fn send<'a>(
@@ -351,6 +355,8 @@ impl DidHttpClient for HostTransport {
         })
     }
 }
+
+fn main() {}
 ```
 
 ### Endpoint

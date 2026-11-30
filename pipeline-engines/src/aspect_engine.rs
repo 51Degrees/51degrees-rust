@@ -144,17 +144,19 @@ pub trait AspectEngine: FlowElement {
         default_missing_property_reason(self, property_name)
     }
 
-    /// Build a core [`Error::PropertyMissing`] for `property_name`, using
-    /// [`AspectEngine::missing_property_reason`] to fill in the reason.
+    /// Build a core [`Error::MissingProperty`] for `property_name` from
+    /// [`AspectEngine::missing_property_reason`], so the error carries the
+    /// reason and its text is the description.
     ///
     /// Engines and their callers use this to turn "the property is not here"
     /// into the canonical pipeline error.
     fn property_missing_error(&self, property_name: &str) -> Error {
         let result = self.missing_property_reason(property_name);
-        Error::PropertyMissing {
+        Error::MissingProperty {
             property: property_name.to_owned(),
             element_data_key: self.data_key().to_owned(),
             reason: result.reason,
+            description: result.description,
         }
     }
 }
@@ -175,7 +177,7 @@ pub trait AspectEngine: FlowElement {
 /// use std::sync::Arc;
 /// use fiftyone_pipeline_core::{
 ///     ElementData, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist,
-///     FlowData, FlowElement, MapElementData, NoValueError, Pipeline,
+///     FlowData, FlowElement, NoValueError, Pipeline,
 ///     PropertyMetaData, PropertyValue, PropertyValueType, Result, TypedKey,
 /// };
 /// use fiftyone_pipeline_engines::{
@@ -722,7 +724,7 @@ mod tests {
             ];
         let err = e.property_missing_error("ScreenWidth");
         match err {
-            Error::PropertyMissing { reason, .. } => {
+            Error::MissingProperty { reason, .. } => {
                 assert_eq!(reason, MissingPropertyReason::DataFileUpgradeRequired);
             }
             other => panic!("unexpected error: {other:?}"),

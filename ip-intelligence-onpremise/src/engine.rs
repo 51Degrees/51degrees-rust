@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
+use chrono::{DateTime, Utc};
 
 use fiftyone_ip_intelligence_shared::{
     declared_property_value_type, IpIntelligenceDataBase, IpIntelligencePropertyReader,
@@ -46,11 +47,11 @@ use fiftyone_native::ipi::{
 };
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{
-    constants, round_angle, Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData,
-    FlowElement, PropertyMetaData, PropertyValueType, Result, WeightedValue,
+    round_angle, Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
+    PropertyMetaData, PropertyValueType, Result, WeightedValue,
 };
 use fiftyone_pipeline_engines::{
-    AspectEngine, AspectEngineDataFile, AspectPropertyMetaData, EngineDeployment,
+    product_name, AspectEngine, AspectEngineDataFile, AspectPropertyMetaData, EngineDeployment,
     MissingPropertySource, OnPremiseAspectEngine,
 };
 use fiftyone_pipeline_engines_fiftyone::{
@@ -68,21 +69,6 @@ pub const DEFAULT_DATA_SOURCE_TIER: &str = "Lite";
 /// The engine's type name, which the message for a property that needs a data
 /// file upgrade names.
 const ENGINE_TYPE_NAME: &str = "IpIntelligenceOnPremiseEngine";
-
-/// A fixed list of client IP keys. The engine does not read it.
-///
-/// The engine accepts the keys its data file defines, which
-/// [`IpIntelligenceOnPremiseEngine::evidence_keys`] lists. This list holds
-/// two of those and names keys no data file defines.
-#[deprecated(note = "The engine reads its evidence keys from its data file. Use \
-            `IpIntelligenceOnPremiseEngine::evidence_keys`.")]
-pub const IP_EVIDENCE_KEYS: &[&str] = &[
-    constants::EVIDENCE_CLIENT_IP_KEY,
-    "query.client-ip",
-    "51d.client-ip",
-    "query.51d.client-ip",
-    "server.51d.client-ip",
-];
 
 /// The id .NET gives a component the data file does not define, being the
 /// `Metrics` component and the component of the `Ip` and `IpV6` properties.
@@ -287,14 +273,34 @@ fn describe(
     ))
 }
 
+/// The start of the product name of every IP Intelligence data file, before the tier
+/// its header names, as the Distributor names the product.
+pub const PRODUCT_PREFIX: &str = "IPIV4";
+
 /// Record on `data_file` the dates in `manager`'s data file header, as .NET
 /// does after each load, with
-/// [`AspectEngineDataFile::record_header_dates`].
+/// [`AspectEngineDataFile::record_header_dates`], and the product name made
+/// from the tier the header names, which a data update asks for.
 pub(crate) fn record_dates(manager: &Manager, data_file: &AspectEngineDataFile) {
     data_file.record_header_dates(manager.data_set_published(), manager.data_set_next_update());
+    data_file.record_product(
+        manager
+            .data_set_name()
+            .and_then(|tier| product_name(PRODUCT_PREFIX, &tier)),
+    );
 }
 
 impl IpIntelligenceOnPremiseEngine {
+    /// The product name of the IP Intelligence data file at `path`, read from its
+    /// header without loading the file, for example `IPIV4Enterprise`, as a data
+    /// update asks the Distributor for it. `None` when the file is missing,
+    /// cannot be read, names an empty tier, or is not a IP Intelligence data file
+    /// this engine reads. The builders give this to the data update service,
+    /// which reads it when the engine has recorded no product.
+    pub fn product_from_file(path: &Path) -> Option<String> {
+        fiftyone_native::ipi::product_from_file(path).ok()
+    }
+
     /// Start building an engine for the `.ipi` data file at `data_file_path`.
     ///
     /// Convenience entry point to [`IpIntelligenceOnPremiseEngineBuilder::new`].
@@ -1273,6 +1279,19 @@ impl OnPremiseAspectEngine for IpIntelligenceOnPremiseEngine {
         // Single-file engine: the identifier is ignored. Reload the data set
         // from the data given.
         self.reload_from_memory(data)
+    }
+
+    fn published_from_file(
+        &self,
+        _data_file_identifier: Option<&str>,
+        path: &Path,
+    ) -> Option<DateTime<Utc>> {
+        // A single-file engine ignores the identifier. A file whose date
+        // cannot be read gives none, so the update service loads it as
+        // before and the refresh reports why it does not load.
+        Manager::published_from_file(path)
+            .ok()
+            .and_then(AspectEngineDataFile::published_time)
     }
 }
 

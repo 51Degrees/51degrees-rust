@@ -49,6 +49,8 @@
 //!    the License Key and the transaction stay on it.
 
 #![warn(missing_docs)]
+// A warning in a documentation example is an error, as everywhere else.
+#![doc(test(attr(deny(warnings))))]
 
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
