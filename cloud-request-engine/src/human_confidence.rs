@@ -261,11 +261,6 @@ impl HumanConfidence {
     }
 }
 
-/// The four Values the HumanConfidence Property is published with. Text in a
-/// response's HumanConfidence that is not blank and is none of these, in any
-/// letter case, is a sealed result.
-pub(crate) const VALUES: [&str; 4] = ["High", "Medium", "Low", "Unknown"];
-
 /// How [`HumanConfidence`] was worked out, the `HumanConfidenceSource`
 /// Property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

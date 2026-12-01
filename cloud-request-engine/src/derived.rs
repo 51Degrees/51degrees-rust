@@ -52,9 +52,7 @@ use fiftyone_pipeline_engines::{
 };
 
 use crate::aspect::{aspect_response, aspect_values, AspectResponse, AspectValue};
-use crate::human_confidence::{
-    has_request_engine, human_confidence, SealedHumanConfidence, VALUES as HUMAN_CONFIDENCE_VALUES,
-};
+use crate::human_confidence::{has_request_engine, human_confidence, SealedHumanConfidence};
 use crate::CloudRequestEngine;
 
 /// The data key of the derived Properties, and the member of the cloud
@@ -442,10 +440,13 @@ fn without_request_engine(sealed: Option<SealedHumanConfidence>) -> DerivedData 
     derived
 }
 
+/// The values HumanConfidence can have, matched exactly.
+const HUMAN_CONFIDENCE_VALUES: [&str; 4] = ["High", "Medium", "Low", "Unknown"];
+
 /// Whether `value` is one the Property `name` can have. HumanConfidence is
-/// only ever one of [`HUMAN_CONFIDENCE_VALUES`], matched exactly, so other
-/// text, such as a sealed result, is never its value. Every other Property
-/// takes what the response gives.
+/// only ever one of [`HUMAN_CONFIDENCE_VALUES`], so other text, such as a
+/// sealed result, is never its value. Every other Property takes what the
+/// response gives.
 fn is_property_value(name: &str, value: &Value) -> bool {
     !name.eq_ignore_ascii_case(HUMAN_CONFIDENCE)
         || value

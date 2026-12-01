@@ -1144,15 +1144,20 @@ fn made_for_one_visitor(json: &str) -> bool {
 }
 
 /// Whether a response's HumanConfidence is a sealed result, being text that
-/// is not blank and is none of the published Values `High`, `Medium`, `Low`
-/// and `Unknown`, in any letter case. The route a call takes decides whether
-/// the service seals the Value, so HumanConfidenceSource, `Passive` or
-/// `Active` either way, says nothing about it.
+/// is not blank and is none of the Values `High`, `Medium` and `Low`, in any
+/// letter case. The route a call takes decides whether the service seals the
+/// Value, so HumanConfidenceSource, `Passive` or `Active` either way, says
+/// nothing about it.
 fn is_sealed_human_confidence(value: &str) -> bool {
+    use human_confidence::HumanConfidence;
     !human_confidence::is_blank(value)
-        && !human_confidence::VALUES
-            .iter()
-            .any(|published| value.eq_ignore_ascii_case(published))
+        && ![
+            HumanConfidence::High,
+            HumanConfidence::Medium,
+            HumanConfidence::Low,
+        ]
+        .iter()
+        .any(|known| value.eq_ignore_ascii_case(known.as_str()))
 }
 
 /// The response member that carries the browser tests, and the property in
@@ -3179,9 +3184,13 @@ mod tests {
         assert!(!made_for_one_visitor(
             r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#
         ));
-        for value in ["Unknown", "unknown", "HIGH", "high"] {
+        for value in ["HIGH", "high"] {
             let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
             assert!(!made_for_one_visitor(&body), "{value}");
+        }
+        for value in ["Unknown", "unknown"] {
+            let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
+            assert!(made_for_one_visitor(&body), "{value}");
         }
         assert!(!made_for_one_visitor(
             r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"none"}}"#
@@ -3196,13 +3205,13 @@ mod tests {
     }
 
     #[test]
-    fn a_sealed_result_is_text_that_is_none_of_the_four_published_values() {
+    fn a_sealed_result_is_text_that_is_none_of_the_three_values() {
         for value in [
-            "High", "Medium", "Low", "Unknown", "unknown", "HIGH", "high", "mEdIuM", "", " ",
+            "High", "Medium", "Low", "HIGH", "high", "mEdIuM", "lOW", "", " ",
         ] {
             assert!(!is_sealed_human_confidence(value), "{value:?}");
         }
-        for value in ["x9Qk2.sealed", "Highly", "None"] {
+        for value in ["x9Qk2.sealed", "Unknown", "unknown", "Highly", "None"] {
             assert!(is_sealed_human_confidence(value), "{value:?}");
         }
     }
