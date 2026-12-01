@@ -74,7 +74,7 @@ use fiftyone_pipeline_core::{
     WeightedValue, WktString,
 };
 use fiftyone_pipeline_engines::{
-    AspectData, AspectDataBase, AspectPropertyMetaData, AspectPropertyValue,
+    AspectData, AspectDataBase, AspectPropertyMetaData, AspectPropertyValue, ProvidesValuesAsString,
 };
 
 use crate::ip_intelligence_data::GENERATED_PROPERTY_TYPES;
@@ -589,6 +589,12 @@ pub struct IpIntelligenceDataBase {
     no_value_places: Vec<(String, usize)>,
     /// The values read on request, when an engine attached a reader.
     deferred: Option<Box<DeferredValues>>,
+    /// The string the data stores for each property set with one, by
+    /// lowercase name, beside the value parsed from it.
+    stored_strings: BTreeMap<String, String>,
+    /// Whether the engine holds each value as the string the data stores
+    /// and parses it, so [`Self::values_as_string`] gives the strings.
+    holds_values_as_strings: bool,
 }
 
 impl IpIntelligenceDataBase {
@@ -611,7 +617,47 @@ impl IpIntelligenceDataBase {
             weighted_strings: BTreeMap::new(),
             no_value_places: Vec::new(),
             deferred: None,
+            stored_strings: BTreeMap::new(),
+            holds_values_as_strings: false,
         }
+    }
+
+    /// Mark the data as holding each value as the string the data stores,
+    /// parsed into the type the property declares, so that
+    /// [`Self::values_as_string`] gives the strings. The on-premise engine
+    /// marks its data. Data that is not marked, such as the cloud engine's,
+    /// gives `None` there.
+    pub fn with_values_as_strings(mut self) -> Self {
+        self.holds_values_as_strings = true;
+        self
+    }
+
+    /// Record `value` as the string the data stores for the property, beside
+    /// the value parsed from it, which is set as before. A reader records it
+    /// on the data it is given, as it sets the value.
+    pub fn set_stored_string(&mut self, name: impl AsRef<str>, value: impl Into<String>) {
+        self.stored_strings.insert(key(name.as_ref()), value.into());
+    }
+
+    /// The stored string of each property, where the engine holds its values
+    /// as strings and parses them, as the on-premise engine does, or `None`
+    /// where it does not, as for the cloud engine's data. The typed accessors
+    /// are unchanged either way.
+    pub fn values_as_string(&self) -> Option<&dyn ProvidesValuesAsString> {
+        self.holds_values_as_strings
+            .then_some(self as &dyn ProvidesValuesAsString)
+    }
+
+    /// Whether the property with the lowercase name `key` is set on this
+    /// data directly, with or without a value.
+    fn set_directly(&self, key: &str) -> bool {
+        self.base.values().get_value(key).is_some()
+            || self.strings.contains_key(key)
+            || self.wkt_strings.contains_key(key)
+            || self.floats.contains_key(key)
+            || self.integers.contains_key(key)
+            || self.booleans.contains_key(key)
+            || self.weighted_strings.contains_key(key)
     }
 
     /// Read every property not set on this data directly from `reader` when it
@@ -1116,6 +1162,34 @@ fn no_value_message<T>(store: Option<&ValueStore<T>>) -> Option<&str> {
     match store {
         Some(ValueStore::NoValue { message }) => Some(message),
         _ => None,
+    }
+}
+
+impl ProvidesValuesAsString for IpIntelligenceDataBase {
+    /// The string stored for the property, as it was stored. A property with
+    /// no stored string is looked up as [`IpIntelligenceDataBase::string`]
+    /// looks it up, giving a string value as it is, a WKT value as its text,
+    /// and no value for any other. A property with no value has the message
+    /// the typed accessors give.
+    fn value_as_string(&self, name: &str) -> AspectPropertyValue<String> {
+        let key = key(name);
+        if let Some(value) = self.stored_strings.get(&key) {
+            return AspectPropertyValue::new(value.clone());
+        }
+        if self.set_directly(&key) {
+            return self.string(name);
+        }
+        match self.readable(name) {
+            Some((deferred, position)) => deferred
+                .with(position, |stored, values| {
+                    match (stored.no_value_message(), values.stored_strings.get(&key)) {
+                        (None, Some(value)) => AspectPropertyValue::new(value.clone()),
+                        _ => stored.string(),
+                    }
+                })
+                .unwrap_or_else(|message| AspectPropertyValue::no_value(message)),
+            None => self.missing(name),
+        }
     }
 }
 
