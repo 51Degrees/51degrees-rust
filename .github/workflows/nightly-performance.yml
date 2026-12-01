@@ -100,7 +100,8 @@ jobs:
       #    file. As in pull-request.yml, nothing here follows those links. The
       #    Lite Hash file and the evidence the Device Detection example reads,
       #    and the ASN file the IP Intelligence example reads, come from the
-      #    assets common-ci fetches and keeps in the Actions cache for the day.
+      #    one shared copy of the assets that common-ci's Nightly Shared
+      #    Assets workflow downloads each day.
       - name: Put the fetched data files in place
         uses: ./51degrees-rust/.github/actions/fetched-data-files
         with:
