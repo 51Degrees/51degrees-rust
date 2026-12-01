@@ -990,14 +990,14 @@ fn carries_per_request_evidence(data: &FlowData) -> bool {
 const ANSWER_PREFIX: &str = "51d_";
 
 /// Whether an evidence key is a page script's answer, being a query or
-/// cookie value whose name starts with `51D_`, in any letter case, and goes
-/// on after it. The service reads such answers under either prefix.
+/// cookie value whose name starts with `51D_`, in any letter case. The
+/// service reads such answers under either prefix.
 fn is_answer_key(key: &str) -> bool {
     let Some((prefix, name)) = key.split_once('.') else {
         return false;
     };
     (prefix.eq_ignore_ascii_case("query") || prefix.eq_ignore_ascii_case("cookie"))
-        && name.len() > ANSWER_PREFIX.len()
+        && name.len() >= ANSWER_PREFIX.len()
         && name.is_char_boundary(ANSWER_PREFIX.len())
         && name[..ANSWER_PREFIX.len()].eq_ignore_ascii_case(ANSWER_PREFIX)
 }
@@ -1144,13 +1144,20 @@ fn made_for_one_visitor(json: &str) -> bool {
 }
 
 /// Whether a response's HumanConfidence is a sealed result, being text that
-/// is not blank and is not one of the Values `High`, `Medium` or `Low`. The
-/// route a call takes decides whether the service seals the Value, so
-/// HumanConfidenceSource, `Passive` or `Active` either way, says nothing
-/// about it.
+/// is not blank and is none of the Values `High`, `Medium` and `Low`, in any
+/// letter case. The route a call takes decides whether the service seals the
+/// Value, so HumanConfidenceSource, `Passive` or `Active` either way, says
+/// nothing about it.
 fn is_sealed_human_confidence(value: &str) -> bool {
+    use human_confidence::HumanConfidence;
     !human_confidence::is_blank(value)
-        && human_confidence::HumanConfidence::from_response(Some(value)).is_none()
+        && ![
+            HumanConfidence::High,
+            HumanConfidence::Medium,
+            HumanConfidence::Low,
+        ]
+        .iter()
+        .any(|known| value.eq_ignore_ascii_case(known.as_str()))
 }
 
 /// The response member that carries the browser tests, and the property in
@@ -2774,11 +2781,13 @@ mod tests {
             "cookie.51d_browsertests",
             "Query.51D_Q7Hx2b",
             "COOKIE.51D_x",
+            "query.51d_",
+            "cookie.51D_",
         ] {
             assert!(is_answer_key(key), "{key}");
         }
         for key in [
-            "query.51d_",
+            "query.51d",
             "header.51d_q7hx2b",
             "server.51d_q7hx2b",
             "query.x51d_q7hx2b",
@@ -3164,6 +3173,9 @@ mod tests {
         assert!(made_for_one_visitor(
             r#"{"Derived":{"HumanConfidence":"sealed","HumanConfidenceSource":"Passive"}}"#
         ));
+        assert!(made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":"x9Qk2.sealed","humanconfidencesource":"Passive"}}"#
+        ));
         assert!(made_for_one_visitor(r#"{"fodid":{"idprobglobal":"x"}}"#));
         assert!(made_for_one_visitor("not json"));
         assert!(!made_for_one_visitor(
@@ -3172,6 +3184,14 @@ mod tests {
         assert!(!made_for_one_visitor(
             r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#
         ));
+        for value in ["HIGH", "high"] {
+            let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
+            assert!(!made_for_one_visitor(&body), "{value}");
+        }
+        for value in ["Unknown", "unknown"] {
+            let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
+            assert!(made_for_one_visitor(&body), "{value}");
+        }
         assert!(!made_for_one_visitor(
             r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"none"}}"#
         ));
@@ -3182,6 +3202,18 @@ mod tests {
             r#"{"browserderived":{"browsertestsjavascript":"","browsertestsjavascriptnullreason":"off"}}"#
         ));
         assert!(!made_for_one_visitor(r#"{"device":{"ismobile":true}}"#));
+    }
+
+    #[test]
+    fn a_sealed_result_is_text_that_is_none_of_the_three_values() {
+        for value in [
+            "High", "Medium", "Low", "HIGH", "high", "mEdIuM", "lOW", "", " ",
+        ] {
+            assert!(!is_sealed_human_confidence(value), "{value:?}");
+        }
+        for value in ["x9Qk2.sealed", "Unknown", "unknown", "Highly", "None"] {
+            assert!(is_sealed_human_confidence(value), "{value:?}");
+        }
     }
 
     #[test]
