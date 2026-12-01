@@ -198,6 +198,9 @@ impl ElementData for AgentSignatureData {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
+    }
 }
 
 fn text(value: &AspectPropertyValue<String>) -> Result<PropertyValue, NoValueError> {

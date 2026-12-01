@@ -966,3 +966,104 @@ fn its_element_data_is_read_only_once_processed() {
         ),
     }
 }
+
+/// Data that keeps a count of its reads in a `Cell`, so it is not `Sync`, as
+/// data that reads a results instance is not.
+struct NotSync(std::cell::Cell<usize>);
+
+impl ElementData for NotSync {
+    fn get(&self, _name: &str) -> std::result::Result<PropertyValue, NoValueError> {
+        self.0.set(self.0.get() + 1);
+        Ok(PropertyValue::String("dog".to_owned()))
+    }
+
+    fn keys(&self) -> Vec<String> {
+        vec!["animal".to_owned()]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+/// Adds [`NotSync`] data under the source key.
+struct NotSyncSource(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for NotSyncSource {
+    fn process(&self, data: &mut FlowData) -> Result<()> {
+        data.get_or_add(TypedKey::<NotSync>::new(SOURCE_KEY), || {
+            NotSync(std::cell::Cell::new(0))
+        })?;
+        Ok(())
+    }
+
+    fn data_key(&self) -> &str {
+        SOURCE_KEY
+    }
+
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+}
+
+/// Process French evidence with `source`, then the engine in a parallel
+/// group beside another element.
+fn process_in_a_group(source: Arc<dyn FlowElement>) -> FlowData {
+    let engine = french_animals(MissingTranslationBehavior::Original, "");
+    let pipeline = Pipeline::builder()
+        .add_element(source)
+        .add_parallel_elements([
+            element(engine),
+            element(Source::new("beside", animal("cat"))),
+        ])
+        .suppress_process_exceptions(true)
+        .build()
+        .unwrap();
+    let mut data = pipeline.create_flow_data_with(evidence(&[("header.accept-language", "fr_FR")]));
+    data.process().unwrap();
+    data
+}
+
+/// In a parallel group the engine reads source data from before the group
+/// whose type is `Sync`, as it does outside a group.
+#[test]
+fn in_a_group_a_source_that_is_sync_is_translated() {
+    let data = process_in_a_group(element(Source::new(SOURCE_KEY, animal("dog"))));
+    assert_eq!(translated(&data, "AnimalTranslated"), string("chien"));
+    assert!(
+        error_messages(&data).is_empty(),
+        "{:?}",
+        error_messages(&data)
+    );
+}
+
+/// In a parallel group the engine does not read source data from before the
+/// group whose type is not `Sync`, because the other elements of the group
+/// may read it at the same time, and its error says so.
+#[test]
+fn in_a_group_a_source_that_is_not_sync_is_not_read_and_the_error_says_why() {
+    let data = process_in_a_group(element(NotSyncSource(EvidenceKeyFilterWhitelist::new(
+        Vec::<String>::new(),
+    ))));
+    assert_eq!(
+        error_messages(&data),
+        [format!(
+            "The source data '{SOURCE_KEY}' was added before the parallel group \
+             this engine is in, and is not safe to read from several threads at \
+             once, so the engine cannot read it. Add the engine on its own, \
+             after the group."
+        )]
+    );
+    let source = data
+        .get(TypedKey::<NotSync>::new(SOURCE_KEY))
+        .expect("the source data");
+    assert_eq!(source.0.get(), 0, "the engine read the source");
+}

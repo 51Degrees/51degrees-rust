@@ -28,8 +28,8 @@ use std::thread;
 use std::time::Duration;
 
 use fiftyone_pipeline_core::{
-    Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
-    PropertyMetaData, Result,
+    ElementData, Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
+    NoValueError, Pipeline, PropertyMetaData, PropertyValue, Result, TypedKey,
 };
 
 /// Log records from every test in this binary, as "LEVEL message".
@@ -385,4 +385,96 @@ fn added_evidence_is_logged_by_key_without_its_value() {
         vec![format!("DEBUG Evidence '{KEY}' was added to a flow data.")]
     );
     assert!(logged_about(VALUE).is_empty());
+}
+
+/// Element data that counts its reads in a `Cell`, so it is not `Sync`, as
+/// data that reads a results instance is not.
+struct NotSync(std::cell::Cell<usize>);
+
+impl ElementData for NotSync {
+    fn get(&self, _name: &str) -> std::result::Result<PropertyValue, NoValueError> {
+        self.0.set(self.0.get() + 1);
+        Ok(PropertyValue::Integer(1))
+    }
+    fn keys(&self) -> Vec<String> {
+        vec!["value".to_owned()]
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+/// An element under `key` that does what `action` says.
+struct Acting {
+    key: &'static str,
+    action: fn(&mut FlowData) -> Result<()>,
+    filter: EvidenceKeyFilterWhitelist,
+}
+
+impl Acting {
+    fn new(key: &'static str, action: fn(&mut FlowData) -> Result<()>) -> Arc<Self> {
+        Arc::new(Acting {
+            key,
+            action,
+            filter: EvidenceKeyFilterWhitelist::default(),
+        })
+    }
+}
+
+impl FlowElement for Acting {
+    fn process(&self, data: &mut FlowData) -> Result<()> {
+        (self.action)(data)
+    }
+    fn data_key(&self) -> &str {
+        self.key
+    }
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.filter
+    }
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+}
+
+/// An element of a parallel group that asks for element data from before
+/// the group that is not `Sync` is not given it, and a warning saying so is
+/// logged once for the process, however often it asks.
+#[test]
+fn asking_for_data_from_before_a_group_that_is_not_sync_is_logged_once() {
+    const KEY: &str = "not-sync-before";
+    capture_logs();
+    let pipeline = Pipeline::builder()
+        .add_element(Acting::new(KEY, |data| {
+            data.get_or_add(TypedKey::<NotSync>::new(KEY), || {
+                NotSync(std::cell::Cell::new(0))
+            })?;
+            Ok(())
+        }))
+        .add_parallel_elements([
+            Acting::new("asker", |data| {
+                assert!(data.get_str(KEY).is_none());
+                assert!(data.get_str(KEY).is_none());
+                Ok(())
+            }) as Arc<dyn FlowElement>,
+            Acting::new("beside", |_| Ok(())),
+        ])
+        .build()
+        .unwrap();
+    for _ in 0..2 {
+        pipeline.create_flow_data().process().unwrap();
+    }
+    assert_eq!(
+        logged_about(&format!("'{KEY}'")),
+        vec![format!(
+            "WARN An element of a parallel group asked for the element data \
+             '{KEY}', which was added before the group and is not safe to read \
+             from several threads at once, so it was not given it. Add the \
+             element on its own, after the group, or read the data with \
+             FlowData::get_unchecked or FlowData::get_str_unchecked and keep \
+             those reads thread safe. This is logged once."
+        )]
+    );
 }
