@@ -469,8 +469,7 @@ impl JavaScriptBuilderElement {
     /// reach here with no JSON builder data, because the JSON builder needs a
     /// sequence element before it and fails without one.
     fn json_object(data: &FlowData) -> String {
-        data.get(JSON_BUILDER_DATA_KEY)
-            .map(|json| json.json().to_owned())
+        data.with_data(JSON_BUILDER_DATA_KEY, |json| json.json().to_owned())
             .filter(|json| !json.is_empty())
             .unwrap_or_else(|| "{}".to_owned())
     }

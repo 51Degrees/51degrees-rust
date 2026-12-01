@@ -78,7 +78,7 @@ impl ElementData for CellData {
 
 /// An element of a group reads element data added before the group that is
 /// not `Sync`, as a member that reads data backed by a results instance does,
-/// and is responsible for the thread safety of that read.
+/// through the lock the group holds for it.
 #[test]
 fn a_group_member_reads_data_from_before_the_group_that_is_not_sync() {
     let before = element("before", &[], |element, data| {

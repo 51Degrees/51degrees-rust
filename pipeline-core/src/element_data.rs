@@ -66,8 +66,9 @@ use crate::value::PropertyValue;
 /// [thread-safety specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#results-instances)
 /// requires, so the compiler refuses code that shares it across threads. A
 /// caller that must share it wraps it in a lock of its own, such as a
-/// `Mutex`. A member of a parallel group that reads element data added
-/// before the group is responsible for the thread safety of those reads.
+/// `Mutex`. The members of a parallel group read the element data added
+/// before the group through a lock the group holds for each one, with
+/// [`crate::FlowData::with_data`].
 ///
 /// Element data is written only by the flow element that provides it, or the
 /// flow elements that share it, and only while they process, as the
@@ -225,6 +226,35 @@ impl ElementData for MapElementData {
 /// [`ElementData::get`], every property the data lists in
 /// [`ElementData::keys`], and then answers from what it read, the value or
 /// the reason for no value, in the data's order.
+///
+/// Element data itself cannot be read from two threads at once:
+///
+/// ```compile_fail
+/// use fiftyone_pipeline_core::ElementData;
+///
+/// fn read_on_two_threads(data: &dyn ElementData) {
+///     std::thread::scope(|scope| {
+///         scope.spawn(|| data.keys());
+///         scope.spawn(|| data.keys());
+///     });
+/// }
+/// read_on_two_threads(&fiftyone_pipeline_core::MapElementData::new());
+/// ```
+///
+/// A snapshot of it can:
+///
+/// ```no_run
+/// use fiftyone_pipeline_core::{ElementData, ElementDataSnapshot};
+///
+/// fn read_on_two_threads(data: &dyn ElementData) {
+///     let snapshot = ElementDataSnapshot::new(data);
+///     std::thread::scope(|scope| {
+///         scope.spawn(|| snapshot.keys());
+///         scope.spawn(|| snapshot.keys());
+///     });
+/// }
+/// read_on_two_threads(&fiftyone_pipeline_core::MapElementData::new());
+/// ```
 #[derive(Debug, Clone)]
 pub struct ElementDataSnapshot {
     /// The names the data listed, in its order.

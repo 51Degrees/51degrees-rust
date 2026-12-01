@@ -249,21 +249,22 @@ impl FodIdCloudEngine {
     /// request data, which almost always means no [`CloudRequestEngine`] ran
     /// before this engine.
     fn build_data(&self, data: &FlowData) -> Result<Option<FodIdDataBase>> {
-        let cloud = data.get(CloudRequestEngine::DATA_KEY).ok_or_else(|| {
-            Error::configuration(
+        // An empty or absent response means the request engine failed and has
+        // already recorded its own error.
+        data.with_data(CloudRequestEngine::DATA_KEY, |cloud| {
+            match cloud.json_response() {
+                Some(json) if !json.is_empty() => self.parse_json(json).map(Some),
+                _ => Ok(None),
+            }
+        })
+        .unwrap_or_else(|| {
+            Err(Error::configuration(
                 "No cloud request data is present. This is probably because there \
                  is no 'CloudRequestEngine' before the 'FodIdCloudEngine' in the \
                  pipeline. This engine cannot produce results until that is \
                  corrected.",
-            )
-        })?;
-
-        // An empty or absent response means the request engine failed and has
-        // already recorded its own error.
-        match cloud.json_response() {
-            Some(json) if !json.is_empty() => self.parse_json(json).map(Some),
-            _ => Ok(None),
-        }
+            ))
+        })
     }
 
     /// Parse a full cloud response body into the element data, slicing out the
