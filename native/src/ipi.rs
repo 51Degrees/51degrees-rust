@@ -978,6 +978,15 @@ impl Manager {
         }
     }
 
+    /// The number of properties the data file defines, or zero when the
+    /// manager holds no data set.
+    fn data_file_property_count(&self) -> u32 {
+        HeldDataSet::of(self).map_or(0, |data_set| {
+            // Safety: the data set is held until `data_set` drops.
+            unsafe { sys::fiftyoneDegreesIpiGetPropertyCount(data_set.0) }
+        })
+    }
+
     /// The values at the places `range` covers among those the data file
     /// holds for the property at `property_index`, all from one data set, or
     /// [`None`] when the property or any of them cannot be read.
