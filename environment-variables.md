@@ -94,8 +94,8 @@ the step runs reads it.
 
 | Name | What it holds |
 | --- | --- |
+| `CACHE_ENCRYPTION_KEY` | The key the TAC and Enterprise data files are encrypted with in the one shared copy of the data files that common-ci's Nightly Shared Assets workflow makes each day. The steps that restore those files set it for common-ci's fetch-assets step, and the steps that check it is there read it. |
 | `CLOUD_STAGING_ENDPOINT` | An organization variable naming the staging cloud, the API base including `/api/v4/`. The production cloud does not serve `HumanConfidenceSource` yet, so the Human Confidence examples' tests on the staging cloud read the cloud from it, and skip without it. It has no default address. |
-| `LICENSE_KEY_V4TAC_IPIV4ENTERPRISE` | A License Key that carries the V4TAC and IPIV4Enterprise products, which the TAC and Enterprise data files need. The steps that fetch the TAC and Enterprise data files set `_51DEGREES_LICENSE_KEY` from it, and the steps that check it is there read it. |
 | `RESOURCE_KEY_BESPOKE_STAGING` | A Bespoke Resource Key the staging cloud resolves, which the Human Confidence examples' tests on the staging cloud read. |
 
 ## Names other tools define
