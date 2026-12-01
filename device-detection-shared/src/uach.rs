@@ -117,6 +117,9 @@ impl ElementData for UachData {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
+    }
 }
 
 /// The UA-CH high-entropy decoder flow element.

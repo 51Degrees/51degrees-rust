@@ -222,9 +222,10 @@ cargo doc --workspace --no-deps
 
 CI builds with `RUSTFLAGS=-D warnings`, `RUSTDOCFLAGS=-D warnings` and
 `_51DEGREES_WARNINGS_AS_ERRORS=true`, so any warning fails the build. The last
-makes the -sys build scripts compile the C sources with `-Werror` (`/WX` with
-MSVC), which a user's build of the published crates leaves off. Match that
-locally before pushing.
+makes the -sys build scripts compile the C sources with warnings on and as
+errors, `-Wall -Wextra -Werror` (`/W4 /WX` with MSVC). A user's build of the
+published crates turns C warnings off (`-w`, or `/W0`). Match CI locally
+before pushing.
 
 Each `-sys` `build.rs` resolves its C sources in this order: the
 `_51DEGREES_CXX_DIR` environment variable, pointing at a 51degrees-cxx checkout,
@@ -402,32 +403,29 @@ submodule is checked out and from that file otherwise.
   when the PR changes only files no build step reads. A PR into `main`, a
   push to `main` and a run by hand build the whole workspace, on macOS too
   unless a run by hand turns it off. It builds the C
-  sources and restores the data files into `cxx/data` from the entry
-  `data-files.yml` keeps in the Actions cache, downloading with the data
-  repository's script only a file it lacks. It also runs
+  sources and restores the data files into `cxx/data` from the one shared
+  copy of the assets that common-ci's Nightly Shared Assets workflow
+  downloads each day. It also runs
   `ci/check-native-symbols.ps1` and the property lookup scaling test in
   release. The wasm job builds the crates in its build list and runs the
   tests of those in its test list under wasmtime, with crates for the cloud,
   51Did, derived properties and translation among them. It then runs
   `ci/measure-wasm-size.sh` over the separate `ci/wasm-size` workspace, which
   gives the module size in `ip-intelligence-translation/README.md`.
-- `data-files.yml` runs each day on `main` and keeps the free data files in
-  one Actions cache entry. It restores the newest entry through
-  `.github/actions/restore-data-files`, asks the Distributor only whether each
-  file has changed (`-Update`), and saves the files under a new dated key.
 - No test or example run downloads a data file from the data repository's
   links. `pull-request.yml`, `examples.yml`, `nightly-performance.yml`,
   `dotnet-comparison.yml`, `release-timing.yml` and both jobs of
-  `publish.yml` take the free data files from the assets common-ci fetches,
+  `publish.yml` take the free data files from the one shared copy of the
+  assets that common-ci's Nightly Shared Assets workflow downloads each day,
   through `.github/actions/fetched-data-files`. That action runs common-ci's
-  `fetch-assets` action with its Actions cache for the day, and copies each
-  asset into `cxx/data` under the name the data repository gives it. A file
-  that is still missing fails the job. `ci/run-examples-on-free-data.ps1`,
+  `fetch-assets` action, which restores them, and copies each asset into
+  `cxx/data` under the name the data repository gives it. A file that is
+  missing fails the job. `ci/run-examples-on-free-data.ps1`,
   `ci/setup-environment.ps1` and `ci/run-performance-tests.ps1` check the
   files are there in CI rather than downloading them.
   The licensed data files are not kept in the Actions cache or an artifact.
-  Each job that reads one fetches it through common-ci's fetch step without
-  asking for the cache (no `cache` input, or `cache: false`), and no cache
+  Each job that reads one restores it from the shared copy through
+  common-ci's fetch step, decrypted with `CACHE_ENCRYPTION_KEY`, and no cache
   or upload step in that job keeps a path that covers it, which
   `no_workflow_caches_a_licensed_data_file` in
   `examples/examples-shared/tests/environment_variable_names.rs` checks.
@@ -438,11 +436,10 @@ submodule is checked out and from that file otherwise.
   That covers `owid-rust` as well as `cxx`, so a push to the main branch of
   SWAN-community/owid-rust reaches `fodid` through the next update pull
   request once its checks pass, and is published with the next merge of `rc`
-  into `main`. It sets `cache-assets: true`, so common-ci runs
-  `ci/fetch-assets.ps1` once before the builds and keeps the Lite and ASN
-  files it fetches in the Actions cache. Each build runs the script again,
-  which takes the files from that cache through common-ci's
-  `steps/fetch-assets.ps1` and copies them into `cxx/data`. Beside the
+  into `main`. It sets `cache-assets: true`, so each build restores the
+  shared copy of the assets before it runs `ci/fetch-assets.ps1`, which takes
+  the Lite and ASN files through common-ci's `steps/fetch-assets.ps1` and
+  copies them into `cxx/data`. Beside the
   submodule update, common-ci's package update runs `ci/update-packages.ps1`,
   which moves this repository's crates in the examples' lock to their latest
   versions on crates.io, and
@@ -521,11 +518,13 @@ submodule is checked out and from that file otherwise.
   checkout's crates through `ci/test-examples-against-source.ps1`. Each
   example writes its own results JSON, and common-ci provides the steps that
   validate and compare it (`steps/publish-performance-results.ps1` and
-  `steps/compare-performance.ps1`). Its last step runs the JavaScript
-  builder's minification performance test,
-  `javascript-builder/tests/performance.rs`, in release, which fails when
-  minifying adds more than its budget to a render, after the night's figures
-  are uploaded. See
+  `steps/compare-performance.ps1`). It also runs the JavaScript builder's
+  minification performance test, `javascript-builder/tests/performance.rs`,
+  in release, which fails when minifying adds more than its budget to a
+  render. That step comes after the night's figures are uploaded and before
+  the comparison, because the comparison switches the checkout to the images
+  branch and removes every file from it. The comparison runs whatever the
+  test's result. See
   [ci/missing-ci-scripts.md](ci/missing-ci-scripts.md) for how this relates to
   the org-standard reusable-workflow contract and the planned direction.
 

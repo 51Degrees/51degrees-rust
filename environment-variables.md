@@ -9,7 +9,9 @@ This page lists every name the crates, tests, examples, scripts and workflows
 of this repository read.
 [`examples/examples-shared/tests/environment_variable_names.rs`](examples/examples-shared/tests/environment_variable_names.rs)
 reads the tables below and fails when a file reads a name that is not here.
-A change that reads a new name adds a row in the same piece of work.
+A change that reads a new name adds a row in the same piece of work. The last
+section lists the names that earlier versions read and nothing reads now,
+with the name to set in place of each.
 
 A variable that one workflow sets for its own steps also starts with
 `_51DEGREES_`. It is local to that workflow, so it has no row here.
@@ -66,7 +68,7 @@ above fails on a call that passes a secret any other way.
 | `_51DEGREES_REQUIRE_TAC` | Makes the TAC tests fail rather than skip. |
 | `_51DEGREES_IPI_MEMORY_PROFILES` | The performance profiles the IP Intelligence memory test measures. |
 | `_51DEGREES_SPIN` | The Spin program the caching host test starts, in place of `spin` on the path. |
-| `_51DEGREES_WARNINGS_AS_ERRORS` | `true`, in any case, makes every C compiler warning in the -sys crates' build scripts an error (`-Werror`, or `/WX` with MSVC). Any other value, or none, leaves them as warnings, which is how a user's build compiles the published crates. Every workflow here that builds the crates, and `ci/setup-environment.ps1`, set it to `true`. |
+| `_51DEGREES_WARNINGS_AS_ERRORS` | `true`, in any case, turns on the C compiler's warnings in the -sys crates' build scripts and makes each an error (`-Wall -Wextra -Werror`, or `/W4 /WX` with MSVC). Any other value, or none, turns them off (`-w`, or `/W0`), which is how a user's build compiles the published crates. Every workflow here that builds the crates, and `ci/setup-environment.ps1`, set it to `true`. |
 | `_51DEGREES_ALLOW_VERSION_BUMP` | `true` lets a publish move the major or minor version. The publish workflow sets it from its input. |
 
 ## Names a build or a test sets for itself
@@ -92,8 +94,8 @@ the step runs reads it.
 
 | Name | What it holds |
 | --- | --- |
+| `CACHE_ENCRYPTION_KEY` | The key the TAC and Enterprise data files are encrypted with in the one shared copy of the data files that common-ci's Nightly Shared Assets workflow makes each day. The steps that restore those files set it for common-ci's fetch-assets step, and the steps that check it is there read it. |
 | `CLOUD_STAGING_ENDPOINT` | An organization variable naming the staging cloud, the API base including `/api/v4/`. The production cloud does not serve `HumanConfidenceSource` yet, so the Human Confidence examples' tests on the staging cloud read the cloud from it, and skip without it. It has no default address. |
-| `LICENSE_KEY_V4TAC_IPIV4ENTERPRISE` | A License Key that carries the V4TAC and IPIV4Enterprise products, which the TAC and Enterprise data files need. The steps that fetch the TAC and Enterprise data files set `_51DEGREES_LICENSE_KEY` from it, and the steps that check it is there read it. |
 | `RESOURCE_KEY_BESPOKE_STAGING` | A Bespoke Resource Key the staging cloud resolves, which the Human Confidence examples' tests on the staging cloud read. |
 
 ## Names other tools define
@@ -116,3 +118,26 @@ that ends with `*` stands for every name that starts that way.
 | `PSModulePath` | PowerShell |
 | `CHROMEWEBDRIVER` | The GitHub runner images |
 | `DOTNET_*` | .NET |
+
+## Names no longer read
+
+Versions before 4.6.2 read these names, and 4.6.2 stopped reading them. A
+value set under one of them is ignored, so set the name that replaces it.
+
+| Old name | Use instead |
+| --- | --- |
+| `51DEGREES_CLOUD_ENDPOINT` | `_51DEGREES_CLOUD_ENDPOINT` |
+| `FOD_CLOUD_API_URL` | `_51DEGREES_CLOUD_ENDPOINT` |
+| `FIFTYONE_CXX_DIR` | `_51DEGREES_CXX_DIR` |
+| `51DEGREES_RESOURCE_KEY` | `_51DEGREES_RESOURCE_KEY` |
+| `51DEGREES_LICENSE_KEY` | `_51DEGREES_LICENSE_KEY` |
+| `51DEGREES_DD_PATH` | `_51DEGREES_DD_PATH` |
+| `51DEGREES_IPI_PATH` | `_51DEGREES_IPI_PATH` |
+| `51DEGREES_IPI_ENTERPRISE_SHARE` | `_51DEGREES_IPI_PATH`, naming the Enterprise data file itself |
+| `_51DEGREES_IPI_ENTERPRISE_SHARE` | `_51DEGREES_IPI_PATH`, naming the Enterprise data file itself |
+| `PORT` | `_51DEGREES_EXAMPLE_HTTP_PORTS` |
+
+A build script and a test also set `FIFTYONE_RUSTC_VERSION` and
+`FIFTYONE_WEB_ETAG_CHILD` for themselves. They are now
+`_51DEGREES_RUSTC_VERSION` and `_51DEGREES_WEB_ETAG_CHILD`, and nobody sets
+either.

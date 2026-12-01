@@ -64,9 +64,10 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      # The free data files come from the assets common-ci fetches and keeps
-      # in the Actions cache for the day, never from the data repository's
-      # links. A file that is missing fails the job here.
+      # The free data files come from the one shared copy of the assets that
+      # common-ci's Nightly Shared Assets workflow downloads each day, never
+      # from the data repository's links. A file that is missing fails the job
+      # here.
       - name: Put the fetched data files in place
         uses: ./head/.github/actions/fetched-data-files
         with:

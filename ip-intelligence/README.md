@@ -29,8 +29,10 @@ ASN data file.
           "DataFile": "51Degrees-IPIV4AsnIpiV41.ipi",
           "PerformanceProfile": "LowMemory",
           "CreateTempDataCopy": false,
-          // Off because the free ASN file has no licence key for updates.
+          // Off because the free ASN file has no License Key for updates.
           "AutoUpdate": false,
+          // Off because this pipeline is given no data update service. The
+          // watcher needs no License Key, and runs with AutoUpdate on or off.
           "DataFileSystemWatcher": false
         }
       }

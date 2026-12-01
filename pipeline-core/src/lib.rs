@@ -73,6 +73,8 @@
 //!     fn keys(&self) -> Vec<String> { self.0.keys() }
 //!     fn as_any(&self) -> &dyn std::any::Any { self }
 //!     fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+//!     // The type is `Sync`, so the elements of a parallel group can read it.
+//!     fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> { Some(self) }
 //! }
 //!
 //! struct GreetingElement {

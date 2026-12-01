@@ -40,14 +40,27 @@
 //! A parallel group gives each of its elements a flow data of its own, which
 //! reads the evidence, element data, errors and warnings from before the group
 //! through a shared view and keeps the element data, errors and warnings the
-//! element adds. The pipeline moves those back into the original flow data
-//! once every element has finished. An element of a group must not add
-//! evidence, because the others read the evidence at the same time, and
-//! evidence one adds all the same stays in its own flow data, which is
-//! dropped when the group finishes.
+//! element adds. The pipeline moves what each element added back into the
+//! original flow data once every element has finished.
+//!
+//! The elements of a group read the element data from before the group from
+//! several threads at once, and nothing in the view takes a lock. So
+//! [`FlowData::get`], [`FlowData::get_str`] and the other reads that need no
+//! `unsafe` give an element of the group that data only when its type is
+//! `Sync`, as [`ElementData::as_sync`] shows. An element reads the rest only
+//! with [`FlowData::get_unchecked`] or [`FlowData::get_str_unchecked`], which
+//! are `unsafe`, because it is responsible for the thread safety of those
+//! reads, as the
+//! [parallel processing specification](https://github.com/51Degrees/specifications/blob/0dbb50966a22658724e32f407fc95c5ff4776a99/pipeline-specification/advanced-features/parallel-processing.md#L44-L47)
+//! says.
+//!
+//! An element of a group must not add evidence, because the others read the
+//! evidence at the same time, and evidence one adds all the same stays in its
+//! own flow data, which is dropped when the group finishes.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use ahash::RandomState;
@@ -125,24 +138,91 @@ enum Source {
 /// before a parallel group runs, shared by every element in the group. Holding
 /// the pipeline here means an element of the group does not write the
 /// pipeline's reference count, which every thread processing with it shares.
+///
+/// The elements of a group read it from several threads at once and never
+/// write it. Each element data is held as a [`SharedData`], which gives it to
+/// code that needs no `unsafe` only when its type is `Sync`, so the view is
+/// `Sync` through its parts and takes no lock.
 pub(crate) struct BeforeGroup {
     pipeline: Arc<Pipeline>,
     evidence: Evidence,
     supplied: Option<Evidence>,
-    data: DataMap,
+    data: HashMap<String, SharedData, RandomState>,
     order: Vec<String>,
     errors: Vec<FlowError>,
     warnings: Vec<FlowWarning>,
 }
 
-// Safety: the elements of a parallel group read this view from several
-// threads at once and never write it. Element data need not be `Sync`, and
-// the parallel processing specification makes a member that reads element
-// data from before the group responsible for the thread safety of those
-// reads, for example of data that reads a results instance. This is the one
-// place element data is shared between threads without the caller's own
-// lock.
-unsafe impl Sync for BeforeGroup {}
+use shared::SharedData;
+
+/// Element data from before a parallel group, which the elements of the
+/// group read from several threads at once. The fields are private to this
+/// module, so the rest of the crate reaches the data only through the
+/// methods that keep the `Sync` promise.
+mod shared {
+    use std::any::{Any, TypeId};
+
+    use crate::element_data::ElementData;
+
+    /// Element data from before a parallel group, with whether its type is
+    /// `Sync`.
+    pub(crate) struct SharedData {
+        data: Box<dyn ElementData>,
+        /// Whether the type of `data` is `Sync`, as
+        /// [`ElementData::as_sync`] showed when the group began.
+        sync: bool,
+    }
+
+    // Safety: the elements of a parallel group read a `SharedData` from
+    // several threads at once. A shared reference reaches `data` only through
+    // `sync`, which gives it only when `sync` is set, and through
+    // `unchecked`, which is `unsafe` and whose caller is responsible for the
+    // thread safety of its reads. `new` sets `sync` only when `as_sync` gave
+    // data of the same type as `data`, which compiles only for a `Sync` type.
+    // Both types are found through `Any`, which runs none of the element
+    // data's own code, so data that is not `Sync` cannot pass for data that
+    // is.
+    unsafe impl Sync for SharedData {}
+
+    impl SharedData {
+        /// Hold `data`, asking it whether its type is `Sync` on the thread
+        /// that owns it, before the group's threads can reach it.
+        pub(crate) fn new(data: Box<dyn ElementData>) -> Self {
+            let sync = data
+                .as_sync()
+                .is_some_and(|sync| type_of(sync) == type_of(data.as_ref()));
+            SharedData { data, sync }
+        }
+
+        /// The element data, when its type is `Sync`.
+        pub(crate) fn sync(&self) -> Option<&dyn ElementData> {
+            self.sync.then_some(self.data.as_ref())
+        }
+
+        /// The element data, whatever its type.
+        ///
+        /// # Safety
+        ///
+        /// When the type of the data is not `Sync`, the caller is
+        /// responsible for the thread safety of its reads, as
+        /// [`crate::FlowData::get_str_unchecked`] says.
+        pub(crate) unsafe fn unchecked(&self) -> &dyn ElementData {
+            self.data.as_ref()
+        }
+
+        /// The element data, once every element of the group has finished.
+        pub(crate) fn into_inner(self) -> Box<dyn ElementData> {
+            self.data
+        }
+    }
+
+    /// The type of `data`, found through `Any`, so none of the element data's
+    /// own code runs.
+    fn type_of(data: &dyn ElementData) -> TypeId {
+        let any: &dyn Any = data;
+        any.type_id()
+    }
+}
 
 /// What one element of a parallel group added to its flow data.
 pub(crate) struct GroupMemberAdded {
@@ -399,12 +479,18 @@ impl FlowData {
     /// them back.
     pub(crate) fn begin_group(&mut self) -> Arc<BeforeGroup> {
         let evidence = self.evidence.empty_with_same_hasher();
-        let data = DataMap::with_hasher(self.data.hasher().clone());
+        let empty = DataMap::with_hasher(self.data.hasher().clone());
+        let data = std::mem::replace(&mut self.data, empty);
+        let mut shared = HashMap::with_hasher(data.hasher().clone());
+        shared.extend(
+            data.into_iter()
+                .map(|(key, element_data)| (key, SharedData::new(element_data))),
+        );
         Arc::new(BeforeGroup {
             pipeline: Arc::clone(self.pipeline()),
             evidence: std::mem::replace(&mut self.evidence, evidence),
             supplied: self.supplied.take(),
-            data: std::mem::replace(&mut self.data, data),
+            data: shared,
             order: std::mem::take(&mut self.order),
             errors: std::mem::take(&mut self.errors),
             warnings: std::mem::take(&mut self.warnings),
@@ -456,7 +542,13 @@ impl FlowData {
         );
         self.evidence = before.evidence;
         self.supplied = before.supplied;
-        self.data = before.data;
+        self.data = DataMap::with_hasher(before.data.hasher().clone());
+        self.data.extend(
+            before
+                .data
+                .into_iter()
+                .map(|(key, shared)| (key, shared.into_inner())),
+        );
         self.order = before.order;
         self.errors = before.errors;
         self.warnings = before.warnings;
@@ -495,6 +587,12 @@ impl FlowData {
     /// case-insensitively. The data is returned as a `&dyn ElementData` so the
     /// caller can use its dynamic property bag without knowing the concrete
     /// type.
+    ///
+    /// In an element of a parallel group, element data added before the
+    /// group is returned only when its type is `Sync`, as
+    /// [`ElementData::as_sync`] shows, because the other elements of the
+    /// group may read it at the same time. [`FlowData::get_str_unchecked`]
+    /// returns the rest.
     pub fn get_str(&self, data_key: &str) -> Option<&dyn ElementData> {
         self.lookup(data_key)
     }
@@ -507,9 +605,85 @@ impl FlowData {
     /// key, and the value is recovered with an [`std::any::Any`] downcast, so no
     /// reflection is used. Returns `None` if there is no data under the key, or
     /// the stored data is not of type `T`.
+    ///
+    /// In an element of a parallel group, element data added before the
+    /// group is returned only when its type is `Sync`, as
+    /// [`ElementData::as_sync`] shows, because the other elements of the
+    /// group may read it at the same time. [`FlowData::get_unchecked`]
+    /// returns the rest.
     pub fn get<T: ElementData>(&self, key: TypedKey<T>) -> Option<&T> {
         self.lookup(key.name())
             .and_then(|data| data.as_any().downcast_ref::<T>())
+    }
+
+    /// [`FlowData::get`], which in an element of a parallel group also
+    /// returns element data added before the group whose type is not `Sync`.
+    ///
+    /// Outside a parallel group, and for data the element added itself, this
+    /// returns what [`FlowData::get`] returns.
+    ///
+    /// # Safety
+    ///
+    /// The
+    /// [parallel processing specification](https://github.com/51Degrees/specifications/blob/0dbb50966a22658724e32f407fc95c5ff4776a99/pipeline-specification/advanced-features/parallel-processing.md#L44-L47)
+    /// says: "A member that reads Element Data that reads from a results
+    /// instance is responsible for the thread safety of those reads, because
+    /// other members may read the same results at the same time." The same
+    /// holds for any element data whose type is not `Sync`.
+    ///
+    /// So when the data was added before the parallel group of the element
+    /// calling this, and its type is not `Sync`, the caller must make sure
+    /// that no other element of the group reads it while the returned
+    /// reference is in use, for example by holding a lock that every element
+    /// of the group that reads it shares. Cloud and on-premise Device
+    /// Detection and IP Intelligence data are not `Sync`, because their
+    /// types can read from a results instance. Element data that reads from
+    /// a results instance writes into the results each time a value is
+    /// read, so two reads at once are a data race.
+    pub unsafe fn get_unchecked<T: ElementData>(&self, key: TypedKey<T>) -> Option<&T> {
+        // SAFETY: the caller keeps the promise this method's safety section
+        // asks for.
+        unsafe { self.lookup_unchecked(key.name()) }
+            .and_then(|data| data.as_any().downcast_ref::<T>())
+    }
+
+    /// [`FlowData::get_str`], which in an element of a parallel group also
+    /// returns element data added before the group whose type is not `Sync`.
+    ///
+    /// Outside a parallel group, and for data the element added itself, this
+    /// returns what [`FlowData::get_str`] returns. A call outside an `unsafe`
+    /// block does not compile:
+    ///
+    /// ```compile_fail,E0133
+    /// use fiftyone_pipeline_core::FlowData;
+    ///
+    /// fn has_device_data(data: &FlowData) -> bool {
+    ///     data.get_str_unchecked("device").is_some()
+    /// }
+    /// ```
+    ///
+    /// # Safety
+    ///
+    /// The
+    /// [parallel processing specification](https://github.com/51Degrees/specifications/blob/0dbb50966a22658724e32f407fc95c5ff4776a99/pipeline-specification/advanced-features/parallel-processing.md#L44-L47)
+    /// says: "A member that reads Element Data that reads from a results
+    /// instance is responsible for the thread safety of those reads, because
+    /// other members may read the same results at the same time." The same
+    /// holds for any element data whose type is not `Sync`.
+    ///
+    /// So when the data was added before the parallel group of the element
+    /// calling this, and its type is not `Sync`, the caller must make sure
+    /// that no other element of the group reads it while the returned
+    /// reference is in use, for example by holding a lock that every element
+    /// of the group that reads it shares. Cloud and on-premise Device
+    /// Detection and IP Intelligence data are not `Sync`, because their
+    /// types can read from a results instance. Element data that reads from
+    /// a results instance writes into the results each time a value is
+    /// read, so two reads at once are a data race.
+    pub unsafe fn get_str_unchecked(&self, data_key: &str) -> Option<&dyn ElementData> {
+        // SAFETY: the caller keeps the promise this method's safety section
+        // asks for.
+        unsafe { self.lookup_unchecked(data_key) }
     }
 
     /// Get the element data the given element added, found under its
@@ -520,7 +694,9 @@ impl FlowData {
     /// (get element data by supplying an element instance). The key is
     /// matched case-insensitively, as for [`FlowData::get_str`], and the
     /// concrete type is recovered with [`ElementData::as_any`]. Returns
-    /// `None` if there is no data under the element's key.
+    /// `None` if there is no data under the element's key. In an element of
+    /// a parallel group it returns element data added before the group only
+    /// when its type is `Sync`, as [`FlowData::get_str`] does.
     pub fn get_from_element(&self, element: &dyn FlowElement) -> Option<&dyn ElementData> {
         self.lookup(element.data_key())
     }
@@ -685,12 +861,16 @@ impl FlowData {
     /// ambiguous and an error is returned, as the specification allows. If none
     /// do, the value is taken from evidence (as a [`PropertyValue::String`]).
     /// Returns `Err(NoValueError)` if nothing matches.
+    ///
+    /// In an element of a parallel group, element data added before the
+    /// group is searched only when its type is `Sync`, as
+    /// [`FlowData::get_str`] says.
     pub fn get_evidence_or_property(
         &self,
         name: &str,
     ) -> std::result::Result<PropertyValue, Error> {
         let mut found: Option<PropertyValue> = None;
-        for (_, boxed) in self.all_data() {
+        for boxed in self.all_data() {
             if !boxed.has_property(name) {
                 continue;
             }
@@ -728,23 +908,49 @@ impl FlowData {
     }
 
     /// Case-insensitive lookup of the element data for a data key, in this
-    /// flow data and then in what it held before a parallel group.
+    /// flow data and then in what it held before a parallel group, which is
+    /// given only when its type is `Sync`.
     fn lookup(&self, data_key: &str) -> Option<&dyn ElementData> {
-        ci_get(&self.data, data_key)
-            .or_else(|| {
-                self.before_group()
-                    .and_then(|before| ci_get(&before.data, data_key))
-            })
-            .map(|boxed| boxed.as_ref())
+        if let Some(own) = ci_get(&self.data, data_key) {
+            return Some(own.as_ref());
+        }
+        let shared = ci_get(&self.before_group()?.data, data_key)?;
+        let sync = shared.sync();
+        if sync.is_none() {
+            report_not_sync(data_key);
+        }
+        sync
     }
 
-    /// Every element data, with what was held before a parallel group last.
-    fn all_data(&self) -> impl Iterator<Item = (&String, &Box<dyn ElementData>)> {
-        let before = self
-            .before_group()
-            .into_iter()
-            .flat_map(|before| before.data.iter());
-        self.data.iter().chain(before)
+    /// [`FlowData::lookup`], also giving what was held before a parallel
+    /// group whose type is not `Sync`.
+    ///
+    /// # Safety
+    ///
+    /// As [`FlowData::get_str_unchecked`].
+    unsafe fn lookup_unchecked(&self, data_key: &str) -> Option<&dyn ElementData> {
+        if let Some(own) = ci_get(&self.data, data_key) {
+            return Some(own.as_ref());
+        }
+        let shared = ci_get(&self.before_group()?.data, data_key)?;
+        // SAFETY: the caller is responsible for the thread safety of its
+        // reads, as this method's safety section says.
+        Some(unsafe { shared.unchecked() })
+    }
+
+    /// Every element data, with what was held before a parallel group last,
+    /// leaving out what was held before the group whose type is not `Sync`.
+    fn all_data(&self) -> impl Iterator<Item = &dyn ElementData> {
+        let before = self.before_group().into_iter().flat_map(|before| {
+            before.data.iter().filter_map(|(key, shared)| {
+                let sync = shared.sync();
+                if sync.is_none() {
+                    report_not_sync(key);
+                }
+                sync
+            })
+        });
+        self.data.values().map(|boxed| boxed.as_ref()).chain(before)
     }
 
     /// For an element in a parallel group, what the group's flow data held
@@ -767,6 +973,26 @@ impl Drop for FlowData {
             pool::give(data);
         }
     }
+}
+
+/// Set once [`report_not_sync`] has logged.
+static REPORTED_NOT_SYNC: AtomicBool = AtomicBool::new(false);
+
+/// Log, once for the process, that an element of a parallel group asked for
+/// element data from before the group whose type is not `Sync`, and was not
+/// given it, so that an element that leaves the data out says why somewhere.
+fn report_not_sync(data_key: &str) {
+    if REPORTED_NOT_SYNC.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    log::warn!(
+        "An element of a parallel group asked for the element data '{data_key}', \
+         which was added before the group and is not safe to read from several \
+         threads at once, so it was not given it. Add the element on its own, \
+         after the group, or read the data with FlowData::get_unchecked or \
+         FlowData::get_str_unchecked and keep those reads thread safe. This is \
+         logged once."
+    );
 }
 
 /// The last segment of a type's path, without generic arguments, as .NET's
@@ -801,6 +1027,178 @@ mod tests {
         fn properties(&self) -> &[PropertyMetaData] {
             &[]
         }
+    }
+
+    /// Implemented for every type, and a second time for every `Sync` type,
+    /// so naming the item through it is ambiguous, and fails to compile,
+    /// exactly when the type is `Sync`.
+    trait AmbiguousIfSync<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    struct IsSync;
+    impl<T: ?Sized + Sync> AmbiguousIfSync<IsSync> for T {}
+
+    fn assert_sync<T: Sync + ?Sized>() {}
+
+    /// The element data from before a group need not be `Sync`, so the view
+    /// the group's threads share holds each one as a `SharedData`, which
+    /// gives it to safe code only when its type is `Sync`. Holding the
+    /// element data in the view directly makes the view not `Sync`, and the
+    /// pipeline that hands it to the group's threads then fails to compile.
+    #[test]
+    fn the_view_a_group_shares_is_sync_only_through_shared_data() {
+        <DataMap as AmbiguousIfSync<_>>::check();
+        assert_sync::<SharedData>();
+        assert_sync::<BeforeGroup>();
+    }
+
+    /// Element data that keeps a count in a `Cell`, so it is not `Sync`, as
+    /// element data that reads a results instance is not.
+    struct Counted(std::cell::Cell<usize>);
+
+    impl ElementData for Counted {
+        fn get(&self, _name: &str) -> std::result::Result<PropertyValue, NoValueError> {
+            self.0.set(self.0.get() + 1);
+            Ok(PropertyValue::Integer(self.0.get() as i64))
+        }
+        fn keys(&self) -> Vec<String> {
+            vec!["reads".to_owned()]
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// Element data that is not `Sync` and claims to be by returning data of
+    /// another type that is.
+    struct Pretends(Counted);
+
+    static SOMETHING_SYNC: std::sync::LazyLock<crate::MapElementData> =
+        std::sync::LazyLock::new(crate::MapElementData::new);
+
+    impl ElementData for Pretends {
+        fn get(&self, name: &str) -> std::result::Result<PropertyValue, NoValueError> {
+            self.0.get(name)
+        }
+        fn keys(&self) -> Vec<String> {
+            self.0.keys()
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+            Some(&*SOMETHING_SYNC)
+        }
+    }
+
+    /// A flow data holding `Sync` data under "sync", data that is not under
+    /// "counted", and data that pretends to be under "pretends".
+    fn data_of_each_kind(pipeline: &Arc<Pipeline>) -> FlowData {
+        let mut data = pipeline.create_flow_data();
+        let mut values = crate::MapElementData::new();
+        values.insert("Value", PropertyValue::String("before".to_owned()));
+        let each: [(&str, Box<dyn ElementData>); 3] = [
+            ("sync", Box::new(values)),
+            ("counted", Box::new(Counted(std::cell::Cell::new(0)))),
+            (
+                "pretends",
+                Box::new(Pretends(Counted(std::cell::Cell::new(0)))),
+            ),
+        ];
+        for (key, element_data) in each {
+            data.data.insert(key.to_owned(), element_data);
+            data.order.push(key.to_owned());
+        }
+        data
+    }
+
+    fn idle_pipeline() -> Arc<Pipeline> {
+        Pipeline::builder()
+            .add_element(Arc::new(Idle(EvidenceKeyFilterWhitelist::default())))
+            .build()
+            .unwrap()
+    }
+
+    /// A member of a group reads `Sync` data from before the group by name
+    /// and by type, and data that is not `Sync` only with the reads that are
+    /// `unsafe`. Data that claims to be `Sync` by returning data of another
+    /// type counts as not `Sync`. Every element data is put back unchanged
+    /// when the group ends.
+    #[test]
+    fn a_member_reads_data_from_before_the_group_that_is_not_sync_only_unchecked() {
+        let pipeline = idle_pipeline();
+        let mut data = data_of_each_kind(&pipeline);
+        let sync = TypedKey::<crate::MapElementData>::new("sync");
+        let counted = TypedKey::<Counted>::new("counted");
+
+        let before = data.begin_group();
+        let member = FlowData::group_member(&before);
+        assert_eq!(
+            member.get_str("SYNC").unwrap().get("value").unwrap(),
+            PropertyValue::String("before".to_owned())
+        );
+        assert_eq!(member.get(sync).unwrap().len(), 1);
+        for key in ["counted", "pretends"] {
+            assert!(member.get_str(key).is_none(), "{key}");
+        }
+        assert!(member.get(counted).is_none());
+        assert!(member.get_evidence_or_property("reads").is_err());
+        assert!(member.get_str("absent").is_none());
+        // SAFETY: this test is the only reader of the data from before the
+        // group, on one thread.
+        unsafe {
+            assert!(member.get_unchecked(sync).is_some());
+            assert_eq!(
+                member.get_unchecked(counted).unwrap().get("reads").unwrap(),
+                PropertyValue::Integer(1)
+            );
+            assert!(member.get_str_unchecked("PRETENDS").is_some());
+            assert!(member.get_str_unchecked("absent").is_none());
+        }
+        assert_eq!(member.data_keys(), ["sync", "counted", "pretends"]);
+
+        drop(member);
+        data.end_group(before);
+        assert_eq!(data.get(sync).unwrap().len(), 1);
+        assert_eq!(data.get(counted).unwrap().0.get(), 1);
+        assert!(data.get_str("pretends").is_some());
+        assert_eq!(
+            data.get_evidence_or_property("reads")
+                .unwrap_err()
+                .to_string(),
+            "pipeline configuration error: Multiple element data instances \
+             contain a property named 'reads'; the value is ambiguous."
+        );
+    }
+
+    /// Outside a group, and for its own data, a flow data gives the same
+    /// data with or without `unsafe`, `Sync` or not.
+    #[test]
+    fn outside_a_group_the_unchecked_reads_give_what_the_others_give() {
+        let pipeline = idle_pipeline();
+        let data = data_of_each_kind(&pipeline);
+        let counted = TypedKey::<Counted>::new("counted");
+        for key in ["sync", "counted", "pretends"] {
+            // SAFETY: no parallel group is running.
+            let unchecked = unsafe { data.get_str_unchecked(key) };
+            assert!(
+                std::ptr::addr_eq(
+                    unchecked.unwrap() as *const dyn ElementData,
+                    data.get_str(key).unwrap() as *const dyn ElementData
+                ),
+                "{key}"
+            );
+        }
+        // SAFETY: no parallel group is running.
+        assert!(unsafe { data.get_unchecked(counted) }.is_some());
+        assert!(data.get(counted).is_some());
     }
 
     /// The element data maps of a group's flow data and of each member copy

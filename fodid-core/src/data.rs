@@ -340,6 +340,9 @@ impl ElementData for FodIdDataBase {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
+    }
 }
 
 impl AspectData for FodIdDataBase {

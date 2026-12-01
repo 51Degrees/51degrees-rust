@@ -134,6 +134,9 @@ impl ElementData for DerivedData {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
+    }
 }
 
 /// Computes a property from properties other elements have already produced.
@@ -349,8 +352,8 @@ impl FlowElement for DerivedPropertyElement {
             let source = FlowDataSource::new(data);
             for (script, reported) in self.scripts.iter().zip(self.reported.iter()) {
                 let outcome = script.evaluate(&source);
-                if let Some((property, element)) = source.take_absent() {
-                    report_absent_element(script, reported, &property, &element);
+                if let Some(absent) = source.take_absent() {
+                    report_absent_element(script, reported, &absent);
                 }
                 source.remember(script.output().name.clone(), outcome);
             }
@@ -727,10 +730,22 @@ struct FlowDataSource<'a> {
     /// property could not be read, which is what tells a property that is not
     /// there at all from one whose source supplied a no value message.
     keys: RefCell<HashMap<String, Vec<String>>>,
-    /// The first source property, and its element key, whose element data
-    /// the request did not carry though an element in the pipeline writes
+    /// The first source whose element data this element was not given,
+    /// though an element in the pipeline writes it or the flow data holds
     /// it, since the last [`Self::take_absent`].
-    absent: RefCell<Option<(String, String)>>,
+    absent: RefCell<Option<AbsentSource>>,
+}
+
+/// A source property whose element data this element was not given.
+struct AbsentSource {
+    /// The source property, as `element.property`.
+    property: String,
+    /// The element data key.
+    element: String,
+    /// Whether the flow data holds the element data. It then holds data
+    /// added before the parallel group this element is in, which is not
+    /// `Sync`, so [`FlowData::get_str`] does not give it.
+    held: bool,
 }
 
 impl<'a> FlowDataSource<'a> {
@@ -743,31 +758,35 @@ impl<'a> FlowDataSource<'a> {
         }
     }
 
-    /// Note a source whose element data the request did not carry, where an
-    /// element in the pipeline writes that data. A script reading another
-    /// derived property is left out, because this element writes `derived`
-    /// only after every script has run.
+    /// Note a source whose element data this element was not given, where an
+    /// element in the pipeline writes that data or the flow data holds it. A
+    /// script reading another derived property is left out, because this
+    /// element writes `derived` only after every script has run.
     fn note_absent(&self, element_key: &str, property_name: &str) {
         let mut absent = self.absent.borrow_mut();
         if absent.is_some() || element_key.eq_ignore_ascii_case(DERIVED_DEFAULT_ELEMENT_DATA_KEY) {
             return;
         }
+        // The data keys, in lowercase, include the data from before a
+        // parallel group that `get_str` does not give.
+        let held = self.data.data_keys().contains(&element_key.to_lowercase());
         let written = self
             .data
             .pipeline()
             .flow_elements()
             .iter()
             .any(|element| element.data_key().eq_ignore_ascii_case(element_key));
-        if written {
-            *absent = Some((
-                format!("{element_key}.{property_name}"),
-                element_key.to_owned(),
-            ));
+        if held || written {
+            *absent = Some(AbsentSource {
+                property: format!("{element_key}.{property_name}"),
+                element: element_key.to_owned(),
+                held,
+            });
         }
     }
 
     /// Take what [`Self::note_absent`] noted for the script just run.
-    fn take_absent(&self) -> Option<(String, String)> {
+    fn take_absent(&self) -> Option<AbsentSource> {
         self.absent.borrow_mut().take()
     }
 
@@ -829,20 +848,40 @@ impl PropertySource for FlowDataSource<'_> {
     }
 }
 
-/// Log, once for each script, that a request carried no data from an element
-/// the pipeline holds, because that element runs after this one or did not
-/// run on that request, so the script has no value.
-fn report_absent_element(script: &Script, reported: &AtomicBool, property: &str, element: &str) {
+/// Log, once for each script, that this element was not given a source's
+/// element data, so the script has no value. Either the data was added
+/// before the parallel group this element is in and is not `Sync`, or the
+/// request carried no data from an element the pipeline holds, because that
+/// element runs after this one or did not run on that request.
+fn report_absent_element(script: &Script, reported: &AtomicBool, absent: &AbsentSource) {
     if reported.swap(true, Ordering::Relaxed) {
         return;
     }
-    log::error!(
-        "The script '{}' reads '{property}', and the request carried no element data \
-         '{element}' at all. An element in the pipeline writes '{element}', so that element \
-         is running after this one rather than before it, or it failed or was skipped on \
-         this request. Add the derived property element after it. This is reported once.",
-        script.name()
-    );
+    let AbsentSource {
+        property,
+        element,
+        held,
+    } = absent;
+    if *held {
+        log::error!(
+            "The script '{}' reads '{property}', and the element data '{element}' is in the \
+             flow data but was not given to this element. It was added before the parallel \
+             group this element is in and is not Sync, so it is not safe to read from several \
+             threads at once, and this element does not use the unsafe reads, such as \
+             FlowData::get_str_unchecked, that give it. Add the derived property element on \
+             its own, after the group. This is reported once.",
+            script.name()
+        );
+    } else {
+        log::error!(
+            "The script '{}' reads '{property}', and the request carried no element data \
+             '{element}' at all. An element in the pipeline writes '{element}', so that \
+             element is running after this one rather than before it, or it failed or was \
+             skipped on this request. Add the derived property element after it. This is \
+             reported once.",
+            script.name()
+        );
+    }
 }
 
 /// What a value in a flow data is to a script.

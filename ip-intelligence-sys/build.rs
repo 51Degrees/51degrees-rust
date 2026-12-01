@@ -93,15 +93,16 @@ fn main() {
     println!("cargo:rerun-if-changed={}", shim.display());
     sources.push(shim);
 
-    // Every warning is turned on, as in the 51degrees-cxx build: /W4 on MSVC,
-    // -Wall -Wextra on GCC and Clang. Set explicitly, so CFLAGS in the
-    // environment do not drop them. Warnings are errors (/WX, -Werror) only
-    // when `warnings_as_errors` says so.
+    // 51Degrees' own builds, which `warnings_as_errors` picks out, turn on the
+    // warnings the 51degrees-cxx build does (/W4 on MSVC, -Wall -Wextra on GCC
+    // and Clang) and make them errors (/WX, -Werror). A user's build turns
+    // warnings off (/W0, -w), so it prints none. Both are set explicitly, as
+    // cc otherwise adds no warning flags at all when CFLAGS is set.
     let mut build = cc::Build::new();
     build
         .files(&sources)
-        .warnings(true)
-        .extra_warnings(true)
+        .warnings(warnings_as_errors)
+        .extra_warnings(warnings_as_errors)
         .warnings_into_errors(warnings_as_errors);
 
     // Give this copy of the common C library its own linked names, so one
@@ -166,8 +167,8 @@ fn main() {
         .define("FIFTYONE_DEGREES_IPI_SYMBOLS", None)
         .define("FIFTYONE_DEGREES_LARGE_DATA_FILE_SUPPORT", None)
         .define("FIFTYONE_DEGREES_REDUCED_FILE", None)
-        .warnings(true)
-        .extra_warnings(true)
+        .warnings(warnings_as_errors)
+        .extra_warnings(warnings_as_errors)
         .warnings_into_errors(warnings_as_errors)
         .cargo_metadata(false)
         .compile_intermediates();
@@ -218,12 +219,13 @@ fn collect_c_sources(dir: &Path, sources: &mut Vec<PathBuf>) {
     }
 }
 
-/// The variable 51Degrees' own builds set to `true`, ignoring case, so that a
-/// C compiler warning fails the build. Unset, or any other value, leaves
-/// warnings as warnings, so a newer compiler cannot stop a user's build.
+/// The variable 51Degrees' own builds set to `true`, ignoring case, so that
+/// the C compiler's warnings are on and fail the build. Unset, or any other
+/// value, turns warnings off, so a newer compiler neither stops a user's build
+/// nor fills its output with warnings.
 const WARNINGS_AS_ERRORS_VARIABLE: &str = "_51DEGREES_WARNINGS_AS_ERRORS";
 
-/// Whether C compiler warnings are errors, as
+/// Whether C compiler warnings are on and are errors, as
 /// [`WARNINGS_AS_ERRORS_VARIABLE`] says.
 fn warnings_as_errors() -> bool {
     println!("cargo:rerun-if-env-changed={WARNINGS_AS_ERRORS_VARIABLE}");

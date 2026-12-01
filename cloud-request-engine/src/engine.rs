@@ -282,7 +282,9 @@ pub struct CloudRequestEngine {
     /// fetched from the `evidencekeys` endpoint or supplied via
     /// [`CloudRequestEngineBuilder::set_state`]. Set at build time, or after a
     /// transient failure then, by the first process call that fetches them.
-    evidence_filter: OnceLock<EvidenceKeyFilterWhitelist>,
+    /// The filter also takes the browser's answers, which the service cannot
+    /// list (see [`AcceptedEvidence`]).
+    evidence_filter: AcceptedEvidence,
     /// The accessible properties for this resource key, from the
     /// `accessibleproperties` endpoint, set as the evidence keys are.
     public_properties: OnceLock<LicensedProducts>,
@@ -291,9 +293,6 @@ pub struct CloudRequestEngine {
     /// a failed attempt each makes its own in turn, unless the failures opened
     /// a recovery period, which then stops them before anything is sent.
     discovery: Mutex<()>,
-    /// The evidence key filter until the evidence keys are known, which
-    /// accepts nothing.
-    no_evidence_keys: EvidenceKeyFilterWhitelist,
     /// The transaction kept for each page, for sealed Human Confidence
     /// results.
     transactions: Arc<HumanConfidenceTransactions>,
@@ -374,9 +373,9 @@ impl CloudRequestEngine {
     }
 
     /// The evidence key filter the engine sends evidence through, which
-    /// accepts nothing until the evidence keys are known.
-    fn accepted(&self) -> &EvidenceKeyFilterWhitelist {
-        self.evidence_filter.get().unwrap_or(&self.no_evidence_keys)
+    /// accepts only the browser's answers until the evidence keys are known.
+    fn accepted(&self) -> &AcceptedEvidence {
+        &self.evidence_filter
     }
 
     /// Fetch whichever discovery result is missing after a transient failure
@@ -966,6 +965,101 @@ fn is_reserved_field(field: &str) -> bool {
         .any(|name| field.eq_ignore_ascii_case(name))
 }
 
+/// The evidence fields whose value makes a request one of its own, being the
+/// session id and sequence of a page's back and forth, and the JA4 and
+/// HTTP/2 settings a server supplies for its visitor. The service's answer
+/// depends on them, the session id and sequence above all, which the
+/// service lists among no evidence keys, so a stored answer would stand in
+/// for an iteration that never reached it.
+const PER_REQUEST_FIELDS: [&str; 4] = ["session-id", "sequence", "ja4", "h2"];
+
+/// Whether the flow data carries any of [`PER_REQUEST_FIELDS`], under any
+/// prefix and in any letter case.
+fn carries_per_request_evidence(data: &FlowData) -> bool {
+    data.evidence().entries().any(|entry| {
+        let field = strip_prefix(entry.key());
+        PER_REQUEST_FIELDS
+            .iter()
+            .any(|name| field.eq_ignore_ascii_case(name))
+    })
+}
+
+/// The start of the name a page's scripts send their answers under, such as
+/// the browser tests' answers, in lowercase. The rest of the name can change
+/// with each script, so the service cannot list it among its evidence keys.
+const ANSWER_PREFIX: &str = "51d_";
+
+/// Whether an evidence key is a page script's answer, being a query or
+/// cookie value whose name starts with `51D_`, in any letter case. The
+/// service reads such answers under either prefix.
+fn is_answer_key(key: &str) -> bool {
+    let Some((prefix, name)) = key.split_once('.') else {
+        return false;
+    };
+    (prefix.eq_ignore_ascii_case("query") || prefix.eq_ignore_ascii_case("cookie"))
+        && name.len() >= ANSWER_PREFIX.len()
+        && name.is_char_boundary(ANSWER_PREFIX.len())
+        && name[..ANSWER_PREFIX.len()].eq_ignore_ascii_case(ANSWER_PREFIX)
+}
+
+/// The evidence the engine accepts: the keys the service lists, once known,
+/// and every page script's answer (see [`is_answer_key`]).
+///
+/// A web integration adds to the evidence only the keys the pipeline
+/// accepts. The browser tests send their answers under a `51D_` name that
+/// changes with each script, so on the server route, where a publisher's
+/// server passes the answers on from its own JSON endpoint, they would never
+/// reach the service if the engine took only the listed keys.
+struct AcceptedEvidence {
+    /// The keys the service lists.
+    listed: OnceLock<EvidenceKeyFilterWhitelist>,
+    /// The listed keys until they are known, being none.
+    none: EvidenceKeyFilterWhitelist,
+}
+
+impl AcceptedEvidence {
+    fn new(listed: OnceLock<EvidenceKeyFilterWhitelist>) -> Self {
+        Self {
+            listed,
+            none: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+        }
+    }
+
+    /// The keys the service lists, once known.
+    fn get(&self) -> Option<&EvidenceKeyFilterWhitelist> {
+        self.listed.get()
+    }
+
+    /// Keeps the keys the service lists, unless they are already known.
+    fn set(
+        &self,
+        listed: EvidenceKeyFilterWhitelist,
+    ) -> std::result::Result<(), EvidenceKeyFilterWhitelist> {
+        self.listed.set(listed)
+    }
+
+    fn listed(&self) -> &EvidenceKeyFilterWhitelist {
+        self.listed.get().unwrap_or(&self.none)
+    }
+}
+
+impl EvidenceKeyFilter for AcceptedEvidence {
+    fn include(&self, key: &str) -> bool {
+        self.listed().include(key) || is_answer_key(key)
+    }
+
+    fn order(&self, key: &str) -> Option<i32> {
+        self.listed()
+            .order(key)
+            .or_else(|| is_answer_key(key).then_some(0))
+    }
+
+    /// The listed keys alone, because the answers have no list of names.
+    fn named_keys(&self) -> Option<Vec<String>> {
+        self.listed().named_keys()
+    }
+}
+
 /// Whether an evidence key is the web request key, in any letter case. The
 /// web request a web integration gives is not one of the evidence's text
 /// values, but a text value under its key is left out too, because the key
@@ -1015,6 +1109,66 @@ fn carries_identifier(json: &str) -> bool {
         Err(_) => true,
     }
 }
+
+/// Whether a response body was made for one visitor and so is never stored in
+/// the response cache or served from it: one that carries 51Did values (see
+/// [`carries_identifier`]), one that carries the browser tests, whose script
+/// holds a run issued for this request alone, or one that carries a sealed
+/// Human Confidence result. A body that is not a JSON object cannot be
+/// checked, so it counts as made for one visitor.
+fn made_for_one_visitor(json: &str) -> bool {
+    if carries_identifier(json) {
+        return true;
+    }
+    let Ok(serde_json::Value::Object(root)) = serde_json::from_str::<serde_json::Value>(json)
+    else {
+        return true;
+    };
+    let member = |object: &serde_json::Map<String, serde_json::Value>, name: &str| {
+        object
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.clone())
+    };
+    let section = |name: &str| match member(&root, name) {
+        Some(serde_json::Value::Object(object)) => Some(object),
+        _ => None,
+    };
+    let browser_tests = section(BROWSER_TESTS_SECTION)
+        .and_then(|s| member(&s, BROWSER_TESTS_PROPERTY))
+        .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+    let sealed = section(HUMAN_CONFIDENCE_SECTION)
+        .and_then(|s| member(&s, HUMAN_CONFIDENCE_PROPERTY))
+        .is_some_and(|v| v.as_str().is_some_and(is_sealed_human_confidence));
+    browser_tests || sealed
+}
+
+/// Whether a response's HumanConfidence is a sealed result, being text that
+/// is not blank and is none of the Values `High`, `Medium` and `Low`, in any
+/// letter case. The route a call takes decides whether the service seals the
+/// Value, so HumanConfidenceSource, `Passive` or `Active` either way, says
+/// nothing about it.
+fn is_sealed_human_confidence(value: &str) -> bool {
+    use human_confidence::HumanConfidence;
+    !human_confidence::is_blank(value)
+        && ![
+            HumanConfidence::High,
+            HumanConfidence::Medium,
+            HumanConfidence::Low,
+        ]
+        .iter()
+        .any(|known| value.eq_ignore_ascii_case(known.as_str()))
+}
+
+/// The response member that carries the browser tests, and the property in
+/// it that holds their script.
+const BROWSER_TESTS_SECTION: &str = "browserderived";
+const BROWSER_TESTS_PROPERTY: &str = "browsertestsjavascript";
+
+/// The response member that carries Human Confidence, and the property in it
+/// that holds the Value, or the sealed result where the service sealed it.
+const HUMAN_CONFIDENCE_SECTION: &str = "derived";
+const HUMAN_CONFIDENCE_PROPERTY: &str = "humanconfidence";
 
 /// The base endpoint from `_51DEGREES_CLOUD_ENDPOINT`, whatever it is set
 /// to, an empty value included.
@@ -1221,10 +1375,13 @@ impl CloudRequestEngine {
         // carrying 51Did values, which a store shared with other writers can
         // hold, was made for another request, so it is not served and the cloud
         // is asked instead.
+        // A request that is one iteration of a page's back and forth, or that
+        // carries a visitor's transport values, is answered for that session
+        // and visitor alone, so the cache neither serves nor stores it.
         let cache_key = self
             .response_cache
             .as_ref()
-            .filter(|_| sealed.is_none())
+            .filter(|_| sealed.is_none() && !carries_per_request_evidence(data))
             .map(|_| {
                 // A stray sealed result is not sent, so it is not part of the
                 // request a stored response is found by either.
@@ -1233,7 +1390,7 @@ impl CloudRequestEngine {
                 cache_key(&accepted)
             });
         if let (Some(cache), Some(key)) = (&self.response_cache, &cache_key) {
-            if let Some(body) = cache.get(key).filter(|body| !carries_identifier(body)) {
+            if let Some(body) = cache.get(key).filter(|body| !made_for_one_visitor(body)) {
                 // The body validated when it was stored, so re-validating it
                 // reproduces the same JSON and warnings a live response would,
                 // without a network call.
@@ -1331,9 +1488,9 @@ impl CloudRequestEngine {
         }
 
         // Store the successful response so the next identical request is a hit,
-        // unless it carries 51Did values, which were created for this request.
+        // unless it was made for this request's visitor alone.
         if let (Some(cache), Some(key)) = (&self.response_cache, cache_key) {
-            if !carries_identifier(&parsed.json) {
+            if !made_for_one_visitor(&parsed.json) {
                 cache.put(key, parsed.json.clone());
             }
         }
@@ -1638,7 +1795,19 @@ impl CloudRequestEngineBuilder {
     /// stored copy would hand one visitor the 51Did created for another. A
     /// request that carries no `id.usage` evidence asks for no 51Did, so in a
     /// pipeline that asks for one on some requests the cache still serves the
-    /// others, while each request that asks for one reaches the cloud.
+    /// others, while each request that asks for one reaches the cloud. A
+    /// response carrying the browser tests, whose script holds a run issued
+    /// for that request, or a sealed Human Confidence result, is treated the
+    /// same way.
+    ///
+    /// A request carrying a session id, a sequence, a JA4 or HTTP/2 settings,
+    /// under any prefix, is neither served from the cache nor stored in it.
+    /// Each iteration of a page's back and forth is a request of its own, and
+    /// the service answers it for that session, so a stored answer would
+    /// stand in for an iteration that never reached the service, such as the
+    /// one carrying the browser test answers. A web pipeline adds a session
+    /// id and sequence to every request, so there the cache serves only
+    /// requests made outside it.
     ///
     /// Any [`fiftyone_caching::PutCache`] works, so a consumer chooses the policy:
     /// the in-process [`fiftyone_caching::LruCache`] for a long-lived host, or a
@@ -1895,10 +2064,9 @@ impl CloudRequestEngineBuilder {
             response_cache: self.response_cache.clone(),
             properties,
             aspect_properties,
-            evidence_filter: parts.evidence_filter,
+            evidence_filter: AcceptedEvidence::new(parts.evidence_filter),
             public_properties: parts.public_properties,
             discovery: Mutex::new(()),
-            no_evidence_keys: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
             transactions: self
                 .human_confidence_transactions
                 .clone()
@@ -2607,6 +2775,50 @@ mod tests {
     }
 
     #[test]
+    fn a_page_scripts_answer_is_accepted_under_query_or_cookie() {
+        for key in [
+            "query.51d_q7hx2b",
+            "cookie.51d_browsertests",
+            "Query.51D_Q7Hx2b",
+            "COOKIE.51D_x",
+            "query.51d_",
+            "cookie.51D_",
+        ] {
+            assert!(is_answer_key(key), "{key}");
+        }
+        for key in [
+            "query.51d",
+            "header.51d_q7hx2b",
+            "server.51d_q7hx2b",
+            "query.x51d_q7hx2b",
+            "query.51dq7hx2b",
+            "51d_q7hx2b",
+            "query.é1d_q7hx2b",
+        ] {
+            assert!(!is_answer_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn the_accepted_evidence_takes_the_listed_keys_and_the_answers() {
+        let accepted = AcceptedEvidence::new(OnceLock::new());
+        assert!(accepted.include("query.51d_q7hx2b"), "before discovery too");
+        assert!(!accepted.include("header.user-agent"));
+        assert_eq!(accepted.named_keys(), Some(Vec::new()));
+        let _ = accepted.set(EvidenceKeyFilterWhitelist::new(["header.user-agent"]));
+        assert!(accepted.include("header.user-agent"));
+        assert!(accepted.include("cookie.51d_browsertests"));
+        assert_eq!(accepted.order("cookie.51d_browsertests"), Some(0));
+        assert!(!accepted.include("query.other"));
+        assert_eq!(accepted.order("query.other"), None);
+        assert_eq!(
+            accepted.named_keys(),
+            Some(vec!["header.user-agent".to_owned()]),
+            "the answers have no names to list"
+        );
+    }
+
+    #[test]
     fn strip_prefix_removes_known_prefix() {
         assert_eq!(strip_prefix("query.user-agent"), "user-agent");
         assert_eq!(strip_prefix("header.user-agent"), "user-agent");
@@ -2945,6 +3157,63 @@ mod tests {
         // a product that is not an object carries no properties.
         assert!(!response_carries(&body, "ismobile"));
         assert!(!response_carries(&body, "javascriptProperties.device"));
+    }
+
+    #[test]
+    fn a_body_with_the_browser_tests_or_a_sealed_value_is_for_one_visitor() {
+        assert!(made_for_one_visitor(
+            r#"{"device":{},"browserderived":{"browsertestsjavascript":"run()"}}"#
+        ));
+        assert!(made_for_one_visitor(
+            r#"{"BrowserDerived":{"BrowserTestsJavaScript":"run()"}}"#
+        ));
+        assert!(made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":"sealed","humanconfidencesource":"Active"}}"#
+        ));
+        assert!(made_for_one_visitor(
+            r#"{"Derived":{"HumanConfidence":"sealed","HumanConfidenceSource":"Passive"}}"#
+        ));
+        assert!(made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":"x9Qk2.sealed","humanconfidencesource":"Passive"}}"#
+        ));
+        assert!(made_for_one_visitor(r#"{"fodid":{"idprobglobal":"x"}}"#));
+        assert!(made_for_one_visitor("not json"));
+        assert!(!made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":"Medium","humanconfidencesource":"Passive"}}"#
+        ));
+        assert!(!made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#
+        ));
+        for value in ["HIGH", "high"] {
+            let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
+            assert!(!made_for_one_visitor(&body), "{value}");
+        }
+        for value in ["Unknown", "unknown"] {
+            let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
+            assert!(made_for_one_visitor(&body), "{value}");
+        }
+        assert!(!made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"none"}}"#
+        ));
+        assert!(!made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":" "}}"#
+        ));
+        assert!(!made_for_one_visitor(
+            r#"{"browserderived":{"browsertestsjavascript":"","browsertestsjavascriptnullreason":"off"}}"#
+        ));
+        assert!(!made_for_one_visitor(r#"{"device":{"ismobile":true}}"#));
+    }
+
+    #[test]
+    fn a_sealed_result_is_text_that_is_none_of_the_three_values() {
+        for value in [
+            "High", "Medium", "Low", "HIGH", "high", "mEdIuM", "lOW", "", " ",
+        ] {
+            assert!(!is_sealed_human_confidence(value), "{value:?}");
+        }
+        for value in ["x9Qk2.sealed", "Unknown", "unknown", "Highly", "None"] {
+            assert!(is_sealed_human_confidence(value), "{value:?}");
+        }
     }
 
     #[test]

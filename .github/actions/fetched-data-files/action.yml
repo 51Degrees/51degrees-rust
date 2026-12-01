@@ -1,12 +1,11 @@
 name: Put the fetched data files in place
 description: >-
-  Takes the free data files a job's tests and examples read from the assets
-  common-ci's fetch-assets action keeps in the Actions cache for the day, and
-  copies each one into the data repository in cxx/data, where the tests and
-  the examples look for it. A job that uses this never runs the data
-  repository's own download script, so a cache miss is filled by common-ci's
-  fetch, as for every other 51Degrees repository, and a file that is still
-  missing fails the job.
+  Takes the free data files a job's tests and examples read from the one
+  shared copy that common-ci's Nightly Shared Assets workflow downloads each
+  day, through common-ci's fetch-assets action, and copies each one into the
+  data repository in cxx/data, where the tests and the examples look for it.
+  A job that uses this never runs the data repository's own download script,
+  and a file that is missing fails the job.
 
 inputs:
   root:
@@ -26,13 +25,11 @@ inputs:
 runs:
   using: composite
   steps:
-    # Restores the day's entry for this list of assets, fetches any asset it
-    # does not hold, and saves the entry when it was not there.
-    - name: Fetch the assets
+    # Restores these assets from the shared copy. The free files need no key.
+    - name: Restore the assets
       uses: 51Degrees/common-ci/actions/fetch-assets@main
       with:
         assets: ${{ inputs.assets }}
-        cache: 'true'
 
     # Each asset goes where the data repository keeps it, under the name it
     # gives it there.
@@ -57,7 +54,7 @@ runs:
           }
           $source = Join-Path 'assets' $asset
           if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
-            throw "The asset '$asset' was not fetched, so the tests that read it would skip."
+            throw "The asset '$asset' was not restored, so the tests that read it would skip."
           }
           $target = Join-Path $data $places[$asset]
           $null = New-Item -ItemType Directory -Force -Path (Split-Path $target)
