@@ -162,19 +162,20 @@ mod tests {
     }
 
     #[test]
-    fn the_shim_reads_no_profile_past_the_end() {
+    fn no_profile_is_read_past_the_end() {
         let Some(path) = data_file() else {
-            eprintln!("no Hash data file found; skipping the profile shim");
+            eprintln!("no Hash data file found; skipping the profiles past the end");
             return;
         };
         for performance in METADATA_PROFILES {
             let name = performance.as_str();
             let manager = Manager::open(&path, performance).expect("data file loads");
-            // Safety: the manager is initialized for the lifetime of `manager`.
-            let count = unsafe { sys::fiftyoneDegreesShimHashGetProfileCount(manager.as_ptr()) };
-            assert!(manager.read_profile(count - 1).is_some(), "{name}");
+            let data_set = HeldDataSet::of(&manager).expect("the manager holds a data set");
+            // Safety: the data set is held until `data_set` drops.
+            let count = unsafe { sys::fiftyoneDegreesHashGetProfileCount(data_set.0) };
+            assert!(read_profile(&data_set, count - 1).is_some(), "{name}");
             for index in [count, u32::MAX] {
-                assert_eq!(manager.read_profile(index), None, "{name} {index}");
+                assert_eq!(read_profile(&data_set, index), None, "{name} {index}");
             }
         }
     }
