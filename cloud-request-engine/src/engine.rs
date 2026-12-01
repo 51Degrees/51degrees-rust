@@ -990,14 +990,14 @@ fn carries_per_request_evidence(data: &FlowData) -> bool {
 const ANSWER_PREFIX: &str = "51d_";
 
 /// Whether an evidence key is a page script's answer, being a query or
-/// cookie value whose name starts with `51D_`, in any letter case, and goes
-/// on after it. The service reads such answers under either prefix.
+/// cookie value whose name starts with `51D_`, in any letter case. The
+/// service reads such answers under either prefix.
 fn is_answer_key(key: &str) -> bool {
     let Some((prefix, name)) = key.split_once('.') else {
         return false;
     };
     (prefix.eq_ignore_ascii_case("query") || prefix.eq_ignore_ascii_case("cookie"))
-        && name.len() > ANSWER_PREFIX.len()
+        && name.len() >= ANSWER_PREFIX.len()
         && name.is_char_boundary(ANSWER_PREFIX.len())
         && name[..ANSWER_PREFIX.len()].eq_ignore_ascii_case(ANSWER_PREFIX)
 }
@@ -2774,11 +2774,13 @@ mod tests {
             "cookie.51d_browsertests",
             "Query.51D_Q7Hx2b",
             "COOKIE.51D_x",
+            "query.51d_",
+            "cookie.51D_",
         ] {
             assert!(is_answer_key(key), "{key}");
         }
         for key in [
-            "query.51d_",
+            "query.51d",
             "header.51d_q7hx2b",
             "server.51d_q7hx2b",
             "query.x51d_q7hx2b",
