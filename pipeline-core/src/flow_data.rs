@@ -635,9 +635,10 @@ impl FlowData {
     /// calling this, and its type is not `Sync`, the caller must make sure
     /// that no other element of the group reads it while the returned
     /// reference is in use, for example by holding a lock that every element
-    /// of the group that reads it shares. Element data that reads from a
-    /// results instance, such as on-premise Device Detection and IP
-    /// Intelligence data, writes into the results each time a value is
+    /// of the group that reads it shares. Cloud and on-premise Device
+    /// Detection and IP Intelligence data are not `Sync`, because their
+    /// types can read from a results instance. Element data that reads from
+    /// a results instance writes into the results each time a value is
     /// read, so two reads at once are a data race.
     pub unsafe fn get_unchecked<T: ElementData>(&self, key: TypedKey<T>) -> Option<&T> {
         // SAFETY: the caller keeps the promise this method's safety section
@@ -674,9 +675,10 @@ impl FlowData {
     /// calling this, and its type is not `Sync`, the caller must make sure
     /// that no other element of the group reads it while the returned
     /// reference is in use, for example by holding a lock that every element
-    /// of the group that reads it shares. Element data that reads from a
-    /// results instance, such as on-premise Device Detection and IP
-    /// Intelligence data, writes into the results each time a value is
+    /// of the group that reads it shares. Cloud and on-premise Device
+    /// Detection and IP Intelligence data are not `Sync`, because their
+    /// types can read from a results instance. Element data that reads from
+    /// a results instance writes into the results each time a value is
     /// read, so two reads at once are a data race.
     pub unsafe fn get_str_unchecked(&self, data_key: &str) -> Option<&dyn ElementData> {
         // SAFETY: the caller keeps the promise this method's safety section

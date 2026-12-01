@@ -129,6 +129,28 @@ impl ElementData for NoValueData {
     }
 }
 
+/// Data holding `N` = 1 that does not say its type is `Sync`, so a member of
+/// a parallel group is not given it by `FlowData::get_str`.
+struct UnsharedData;
+
+impl ElementData for UnsharedData {
+    fn get(&self, _name: &str) -> std::result::Result<PropertyValue, NoValueError> {
+        Ok(PropertyValue::Integer(1))
+    }
+
+    fn keys(&self) -> Vec<String> {
+        vec!["N".to_owned()]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
 /// What a [`SourceElement`] stores under its key.
 #[derive(Clone, Copy, PartialEq)]
 enum Stored {
@@ -138,6 +160,8 @@ enum Stored {
     Nothing,
     /// `N` with no value, as [`NoValueData`].
     NoValue,
+    /// `N` = 1, as [`UnsharedData`].
+    Unshared,
 }
 
 /// Writes `N` = 1 under its key, or data with no properties, or `N` with no
@@ -190,6 +214,11 @@ impl FlowElement for SourceElement {
         if self.stored == Stored::NoValue {
             let key: TypedKey<NoValueData> = TypedKey::new(self.key);
             data.get_or_add(key, || NoValueData)?;
+            return Ok(());
+        }
+        if self.stored == Stored::Unshared {
+            let key: TypedKey<UnsharedData> = TypedKey::new(self.key);
+            data.get_or_add(key, || UnsharedData)?;
             return Ok(());
         }
         let key: TypedKey<MapElementData> = TypedKey::new(self.key);
@@ -285,6 +314,41 @@ fn a_source_element_after_this_one_logs_one_error_on_the_first_request() {
     );
     assert!(demo(&pipeline).is_err());
     assert_eq!(take(), Vec::<String>::new());
+}
+
+const NOT_GIVEN: &str = "ERROR The script 'Demo' reads 'src.N', and the element data 'src' \
+    is in the flow data but was not given to this element. It was added before the parallel \
+    group this element is in and is not Sync, so it is not safe to read from several threads \
+    at once, and this element does not use the unsafe reads, such as \
+    FlowData::get_str_unchecked, that give it. Add the derived property element on its own, \
+    after the group. This is reported once.";
+
+/// A source element before the parallel group this element is in, whose
+/// data is not `Sync`, logs that the data was not given, rather than that
+/// its element runs after this one. The pipeline's own warning that the
+/// data was not given is logged once for the process, so only the errors
+/// are compared.
+#[test]
+fn a_source_that_is_not_sync_before_the_group_logs_one_error_naming_the_group() {
+    let _serial = start();
+    let members: Vec<Arc<dyn FlowElement>> =
+        vec![derived("src.N"), SourceElement::writing("other", false)];
+    let pipeline = Pipeline::builder()
+        .add_element(SourceElement::storing("src", false, Stored::Unshared))
+        .add_parallel_elements(members)
+        .build()
+        .unwrap();
+    assert_eq!(take(), Vec::<String>::new());
+    let errors: Vec<Vec<String>> = run(&pipeline, 3)
+        .into_iter()
+        .map(|records| {
+            records
+                .into_iter()
+                .filter(|record| record.starts_with("ERROR "))
+                .collect()
+        })
+        .collect();
+    assert_eq!(errors, vec![vec![NOT_GIVEN.to_owned()], vec![], vec![]]);
 }
 
 #[test]

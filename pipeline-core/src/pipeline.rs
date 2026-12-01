@@ -460,8 +460,8 @@ impl PipelineBuilder {
     /// [`FlowData::get`] and the other reads that need no `unsafe` give them
     /// that data only when its type is `Sync`, as
     /// [`crate::ElementData::as_sync`] shows. Data that is not `Sync`, such
-    /// as on-premise Device Detection and IP Intelligence data, which reads
-    /// from a results instance, is read only with
+    /// as cloud and on-premise Device Detection and IP Intelligence data,
+    /// whose types can read from a results instance, is read only with
     /// [`FlowData::get_unchecked`] or [`FlowData::get_str_unchecked`], and
     /// the elements that read it are responsible for the thread safety of
     /// those reads, for example by sharing a lock of their own. An element
