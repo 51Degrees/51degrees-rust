@@ -425,10 +425,10 @@ async fn passive_shows_a_sealed_result_as_sealed_and_never_as_a_level() {
 
 #[test]
 fn only_high_medium_and_low_are_levels() {
-    for level in ["High", "Medium", "Low"] {
+    for level in ["High", "Medium", "Low", "high", "MEDIUM", "lOW"] {
         assert!(is_level(level), "{level} is a level");
     }
-    for other in ["Unknown", "unknown", "", SEALED_PASSIVE] {
+    for other in ["Unknown", "unknown", "UNKNOWN", "", " High", SEALED_PASSIVE] {
         assert!(!is_level(other), "{other:?} is not a level");
     }
 }

@@ -21,7 +21,9 @@ include = ["src/**", "cxx/**", "build.rs", "README.md"]
 [dependencies]
 
 [build-dependencies]
-cc = "1.2"
+# 1.2.50 is the first release in which warnings(false) turns the C compiler's
+# warnings off (-w, /W0), which build.rs relies on in a user's build.
+cc = "1.2.50"
 
 [package.metadata.docs.rs]
 # Build the documentation on docs.rs with every feature enabled, so the

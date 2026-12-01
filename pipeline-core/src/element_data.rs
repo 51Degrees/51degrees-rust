@@ -66,9 +66,10 @@ use crate::value::PropertyValue;
 /// Device Detection and IP Intelligence data, takes no lock and is not
 /// `Sync`, as the
 /// [thread-safety specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#results-instances)
-/// requires, so the compiler refuses code that shares it across threads. A
-/// caller that must share it wraps it in a lock of its own, such as a
-/// `Mutex`.
+/// requires, so the compiler refuses code that shares it across threads. The
+/// Device Detection and IP Intelligence data a cloud engine adds is of the
+/// same types, so it is not `Sync` either. A caller that must share it wraps
+/// it in a lock of its own, such as a `Mutex`.
 ///
 /// The members of a parallel group read the element data added before the
 /// group from several threads at once. They read data whose type is `Sync`,

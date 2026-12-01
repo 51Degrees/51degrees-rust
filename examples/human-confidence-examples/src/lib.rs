@@ -381,11 +381,13 @@ async fn ask_passive(
 }
 
 /// Whether `value` is a level HumanConfidence can have in the clear, being
-/// one of the values the cloud request engine reads it as, `High`, `Medium`
-/// or `Low`. Any other text, such as a sealed result or `Unknown`, is not a
-/// level.
+/// one of the values `High`, `Medium` or `Low` in any letter case, as the
+/// cloud request engine compares them. Any other text, such as a sealed
+/// result or `Unknown`, is not a level.
 pub fn is_level(value: &str) -> bool {
-    ["High", "Medium", "Low"].contains(&value)
+    ["High", "Medium", "Low"]
+        .iter()
+        .any(|level| value.eq_ignore_ascii_case(level))
 }
 
 /// Active. The page sends its sealed value as `humanconfidence` and its page
