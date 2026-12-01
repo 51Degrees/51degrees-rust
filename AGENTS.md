@@ -222,9 +222,10 @@ cargo doc --workspace --no-deps
 
 CI builds with `RUSTFLAGS=-D warnings`, `RUSTDOCFLAGS=-D warnings` and
 `_51DEGREES_WARNINGS_AS_ERRORS=true`, so any warning fails the build. The last
-makes the -sys build scripts compile the C sources with `-Werror` (`/WX` with
-MSVC), which a user's build of the published crates leaves off. Match that
-locally before pushing.
+makes the -sys build scripts compile the C sources with warnings on and as
+errors, `-Wall -Wextra -Werror` (`/W4 /WX` with MSVC). A user's build of the
+published crates turns C warnings off (`-w`, or `/W0`). Match CI locally
+before pushing.
 
 Each `-sys` `build.rs` resolves its C sources in this order: the
 `_51DEGREES_CXX_DIR` environment variable, pointing at a 51degrees-cxx checkout,
