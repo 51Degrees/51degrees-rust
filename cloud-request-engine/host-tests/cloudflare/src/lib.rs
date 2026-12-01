@@ -43,7 +43,7 @@ use std::time::Duration;
 use fiftyone_cloud_request_engine::cloudflare::FetchClient;
 use fiftyone_cloud_request_engine::CloudRequestEngine;
 use fiftyone_device_detection_cloud::DeviceDetectionCloudEngine;
-use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+use fiftyone_device_detection_shared::DEVICE_DATA_KEY;
 use fiftyone_pipeline_core::{Evidence, Pipeline};
 use serde_json::{json, Value};
 use worker::{event, Context, Env, Request, Response, Result};
