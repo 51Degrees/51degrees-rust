@@ -199,7 +199,7 @@ impl TranslationEngine {
         let mut values = Vec::new();
         let mut messages = Vec::new();
         let mut failure = None;
-        data.with_str(&self.source_data_key, |source| {
+        if let Some(source) = data.get_str(&self.source_data_key) {
             for translation in &self.translations {
                 let value = match read_source(source, &translation.source_property) {
                     Ok(SourceValue::Absent) => AspectPropertyValue::no_value(format!(
@@ -217,7 +217,7 @@ impl TranslationEngine {
                 };
                 values.push((translation.destination_property.clone(), value));
             }
-        });
+        }
         let output = data.get_or_add(self.typed_key(), TranslationData::new)?;
         for (name, value) in values {
             output.set(name, value);
@@ -233,11 +233,26 @@ impl FlowElement for TranslationEngine {
     fn process(&self, data: &mut FlowData) -> Result<()> {
         data.get_or_add(self.typed_key(), TranslationData::new)?;
 
+        // In a parallel group, `get_str` gives source data from before the
+        // group only when its type is `Sync`, and this engine does not take
+        // on the thread safety of reading data that is not, so it says so.
         if data.get_str(&self.source_data_key).is_none() {
-            let message = format!(
-                "The source data '{}' could not be found in the FlowData.",
-                self.source_data_key
-            );
+            let source_key = self.source_data_key.to_lowercase();
+            let held = data.data_keys().contains(&source_key);
+            let message = if held {
+                format!(
+                    "The source data '{}' was added before the parallel group \
+                     this engine is in, and is not safe to read from several \
+                     threads at once, so the engine cannot read it. Add the \
+                     engine on its own, after the group.",
+                    self.source_data_key
+                )
+            } else {
+                format!(
+                    "The source data '{}' could not be found in the FlowData.",
+                    self.source_data_key
+                )
+            };
             data.add_error(self.error(message), true);
             return Ok(());
         }

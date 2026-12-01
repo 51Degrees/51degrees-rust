@@ -78,7 +78,9 @@ impl ElementData for CellData {
 
 /// An element of a group reads element data added before the group that is
 /// not `Sync`, as a member that reads data backed by a results instance does,
-/// through the lock the group holds for it.
+/// only with the read that is `unsafe`, because it is responsible for the
+/// thread safety of that read. The reads that need no `unsafe` do not give it
+/// that data.
 #[test]
 fn a_group_member_reads_data_from_before_the_group_that_is_not_sync() {
     let before = element("before", &[], |element, data| {
@@ -88,8 +90,12 @@ fn a_group_member_reads_data_from_before_the_group_that_is_not_sync() {
         Ok(())
     });
     let reader = element("reader", &[], |element, data| {
-        let value = data
-            .get_str("before")
+        assert!(data.get_str("before").is_none());
+        assert!(data.get(TypedKey::<CellData>::new("before")).is_none());
+        // SAFETY: no other element of the group reads the data from before
+        // the group.
+        let before = unsafe { data.get_str_unchecked("before") };
+        let value = before
             .expect("the data from before the group")
             .get("value")
             .expect("a value")
@@ -119,7 +125,8 @@ fn a_group_member_reads_data_from_before_the_group_that_is_not_sync() {
     assert_eq!(before.reads.get(), 1);
 }
 
-/// Element data holding string values.
+/// Element data holding string values, which is `Sync`, so the elements of a
+/// group read it from before the group as they read any other.
 struct ValueData(MapElementData);
 
 impl ElementData for ValueData {
@@ -134,6 +141,9 @@ impl ElementData for ValueData {
     }
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
     }
 }
 

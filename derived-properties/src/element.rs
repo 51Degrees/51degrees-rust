@@ -134,6 +134,9 @@ impl ElementData for DerivedData {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
+    }
 }
 
 /// Computes a property from properties other elements have already produced.

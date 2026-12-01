@@ -23,10 +23,13 @@
 //! Three elements of a parallel group read the device data the engine added
 //! before the group, from several threads at once, two by name and one by
 //! type. Device data reads its values from the engine's results, and reading
-//! a value writes into them, so the group must never let two elements read
-//! the device data at the same time. Run under ThreadSanitizer, this shows
-//! any data race between the readers. Skips when the Lite Hash data file is
-//! absent.
+//! a value writes into them, so it is not `Sync`, and the reads that need no
+//! `unsafe` do not give it to an element of the group. The elements read it
+//! with the reads that are `unsafe`, and are responsible for the thread
+//! safety of those reads, as the parallel processing specification says, so
+//! they share a lock of their own and hold it while they read. The group
+//! takes no lock. Run under ThreadSanitizer, this shows any data race between
+//! the readers. Skips when the Lite Hash data file is absent.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -74,15 +77,19 @@ fn read_all(data: &dyn ElementData) -> Answers {
 struct Reader {
     key: &'static str,
     typed: bool,
+    /// The lock every reader of the device data in the group shares, and
+    /// holds while it reads, so that no two read the data at once.
+    reading: Arc<Mutex<()>>,
     filter: EvidenceKeyFilterWhitelist,
     read: Mutex<Option<Answers>>,
 }
 
 impl Reader {
-    fn new(key: &'static str, typed: bool) -> Arc<Self> {
+    fn new(key: &'static str, typed: bool, reading: &Arc<Mutex<()>>) -> Arc<Self> {
         Arc::new(Reader {
             key,
             typed,
+            reading: Arc::clone(reading),
             filter: EvidenceKeyFilterWhitelist::default(),
             read: Mutex::new(None),
         })
@@ -96,10 +103,24 @@ impl Reader {
 
 impl FlowElement for Reader {
     fn process(&self, data: &mut FlowData) -> Result<()> {
-        let read = if self.typed {
-            data.with_data(DEVICE_DATA_KEY, |device| read_all(device))
-        } else {
-            data.get_str(DEVICE_DATA_KEY.name()).map(read_all)
+        assert!(
+            data.get_str(DEVICE_DATA_KEY.name()).is_none(),
+            "the device data is not Sync, so get_str does not give it"
+        );
+        assert!(
+            data.get(DEVICE_DATA_KEY).is_none(),
+            "the device data is not Sync, so get does not give it"
+        );
+        let _reading = self.reading.lock().unwrap();
+        // SAFETY: every element of the group that reads the device data
+        // holds `reading` while it reads, so no two read it at once.
+        let read = unsafe {
+            if self.typed {
+                data.get_unchecked(DEVICE_DATA_KEY)
+                    .map(|device| read_all(device))
+            } else {
+                data.get_str_unchecked(DEVICE_DATA_KEY.name()).map(read_all)
+            }
         };
         *self.read.lock().unwrap() = Some(read.expect("the device data from before the group"));
         Ok(())
@@ -138,7 +159,7 @@ fn lite_data_file() -> Option<PathBuf> {
 }
 
 /// Every reader of a group gets every value the device data gives, each
-/// time, while they read at the same time.
+/// time, while they run at the same time.
 #[test]
 fn group_members_read_the_device_data_from_before_the_group() {
     let Some(data_file) = lite_data_file() else {
@@ -149,9 +170,10 @@ fn group_members_read_the_device_data_from_before_the_group() {
         .performance_profile(PerformanceProfile::HighPerformance)
         .build()
         .expect("the engine builds over the Lite file");
-    let first = Reader::new("first", false);
-    let second = Reader::new("second", false);
-    let typed = Reader::new("typed", true);
+    let reading = Arc::new(Mutex::new(()));
+    let first = Reader::new("first", false, &reading);
+    let second = Reader::new("second", false, &reading);
+    let typed = Reader::new("typed", true, &reading);
     let pipeline = Pipeline::builder()
         .add_element(engine)
         .add_parallel_elements(vec![

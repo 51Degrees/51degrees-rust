@@ -59,9 +59,10 @@ use crate::missing_property::{
 ///
 /// Implementations are usually built by embedding an [`AspectDataBase`] and
 /// delegating to it, so the trait has no required methods beyond the two
-/// accessors below. Like [`ElementData`], it is `Send`. Only the engine that
-/// adds it writes it, and the elements of a parallel group read it one at a
-/// time, through a lock the group holds for it.
+/// accessors below. Like [`ElementData`], it is `Send`, and need not be
+/// `Sync`. Only the engine that adds it writes it. The elements of a parallel
+/// group read it from several threads at once without `unsafe` only when its
+/// type is `Sync`, as [`ElementData::as_sync`] shows.
 pub trait AspectData: ElementData {
     /// The data keys of the engines that contributed to this data.
     ///
@@ -303,6 +304,10 @@ impl ElementData for AspectDataBase {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
     }
 }
 

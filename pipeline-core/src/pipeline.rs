@@ -451,13 +451,22 @@ impl PipelineBuilder {
     ///
     /// Each element of the group reads the evidence, element data and errors
     /// from before the group, and none sees what another element of the group
-    /// adds. It reads each element data from before the group through a lock
-    /// the group holds for it, because element data need not be safe to read
-    /// from several threads at once, so it reads that data by type with
-    /// [`FlowData::with_data`] rather than [`FlowData::get`]. One element is
-    /// added on its own and no elements add nothing, as the 51Degrees .NET
-    /// pipeline does. See the
+    /// adds. One element is added on its own and no elements add nothing, as
+    /// the 51Degrees .NET pipeline does. See the
     /// [parallel processing specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/advanced-features/parallel-processing.md).
+    ///
+    /// The elements of a group read the element data from before the group
+    /// at the same time, from several threads, and the group takes no lock.
+    /// [`FlowData::get`] and the other reads that need no `unsafe` give them
+    /// that data only when its type is `Sync`, as
+    /// [`crate::ElementData::as_sync`] shows. Data that is not `Sync`, such
+    /// as on-premise Device Detection and IP Intelligence data, which reads
+    /// from a results instance, is read only with
+    /// [`FlowData::get_unchecked`] or [`FlowData::get_str_unchecked`], and
+    /// the elements that read it are responsible for the thread safety of
+    /// those reads, for example by sharing a lock of their own. An element
+    /// that needs such data and does not take that on is added on its own,
+    /// after the group.
     ///
     /// An element of a group must not add evidence with
     /// [`FlowData::add_evidence`], because the others read the evidence at the

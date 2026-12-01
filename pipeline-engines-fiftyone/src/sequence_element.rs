@@ -115,6 +115,9 @@ impl ElementData for SequenceData {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
+    }
 }
 
 /// Establishes the session id and sequence evidence in the pipeline.

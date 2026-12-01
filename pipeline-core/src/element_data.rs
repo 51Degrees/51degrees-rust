@@ -39,7 +39,9 @@
 //! embed to get the dynamic bag for free.
 //!
 //! Element data is `Send`, so a flow data can move between threads, and need
-//! not be `Sync`, because it is not safe to use from several threads at once.
+//! not be `Sync`, because data that reads a results instance is not safe to
+//! use from several threads at once. Data whose type is `Sync` says so with
+//! [`ElementData::as_sync`].
 
 use std::any::Any;
 use std::collections::hash_map::Entry;
@@ -66,9 +68,17 @@ use crate::value::PropertyValue;
 /// [thread-safety specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#results-instances)
 /// requires, so the compiler refuses code that shares it across threads. A
 /// caller that must share it wraps it in a lock of its own, such as a
-/// `Mutex`. The members of a parallel group read the element data added
-/// before the group through a lock the group holds for each one, with
-/// [`crate::FlowData::with_data`].
+/// `Mutex`.
+///
+/// The members of a parallel group read the element data added before the
+/// group from several threads at once. They read data whose type is `Sync`,
+/// as [`ElementData::as_sync`] shows, as they read any other. They read the
+/// rest only with [`crate::FlowData::get_unchecked`] or
+/// [`crate::FlowData::get_str_unchecked`], which are `unsafe`, because a
+/// member that reads data that is not `Sync` is responsible for the thread
+/// safety of those reads, as the
+/// [parallel processing specification](https://github.com/51Degrees/specifications/blob/0dbb50966a22658724e32f407fc95c5ff4776a99/pipeline-specification/advanced-features/parallel-processing.md#L44-L47)
+/// says.
 ///
 /// Element data is written only by the flow element that provides it, or the
 /// flow elements that share it, and only while they process, as the
@@ -116,6 +126,69 @@ pub trait ElementData: Any + Send {
     /// recommends. Return `false` while a lazy task may still write the data.
     fn reset(&mut self) -> bool {
         false
+    }
+
+    /// This data as data that is safe to read from several threads at once,
+    /// or `None` when it is not.
+    ///
+    /// Element data whose type is `Sync` returns `Some(self)`, so that the
+    /// members of a parallel group read it with [`crate::FlowData::get`],
+    /// [`crate::FlowData::get_str`] and the other reads that need no
+    /// `unsafe` when it was added before the group:
+    ///
+    /// ```
+    /// # use std::any::Any;
+    /// # use fiftyone_pipeline_core::{ElementData, NoValueError, PropertyValue};
+    /// struct Plain(String);
+    ///
+    /// impl ElementData for Plain {
+    ///     # fn get(&self, _: &str) -> Result<PropertyValue, NoValueError> {
+    ///     #     Ok(PropertyValue::String(self.0.clone()))
+    ///     # }
+    ///     # fn keys(&self) -> Vec<String> { vec!["value".to_owned()] }
+    ///     # fn as_any(&self) -> &dyn Any { self }
+    ///     # fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    ///     // ...
+    ///     fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+    ///         Some(self)
+    ///     }
+    /// }
+    ///
+    /// assert!(Plain("value".to_owned()).as_sync().is_some());
+    /// ```
+    ///
+    /// Only a `Sync` type compiles with that, so data that is not `Sync`
+    /// cannot claim to be:
+    ///
+    /// ```compile_fail,E0277
+    /// # use std::any::Any;
+    /// # use std::cell::Cell;
+    /// # use fiftyone_pipeline_core::{ElementData, NoValueError, PropertyValue};
+    /// struct Counted(Cell<usize>);
+    ///
+    /// impl ElementData for Counted {
+    ///     # fn get(&self, _: &str) -> Result<PropertyValue, NoValueError> {
+    ///     #     self.0.set(self.0.get() + 1);
+    ///     #     Ok(PropertyValue::Integer(self.0.get() as i64))
+    ///     # }
+    ///     # fn keys(&self) -> Vec<String> { vec!["value".to_owned()] }
+    ///     # fn as_any(&self) -> &dyn Any { self }
+    ///     # fn as_any_mut(&mut self) -> &mut dyn Any { self }
+    ///     // ...
+    ///     fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+    ///         Some(self)
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The default returns `None`, for data that is not `Sync`, such as data
+    /// that reads a results instance. A member of a group reads that data
+    /// only with [`crate::FlowData::get_unchecked`] or
+    /// [`crate::FlowData::get_str_unchecked`]. Data that returns something
+    /// of another type counts as returning `None`, because only data of its
+    /// own type shows that its type is `Sync`.
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        None
     }
 }
 
@@ -217,6 +290,10 @@ impl ElementData for MapElementData {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
+    }
 }
 
 /// The values of element data, read once, so they can be listed and shared.
@@ -305,6 +382,10 @@ impl ElementData for ElementDataSnapshot {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
     }
 }
 

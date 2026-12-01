@@ -197,10 +197,8 @@ pub(crate) fn errors_name_human_confidence(errors: &[String]) -> bool {
 pub fn human_confidence(data: &FlowData) -> Option<SealedHumanConfidence> {
     sealed_result(data.evidence())?;
     if let Some(sealed) = data
-        .with_data(CloudRequestEngine::DATA_KEY, |cloud| {
-            cloud.human_confidence()
-        })
-        .flatten()
+        .get(CloudRequestEngine::DATA_KEY)
+        .and_then(|cloud| cloud.human_confidence())
     {
         return Some(sealed);
     }
