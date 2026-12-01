@@ -1144,13 +1144,15 @@ fn made_for_one_visitor(json: &str) -> bool {
 }
 
 /// Whether a response's HumanConfidence is a sealed result, being text that
-/// is not blank and is not one of the Values `High`, `Medium` or `Low`. The
-/// route a call takes decides whether the service seals the Value, so
-/// HumanConfidenceSource, `Passive` or `Active` either way, says nothing
-/// about it.
+/// is not blank and is none of the published Values `High`, `Medium`, `Low`
+/// and `Unknown`, in any letter case. The route a call takes decides whether
+/// the service seals the Value, so HumanConfidenceSource, `Passive` or
+/// `Active` either way, says nothing about it.
 fn is_sealed_human_confidence(value: &str) -> bool {
     !human_confidence::is_blank(value)
-        && human_confidence::HumanConfidence::from_response(Some(value)).is_none()
+        && !human_confidence::VALUES
+            .iter()
+            .any(|published| value.eq_ignore_ascii_case(published))
 }
 
 /// The response member that carries the browser tests, and the property in
@@ -3166,6 +3168,9 @@ mod tests {
         assert!(made_for_one_visitor(
             r#"{"Derived":{"HumanConfidence":"sealed","HumanConfidenceSource":"Passive"}}"#
         ));
+        assert!(made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":"x9Qk2.sealed","humanconfidencesource":"Passive"}}"#
+        ));
         assert!(made_for_one_visitor(r#"{"fodid":{"idprobglobal":"x"}}"#));
         assert!(made_for_one_visitor("not json"));
         assert!(!made_for_one_visitor(
@@ -3174,6 +3179,10 @@ mod tests {
         assert!(!made_for_one_visitor(
             r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#
         ));
+        for value in ["Unknown", "unknown", "HIGH", "high"] {
+            let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
+            assert!(!made_for_one_visitor(&body), "{value}");
+        }
         assert!(!made_for_one_visitor(
             r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"none"}}"#
         ));
@@ -3184,6 +3193,18 @@ mod tests {
             r#"{"browserderived":{"browsertestsjavascript":"","browsertestsjavascriptnullreason":"off"}}"#
         ));
         assert!(!made_for_one_visitor(r#"{"device":{"ismobile":true}}"#));
+    }
+
+    #[test]
+    fn a_sealed_result_is_text_that_is_none_of_the_four_published_values() {
+        for value in [
+            "High", "Medium", "Low", "Unknown", "unknown", "HIGH", "high", "mEdIuM", "", " ",
+        ] {
+            assert!(!is_sealed_human_confidence(value), "{value:?}");
+        }
+        for value in ["x9Qk2.sealed", "Highly", "None"] {
+            assert!(is_sealed_human_confidence(value), "{value:?}");
+        }
     }
 
     #[test]
