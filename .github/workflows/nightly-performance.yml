@@ -154,7 +154,16 @@ jobs:
       #    every file from it, Cargo.toml included. It runs after a failed step
       #    too, so that failure does not hide this one, and the comparison runs
       #    whatever this test's result, so its failure costs none of the
-      #    night's graphs. It reads no data file.
+      #    night's graphs. It reads no data file. Its tests use the fodid
+      #    crate, which compiles in the OWID source that
+      #    ci/copy-owid-source.ps1 copies from the owid-rust submodule into
+      #    fodid/src/owid, which git ignores, so the copy comes first.
+      - name: Copy the OWID source into fodid
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        working-directory: 51degrees-rust
+        run: ./ci/copy-owid-source.ps1
+
       - name: Minification performance test
         if: ${{ !cancelled() }}
         shell: pwsh
