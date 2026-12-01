@@ -9,7 +9,9 @@ This page lists every name the crates, tests, examples, scripts and workflows
 of this repository read.
 [`examples/examples-shared/tests/environment_variable_names.rs`](examples/examples-shared/tests/environment_variable_names.rs)
 reads the tables below and fails when a file reads a name that is not here.
-A change that reads a new name adds a row in the same piece of work.
+A change that reads a new name adds a row in the same piece of work. The last
+section lists the names that earlier versions read and nothing reads now,
+with the name to set in place of each.
 
 A variable that one workflow sets for its own steps also starts with
 `_51DEGREES_`. It is local to that workflow, so it has no row here.
@@ -116,3 +118,26 @@ that ends with `*` stands for every name that starts that way.
 | `PSModulePath` | PowerShell |
 | `CHROMEWEBDRIVER` | The GitHub runner images |
 | `DOTNET_*` | .NET |
+
+## Names no longer read
+
+Versions before 4.6.2 read these names, and 4.6.2 stopped reading them. A
+value set under one of them is ignored, so set the name that replaces it.
+
+| Old name | Use instead |
+| --- | --- |
+| `51DEGREES_CLOUD_ENDPOINT` | `_51DEGREES_CLOUD_ENDPOINT` |
+| `FOD_CLOUD_API_URL` | `_51DEGREES_CLOUD_ENDPOINT` |
+| `FIFTYONE_CXX_DIR` | `_51DEGREES_CXX_DIR` |
+| `51DEGREES_RESOURCE_KEY` | `_51DEGREES_RESOURCE_KEY` |
+| `51DEGREES_LICENSE_KEY` | `_51DEGREES_LICENSE_KEY` |
+| `51DEGREES_DD_PATH` | `_51DEGREES_DD_PATH` |
+| `51DEGREES_IPI_PATH` | `_51DEGREES_IPI_PATH` |
+| `51DEGREES_IPI_ENTERPRISE_SHARE` | `_51DEGREES_IPI_PATH`, naming the Enterprise data file itself |
+| `_51DEGREES_IPI_ENTERPRISE_SHARE` | `_51DEGREES_IPI_PATH`, naming the Enterprise data file itself |
+| `PORT` | `_51DEGREES_EXAMPLE_HTTP_PORTS` |
+
+A build script and a test also set `FIFTYONE_RUSTC_VERSION` and
+`FIFTYONE_WEB_ETAG_CHILD` for themselves. They are now
+`_51DEGREES_RUSTC_VERSION` and `_51DEGREES_WEB_ETAG_CHILD`, and nobody sets
+either.

@@ -30,7 +30,9 @@
 //! number spelled out where an environment variable is named, and on any name
 //! a file reads that the repository's own list, `environment-variables.md`,
 //! does not hold. A name that is read is a 51Degrees name on that list, or a
-//! name another tool defines, which the list holds under its last heading.
+//! name another tool defines, which the list holds under a heading of its own.
+//! The list's section of the old names that nothing reads now is the one place
+//! that may spell them, and none of its names is one a file may read.
 //!
 //! The last tests read how each workflow hands secrets to the workflows and
 //! steps it shares with other repositories. A job that calls a shared workflow
@@ -71,6 +73,10 @@ const CI_SECRETS_HEADING: &str = "## Secrets and variables only CI uses";
 /// The heading of the list's table of the names a person sets, which have no
 /// organization secret.
 const PERSON_SETS_HEADING: &str = "## Names a person sets";
+
+/// The heading of the list's section of the old names that nothing reads now,
+/// each with the name that replaces it.
+const NO_LONGER_READ_HEADING: &str = "## Names no longer read";
 
 /// This file, relative to the repository root. Its own tests write names
 /// that nothing reads.
@@ -141,6 +147,27 @@ fn tracked_file_contents(root: &Path) -> Vec<(String, Vec<u8>)> {
             let bytes = std::fs::read(root.join(&relative))
                 .unwrap_or_else(|error| panic!("read {relative}: {error}"));
             (relative, bytes)
+        })
+        .collect()
+}
+
+/// The lines of the tracked file `relative` that the checks of how a name is
+/// spelled read, each with its index. In the list, the section under
+/// [`NO_LONGER_READ_HEADING`] is left out, because it spells the old names on
+/// purpose.
+fn checked_lines<'a>(relative: &str, bytes: &'a [u8]) -> Vec<(usize, &'a [u8])> {
+    let mut no_longer_read = false;
+    bytes
+        .split(|byte| *byte == b'\n')
+        .enumerate()
+        .filter(|(_, line)| {
+            if relative != LIST {
+                return true;
+            }
+            if line.starts_with(b"## ") {
+                no_longer_read = line.trim_ascii_end() == NO_LONGER_READ_HEADING.as_bytes();
+            }
+            !no_longer_read
         })
         .collect()
 }
@@ -362,11 +389,18 @@ impl Listed {
         let mut other_tools = false;
         let mut ci_secrets = false;
         let mut person_sets = false;
+        let mut no_longer_read = false;
         for line in text.lines() {
             if line.starts_with("## ") {
                 other_tools = line.trim_end() == OTHER_TOOLS_HEADING;
                 ci_secrets = line.trim_end() == CI_SECRETS_HEADING;
                 person_sets = line.trim_end() == PERSON_SETS_HEADING;
+                no_longer_read = line.trim_end() == NO_LONGER_READ_HEADING;
+                continue;
+            }
+            // No file may read an old name, and each name that replaces one
+            // has a row of its own in another section.
+            if no_longer_read {
                 continue;
             }
             let Some(cell) = line.strip_prefix("| `") else {
@@ -436,7 +470,7 @@ fn no_file_names_a_variable_with_the_number_spelled_out() {
     let mut found = Vec::new();
     for (relative, bytes) in tracked_file_contents(&root) {
         let workflow = is_workflow(&relative);
-        for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
+        for (index, line) in checked_lines(&relative, &bytes) {
             for name in spelled_out_names(line, workflow) {
                 found.push(format!("{relative}:{}: {name}", index + 1));
             }
@@ -463,7 +497,7 @@ fn no_file_names_a_variable_that_starts_with_a_digit() {
     let root = repository_root();
     let mut found = Vec::new();
     for (relative, bytes) in tracked_file_contents(&root) {
-        for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
+        for (index, line) in checked_lines(&relative, &bytes) {
             for name in digit_initial_names(line) {
                 found.push(format!("{relative}:{}: {name}", index + 1));
             }
@@ -530,7 +564,9 @@ fn the_list_is_read_by_its_headings() {
          | `_51DEGREES_ONE` | One thing. |\n\
          ## Names other tools define\n\
          | `TOOL_*` | A tool |\n\
-         | `PATH` | The operating system |\n",
+         | `PATH` | The operating system |\n\
+         ## Names no longer read\n\
+         | `OLD_NAME` | `_51DEGREES_THREE` |\n",
     );
     assert!(listed.allows("_51DEGREES_ONE"));
     assert!(listed.allows("TOOL_HOME"));
@@ -538,6 +574,31 @@ fn the_list_is_read_by_its_headings() {
     assert!(!listed.allows("_51DEGREES_TWO"));
     assert!(!listed.allows("PATHS"));
     assert!(!listed.allows("OTHER"));
+    assert!(!listed.allows("OLD_NAME"));
+    assert!(!listed.allows("_51DEGREES_THREE"));
+}
+
+#[test]
+fn only_the_list_s_section_of_names_no_longer_read_may_spell_them() {
+    let text = format!(
+        "## Names a person sets\n\
+         | `{DIGIT_INITIAL}ONE` |\n\
+         {NO_LONGER_READ_HEADING}\r\n\
+         | `{DIGIT_INITIAL}TWO` |\n\
+         ## Names other tools define\n\
+         | `{DIGIT_INITIAL}THREE` |\n"
+    );
+    let found = |relative: &str| -> Vec<String> {
+        checked_lines(relative, text.as_bytes())
+            .into_iter()
+            .flat_map(|(_, line)| digit_initial_names(line))
+            .collect()
+    };
+    let one = format!("{DIGIT_INITIAL}ONE");
+    let two = format!("{DIGIT_INITIAL}TWO");
+    let three = format!("{DIGIT_INITIAL}THREE");
+    assert_eq!(found(LIST), vec![one.clone(), three.clone()]);
+    assert_eq!(found("README.md"), vec![one, two, three]);
 }
 
 #[test]
