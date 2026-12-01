@@ -262,5 +262,31 @@
       "fiftyone-pipeline-engines-fiftyone"
     ],
     "Publish": true
+  },
+  {
+    "Name": "fiftyone-device-detection-property-keyed",
+    "Path": "device-detection-property-keyed",
+    "ExtraPaths": ["Cargo.toml"],
+    "DependsOn": [
+      "fiftyone-device-detection-onpremise",
+      "fiftyone-device-detection-shared",
+      "fiftyone-pipeline-core",
+      "fiftyone-pipeline-engines"
+    ],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
+  },
+  {
+    "Name": "fiftyone-device-detection-robots-txt",
+    "Path": "device-detection-robots-txt",
+    "ExtraPaths": ["Cargo.toml"],
+    "DependsOn": [
+      "fiftyone-device-detection-onpremise",
+      "fiftyone-native",
+      "fiftyone-pipeline-core",
+      "fiftyone-pipeline-engines"
+    ],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
   }
 ]
