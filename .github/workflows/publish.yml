@@ -134,8 +134,9 @@ jobs:
         if: steps.plan.outputs.count != '0'
         shell: pwsh
         run: ./ci/record-derived-properties-commit.ps1
-      # The examples' tests read the free data files, which come from the
-      # assets common-ci fetches and keeps in the Actions cache for the day.
+      # The examples' tests read the free data files, which come from the one
+      # shared copy of the assets that common-ci's Nightly Shared Assets
+      # workflow downloads each day.
       # A file that is missing fails the release here.
       - name: Put the fetched data files in place
         if: steps.plan.outputs.count != '0'
@@ -202,9 +203,9 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
       # The free data files the examples' tests and the examples run below
-      # read, the Lite IP Intelligence file among them, come from the assets
-      # common-ci fetches and keeps in the Actions cache for the day. So no
-      # example downloads one.
+      # read, the Lite IP Intelligence file among them, come from the one
+      # shared copy of the assets that common-ci's Nightly Shared Assets
+      # workflow downloads each day. So no example downloads one.
       - name: Put the fetched data files in place
         uses: ./.github/actions/fetched-data-files
         with:
