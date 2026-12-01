@@ -310,5 +310,17 @@
     ],
     "Publish": true,
     "FirstVersion": "4.6.4"
+  },
+  {
+    "Name": "fiftyone-agent-signature",
+    "Path": "agent-signature",
+    "ExtraPaths": ["Cargo.toml"],
+    "DependsOn": [
+      "fiftyone-caching",
+      "fiftyone-pipeline-core",
+      "fiftyone-pipeline-engines"
+    ],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
   }
 ]
