@@ -229,7 +229,7 @@ AfterAll {
 Describe 'ci/check-packages.ps1' {
     It 'passes on this repository' {
         $result = Invoke-Check $script:Root
-        $result.Output | Should -BeLike '*matches the 26 crates*'
+        $result.Output | Should -BeLike '*matches the 28 crates*'
         $result.Failed | Should -BeFalse
     }
 
@@ -383,7 +383,9 @@ Describe 'The release plan of the crates' {
             'fiftyone-ip-intelligence-sys', 'fiftyone-native',
             'fiftyone-device-detection-onpremise',
             'fiftyone-ip-intelligence-onpremise', 'fiftyone-ip-intelligence',
-            'fiftyone-device-detection')
+            'fiftyone-device-detection',
+            'fiftyone-device-detection-property-keyed',
+            'fiftyone-device-detection-robots-txt')
         $sys = @($plan | Where-Object Name -like '*-sys')
         $sys.Count | Should -Be 3
         foreach ($reason in $sys.Reason) {
@@ -405,7 +407,9 @@ Describe 'The release plan of the crates' {
             'fiftyone-ip-intelligence-sys', 'fiftyone-native',
             'fiftyone-device-detection-onpremise',
             'fiftyone-ip-intelligence-onpremise', 'fiftyone-ip-intelligence',
-            'fiftyone-device-detection')
+            'fiftyone-device-detection',
+            'fiftyone-device-detection-property-keyed',
+            'fiftyone-device-detection-robots-txt')
 
         git -C $script:Repo reset --quiet --hard $script:Start
         Add-Change $script:Repo @('ci/copy-owid-source.ps1')
@@ -427,7 +431,7 @@ Describe 'The release plan of the crates' {
         git -C $script:Repo tag '4.5.19'
         try {
             { Get-Plan $script:Repo } | Should -Throw ('*repository tag 4.5.19 is ' +
-                'above*of 26 crate(s)*ci/start-crate-tags.ps1 -Push*')
+                'above*of 28 crate(s)*ci/start-crate-tags.ps1 -Push*')
         } finally {
             git -C $script:Repo tag -d '4.5.19'
         }
@@ -516,8 +520,8 @@ Describe 'The release plan of the crates' {
     }
 
     It 'plans a crate with no tag at its FirstVersion, with every crate depending on it' {
-        $first = $script:Packages | Where-Object { $_.FirstVersion }
-        $first.Name | Should -Be 'fiftyone-fodid-core'
+        $first = $script:Packages | Where-Object Name -eq 'fiftyone-fodid-core'
+        $first.FirstVersion | Should -Not -BeNullOrEmpty
         git -C $script:Repo tag -d 'fiftyone-fodid-core/4.5.18'
         try {
             Add-Commit $script:Repo
@@ -834,9 +838,13 @@ Describe 'ci/start-crate-tags.ps1' {
         $repo = New-PlanRepo -RepositoryTag
         $output = (& $script:Script -RepoPath $repo -Registry (New-Registry)) -join "`n"
 
+        # New-Registry leaves out every crate with a FirstVersion.
+        $first = @($script:Packages | Where-Object FirstVersion)
         $tags = Get-CrateTags $repo
-        $tags.Count | Should -Be ($script:Names.Count - 1)
-        $tags | Should -Not -Contain 'fiftyone-fodid-core/4.5.18'
+        $tags.Count | Should -Be ($script:Names.Count - $first.Count)
+        foreach ($name in $first.Name) {
+            $tags | Should -Not -Contain "$name/4.5.18"
+        }
         $tags | Should -Contain 'fodid/4.5.18'
         $output | Should -BeLike '*fiftyone-fodid-core is not on crates.io*FirstVersion 4.5.19*'
         $output | Should -BeLike '*git push --atomic origin refs/tags/*'
@@ -869,7 +877,9 @@ Describe 'ci/start-crate-tags.ps1' {
         git -C $repo tag '4.5.19'
         (Get-CratesBehindRelease $repo).Crates.Count | Should -Be $script:Names.Count
         $registry = New-Registry '4.5.19'
-        $registry['fiftyone-fodid-core'] = New-CrateRecord '4.5.19'
+        foreach ($package in ($script:Packages | Where-Object FirstVersion)) {
+            $registry[$package.Name] = New-CrateRecord '4.5.19'
+        }
         $null = & $script:Script -RepoPath $repo -Registry $registry
 
         $tags = Get-CrateTags $repo
@@ -887,7 +897,9 @@ Describe 'ci/start-crate-tags.ps1' {
         git -C $repo tag '4.5.19'
         git -C $repo tag 'fodid/4.5.20'
         $registry = New-Registry '4.5.19'
-        $registry['fiftyone-fodid-core'] = New-CrateRecord '4.5.19'
+        foreach ($package in ($script:Packages | Where-Object FirstVersion)) {
+            $registry[$package.Name] = New-CrateRecord '4.5.19'
+        }
         $output = [Collections.Generic.List[string]]::new()
         { & $script:Script -RepoPath $repo -Registry $registry |
             ForEach-Object { $output.Add("$_") } } | Should -Throw '*Nothing is tagged*'
@@ -1002,7 +1014,9 @@ Describe 'ci/publish-planned-crates.ps1' {
 
     It 'publishes every crate of the plan when crates.io has them all' {
         $registry = New-Registry
-        $registry['fiftyone-fodid-core'] = New-CrateRecord '4.5.19'
+        foreach ($package in ($script:Packages | Where-Object FirstVersion)) {
+            $registry[$package.Name] = New-CrateRecord '4.5.19'
+        }
         $result = Invoke-Publish (Write-PublishPlan $script:Order) $registry -DryRun
         $result.Failure | Should -BeNullOrEmpty
         $result.Output | Should -BeLike "Dry run, would publish $($script:Order.Count) crate(s)*"
