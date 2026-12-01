@@ -684,13 +684,15 @@ fn its_element_data_is_read_only_once_processed() {
     }
 }
 
-// HumanConfidence's values are High, Medium, Low and Unknown. On a request
-// with no sealed result, any other text the cloud gives is not its value.
+// HumanConfidence's values are High, Medium and Low. On a request with no
+// sealed result, any other text the cloud gives, Unknown included, is not
+// its value.
 
 #[test]
 fn a_human_confidence_the_property_cannot_have_gives_the_missing_property_reason() {
     for (case, value) in [
         ("a fresh sealed value", format!("\"{SEALED}\"")),
+        ("Unknown", "\"Unknown\"".to_owned()),
         ("the wrong case", "\"high\"".to_owned()),
         ("an empty string", "\"\"".to_owned()),
         ("a number", "3".to_owned()),
@@ -720,7 +722,7 @@ fn a_human_confidence_the_property_cannot_have_gives_the_missing_property_reason
 
 #[test]
 fn each_value_human_confidence_can_have_passes_through() {
-    for word in ["High", "Medium", "Low", "Unknown"] {
+    for word in ["High", "Medium", "Low"] {
         let cloud = Cloud::answering(&format!(r#"{{"derived":{{"humanconfidence":"{word}"}}}}"#));
         let engine = request_engine(&cloud, Some(&["HumanConfidence"]));
         let data = process(&pipeline(&engine), &[]);

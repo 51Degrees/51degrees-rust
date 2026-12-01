@@ -91,8 +91,8 @@ impl DerivedData {
         }
     }
 
-    /// The `HumanConfidence` Property: `High`, `Medium`, `Low` or `Unknown`,
-    /// or no value with the message that says why.
+    /// The `HumanConfidence` Property: `High`, `Medium` or `Low`, or no
+    /// value with the message that says why.
     pub fn human_confidence(&self) -> AspectPropertyValue<String> {
         self.string(HUMAN_CONFIDENCE)
     }
@@ -440,8 +440,9 @@ fn without_request_engine(sealed: Option<SealedHumanConfidence>) -> DerivedData 
     derived
 }
 
-/// The values HumanConfidence can have, matched exactly.
-const HUMAN_CONFIDENCE_VALUES: [&str; 4] = ["High", "Medium", "Low", "Unknown"];
+/// The values HumanConfidence can have, matched exactly. `Unknown` is not
+/// one of them.
+const HUMAN_CONFIDENCE_VALUES: [&str; 3] = ["High", "Medium", "Low"];
 
 /// Whether `value` is one the Property `name` can have. HumanConfidence is
 /// only ever one of [`HUMAN_CONFIDENCE_VALUES`], so other text, such as a
