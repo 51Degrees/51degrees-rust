@@ -1138,9 +1138,19 @@ fn made_for_one_visitor(json: &str) -> bool {
         .and_then(|s| member(&s, BROWSER_TESTS_PROPERTY))
         .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()));
     let sealed = section(HUMAN_CONFIDENCE_SECTION)
-        .and_then(|s| member(&s, HUMAN_CONFIDENCE_SOURCE_PROPERTY))
-        .is_some_and(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("active")));
+        .and_then(|s| member(&s, HUMAN_CONFIDENCE_PROPERTY))
+        .is_some_and(|v| v.as_str().is_some_and(is_sealed_human_confidence));
     browser_tests || sealed
+}
+
+/// Whether a response's HumanConfidence is a sealed result, being text that
+/// is not blank and is not one of the Values `High`, `Medium` or `Low`. The
+/// route a call takes decides whether the service seals the Value, so
+/// HumanConfidenceSource, `Passive` or `Active` either way, says nothing
+/// about it.
+fn is_sealed_human_confidence(value: &str) -> bool {
+    !human_confidence::is_blank(value)
+        && human_confidence::HumanConfidence::from_response(Some(value)).is_none()
 }
 
 /// The response member that carries the browser tests, and the property in
@@ -1149,9 +1159,9 @@ const BROWSER_TESTS_SECTION: &str = "browserderived";
 const BROWSER_TESTS_PROPERTY: &str = "browsertestsjavascript";
 
 /// The response member that carries Human Confidence, and the property in it
-/// that says the value is a sealed result worked out from the browser tests.
+/// that holds the Value, or the sealed result where the service sealed it.
 const HUMAN_CONFIDENCE_SECTION: &str = "derived";
-const HUMAN_CONFIDENCE_SOURCE_PROPERTY: &str = "humanconfidencesource";
+const HUMAN_CONFIDENCE_PROPERTY: &str = "humanconfidence";
 
 /// The base endpoint from `_51DEGREES_CLOUD_ENDPOINT`, whatever it is set
 /// to, an empty value included.
@@ -3151,10 +3161,22 @@ mod tests {
         assert!(made_for_one_visitor(
             r#"{"derived":{"humanconfidence":"sealed","humanconfidencesource":"Active"}}"#
         ));
+        assert!(made_for_one_visitor(
+            r#"{"Derived":{"HumanConfidence":"sealed","HumanConfidenceSource":"Passive"}}"#
+        ));
         assert!(made_for_one_visitor(r#"{"fodid":{"idprobglobal":"x"}}"#));
         assert!(made_for_one_visitor("not json"));
         assert!(!made_for_one_visitor(
             r#"{"derived":{"humanconfidence":"Medium","humanconfidencesource":"Passive"}}"#
+        ));
+        assert!(!made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#
+        ));
+        assert!(!made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"none"}}"#
+        ));
+        assert!(!made_for_one_visitor(
+            r#"{"derived":{"humanconfidence":" "}}"#
         ));
         assert!(!made_for_one_visitor(
             r#"{"browserderived":{"browsertestsjavascript":"","browsertestsjavascriptnullreason":"off"}}"#
