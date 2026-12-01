@@ -6,10 +6,11 @@ name: Comparison with .NET
 #
 # The lite job uses the free data files that the data repository inside cxx,
 # at cxx/data, links, restored as pull-request.yml restores them. The
-# enterprise job uses the Enterprise files, fetched with the license key
-# when it is available to the run, and is skipped with a warning when it is
-# not. Both jobs give the tests and the programs the data files as
-# _51DEGREES_DD_PATH and _51DEGREES_IPI_PATH.
+# enterprise job uses the Enterprise files from the one shared copy that
+# common-ci's Nightly Shared Assets workflow downloads each day, decrypted
+# with CACHE_ENCRYPTION_KEY when it is available to the run, and is skipped
+# with a warning when it is not. Both jobs give the tests and the programs
+# the data files as _51DEGREES_DD_PATH and _51DEGREES_IPI_PATH.
 
 on:
   push:
@@ -54,9 +55,9 @@ jobs:
         with:
           submodules: recursive
 
-      # As in pull-request.yml, the Lite files come from the assets common-ci
-      # fetches and keeps in the Actions cache for the day, never from the
-      # data repository's links. A file that is missing fails the job here.
+      # As in pull-request.yml, the Lite files come from the one shared copy
+      # of the assets, never from the data repository's links. A file that is
+      # missing fails the job here.
       - name: Put the fetched Lite data files in place
         if: matrix.data == 'lite'
         uses: ./.github/actions/fetched-data-files
@@ -78,25 +79,26 @@ jobs:
           echo "_51DEGREES_IPI_PATH=${GITHUB_WORKSPACE}/cxx/data/ip-intelligence/51Degrees-IPIV4AsnIpiV41.ipi" >> "$GITHUB_ENV"
           echo "_51DEGREES_RUN=true" >> "$GITHUB_ENV"
 
-      - name: Check the license key is available
+      - name: Check the key of the shared copy is available
         if: matrix.data == 'enterprise'
         env:
-          LICENSE_KEY_V4TAC_IPIV4ENTERPRISE: ${{ secrets.LICENSE_KEY_V4TAC_IPIV4ENTERPRISE }}
+          CACHE_ENCRYPTION_KEY: ${{ secrets.CACHE_ENCRYPTION_KEY }}
         run: |
-          if [ -n "$LICENSE_KEY_V4TAC_IPIV4ENTERPRISE" ]; then
+          if [ -n "$CACHE_ENCRYPTION_KEY" ]; then
             echo "_51DEGREES_RUN=true" >> "$GITHUB_ENV"
           else
-            echo "::warning title=No license key::LICENSE_KEY_V4TAC_IPIV4ENTERPRISE is not available, so the Enterprise comparison is skipped."
+            echo "::warning title=No key::CACHE_ENCRYPTION_KEY is not available, so the Enterprise comparison is skipped."
             echo "_51DEGREES_RUN=false" >> "$GITHUB_ENV"
           fi
 
-      # The licensed files are downloaded for each run, and the step is not
-      # asked to keep them in the Actions cache.
-      - name: Fetch the Enterprise data files
+      # The licensed files come from the one shared copy that common-ci's
+      # Nightly Shared Assets workflow downloads each day, decrypted with
+      # CACHE_ENCRYPTION_KEY.
+      - name: Restore the Enterprise data files
         if: matrix.data == 'enterprise' && env._51DEGREES_RUN == 'true'
         uses: 51Degrees/common-ci/actions/fetch-assets@main
         env:
-          _51DEGREES_LICENSE_KEY: ${{ secrets.LICENSE_KEY_V4TAC_IPIV4ENTERPRISE }}
+          CACHE_ENCRYPTION_KEY: ${{ secrets.CACHE_ENCRYPTION_KEY }}
         with:
           assets: |
             TAC-HashV41.hash

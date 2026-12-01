@@ -69,8 +69,9 @@ jobs:
         run: ./ci/copy-owid-source.ps1
       # The data repository holds a link for each data file rather than the
       # file. As in pull-request.yml, nothing here follows those links. The
-      # files come from the assets common-ci fetches and keeps in the Actions
-      # cache for the day, the Lite IP Intelligence file among them, which
+      # files come from the one shared copy of the assets that common-ci's
+      # Nightly Shared Assets workflow downloads each day, the Lite IP
+      # Intelligence file among them, which
       # the examples run at the end read. A file that is missing fails the
       # job here, because the examples' tests would skip without it.
       - name: Put the fetched data files in place
@@ -270,15 +271,15 @@ jobs:
       # Anywhere else a missing key is an error, because a run that skips
       # has checked nothing. The cloud example needs the resource key, from
       # the organization secret _51DEGREES_RESOURCE_KEY_BESPOKE. The
-      # on-premise example needs the TAC file, which comes from the
-      # Distributor with the license key, from the organization secret
-      # LICENSE_KEY_V4TAC_IPIV4ENTERPRISE.
+      # on-premise example needs the TAC file, which comes from the shared
+      # copy of the assets, decrypted with the organization secret
+      # CACHE_ENCRYPTION_KEY.
       - name: Check the keys are available
         id: secrets
         shell: pwsh
         env:
           _51DEGREES_RESOURCE_KEY_BESPOKE: ${{ matrix.mode == 'cloud' && secrets._51DEGREES_RESOURCE_KEY_BESPOKE || '' }}
-          LICENSE_KEY_V4TAC_IPIV4ENTERPRISE: ${{ matrix.mode == 'onpremise' && secrets.LICENSE_KEY_V4TAC_IPIV4ENTERPRISE || '' }}
+          CACHE_ENCRYPTION_KEY: ${{ matrix.mode == 'onpremise' && secrets.CACHE_ENCRYPTION_KEY || '' }}
           _51DEGREES_FROM_FORK: ${{ github.event.pull_request.head.repo.fork == true }}
           _51DEGREES_MODE: ${{ matrix.mode }}
         run: |
@@ -286,8 +287,8 @@ jobs:
           if ($env:_51DEGREES_MODE -eq 'cloud' -and -not $env:_51DEGREES_RESOURCE_KEY_BESPOKE) {
             $missing += '_51DEGREES_RESOURCE_KEY_BESPOKE'
           }
-          if ($env:_51DEGREES_MODE -eq 'onpremise' -and -not $env:LICENSE_KEY_V4TAC_IPIV4ENTERPRISE) {
-            $missing += 'LICENSE_KEY_V4TAC_IPIV4ENTERPRISE'
+          if ($env:_51DEGREES_MODE -eq 'onpremise' -and -not $env:CACHE_ENCRYPTION_KEY) {
+            $missing += 'CACHE_ENCRYPTION_KEY'
           }
           if (-not $missing) {
             'run=true' >> $env:GITHUB_OUTPUT
@@ -301,15 +302,14 @@ jobs:
           }
           Write-Host "::error title=Missing keys::$list not available to this workflow."
           exit 1
-      # The same shared step every other repository uses to fetch data files.
-      # It downloads with _51DEGREES_LICENSE_KEY from the environment, set
-      # here from LICENSE_KEY_V4TAC_IPIV4ENTERPRISE. The file is licensed, so
-      # the step is not asked to keep it in the Actions cache.
-      - name: Fetch the TAC data file
+      # The same shared step every other repository uses, which restores the
+      # file from the one shared copy that common-ci's Nightly Shared Assets
+      # workflow downloads each day, decrypting it with CACHE_ENCRYPTION_KEY.
+      - name: Restore the TAC data file
         if: matrix.mode == 'onpremise' && steps.secrets.outputs.run == 'true'
         uses: 51Degrees/common-ci/actions/fetch-assets@main
         env:
-          _51DEGREES_LICENSE_KEY: ${{ secrets.LICENSE_KEY_V4TAC_IPIV4ENTERPRISE }}
+          CACHE_ENCRYPTION_KEY: ${{ secrets.CACHE_ENCRYPTION_KEY }}
         with:
           assets: TAC-HashV41.hash
       # The script starts the cloud example with the key as the name the
