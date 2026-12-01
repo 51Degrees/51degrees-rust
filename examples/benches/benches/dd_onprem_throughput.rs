@@ -30,8 +30,7 @@ use std::sync::Arc;
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionPipelineBuilder, Evidence, PerformanceProfile, Pipeline,
-    DEVICE_DATA_KEY,
+    DeviceDetectionPipelineBuilder, Evidence, PerformanceProfile, Pipeline, DEVICE_DATA_KEY,
 };
 
 /// The relative path to the evidence file in the data repository inside the

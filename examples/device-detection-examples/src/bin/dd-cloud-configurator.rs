@@ -32,7 +32,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use fiftyone_device_detection::{
-    CloudRequestEngine, DeviceData, DeviceDetectionCloudEngine, Pipeline, DEVICE_DATA_KEY,
+    CloudRequestEngine, DeviceDetectionCloudEngine, Pipeline, DEVICE_DATA_KEY,
 };
 use fiftyone_pipeline_core::{Evidence, FlowElement};
 

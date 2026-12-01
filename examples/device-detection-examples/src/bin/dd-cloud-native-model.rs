@@ -224,7 +224,7 @@ mod tests {
  * pipeline carries a `HardwareProfileCloudEngine` (the same engine the TAC
  * example uses; the two are the two use-cases of the hardware-profile lookup),
  * which parses the cloud response's `hardware.profiles` array into a
- * `MultiDeviceData`. The example reads the matches back through
+ * `MultiDeviceDataCloud`. The example reads the matches back through
  * `HARDWARE_DATA_KEY` and prints each as a `Vendor Name (Model)` line.
  *
  * The native model name is an input-only value: it is supplied as

@@ -33,7 +33,7 @@
 //! call to the 51Degrees cloud per flow data and stores the raw JSON response
 //! under the `cloud` data key. [`DeviceDetectionCloudEngine`] then reads that
 //! JSON, slices out the `device` member, and turns it into a
-//! [`DeviceDataBase`], which it stores under [`DEVICE_DATA_KEY`].
+//! [`DeviceDataCloud`], which [`DEVICE_DATA_KEY`] reads.
 //! It consumes no evidence of its own, so it must sit *after* a cloud request
 //! engine in the pipeline.
 //!
@@ -43,19 +43,19 @@
 //! covers the lookups where one input parameter matches *several* device
 //! profiles: a Type Allocation Code (`query.tac`) or a native model name
 //! (`query.nativemodel`). It slices the response's `hardware.profiles` array and
-//! turns each entry into a [`DeviceDataBase`], collecting them into a
-//! [`MultiDeviceData`] stored under [`HARDWARE_DATA_KEY`]. Each profile is read
+//! turns each entry into a [`DeviceDataCloud`], collecting them into a
+//! [`MultiDeviceDataCloud`], which [`HARDWARE_DATA_KEY`] reads. Each profile is read
 //! through the same [`DeviceData`] accessors as a single-device result. It
 //! needs a resource key with the
 //! hardware-profile-lookup product.
 //!
 //! ## Interface compatibility with the on-premise engine
 //!
-//! The engine produces the same concrete element-data type, under the same
-//! [`TypedKey`](fiftyone_pipeline_core::TypedKey), as the on-premise Hash engine:
-//! a [`DeviceDataBase`] under [`DEVICE_DATA_KEY`] (data
-//! key string `"device"`). A consuming application reads the result through that
-//! key, or through the shared [`DeviceData`] typed accessors,
+//! The engine's [`DeviceDataCloud`] implements the same [`DeviceData`] typed
+//! accessors as the on-premise Hash engine's [`DeviceDataBase`], and both are
+//! stored under the data key string `"device"`, which [`DEVICE_DATA_KEY`]
+//! reads as `&dyn DeviceData` whichever engine ran. A consuming application
+//! reads the result through that key and the shared accessors,
 //! and can swap a cloud engine for an on-premise one (or the reverse) without
 //! touching its result-reading code. The shared model lives in the
 //! `fiftyone-device-detection-shared` crate precisely so both engines depend on
@@ -119,7 +119,7 @@
 //! use fiftyone_pipeline_core::{Evidence, Pipeline};
 //! use fiftyone_cloud_request_engine::CloudRequestEngine;
 //! use fiftyone_device_detection_cloud::DeviceDetectionCloudEngine;
-//! use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+//! use fiftyone_device_detection_shared::DEVICE_DATA_KEY;
 //!
 //! let request_engine = Arc::new(
 //!     CloudRequestEngine::builder()
@@ -165,10 +165,13 @@ pub use hardware_engine::{HardwareProfileCloudEngine, HardwareProfileCloudEngine
 // the result types and key to hand without a separate dependency line. These are
 // the same items the on-premise engine surfaces, which is what makes the engines
 // swappable.
-pub use fiftyone_device_detection_shared::{DeviceData, DeviceDataBase, DEVICE_DATA_KEY};
-
-// The hardware-profile lookup's result type and key live in the shared model
-// too, so the on-premise TAC and Native engines add to the same data.
 pub use fiftyone_device_detection_shared::{
-    MultiDeviceData, HARDWARE_DATA_KEY, HARDWARE_ELEMENT_DATA_KEY,
+    DeviceData, DeviceDataBase, DeviceDataCloud, DEVICE_DATA_KEY,
+};
+
+// The hardware-profile lookup's result types and key live in the shared model
+// too, so one key reads the cloud and on-premise lookups' results.
+pub use fiftyone_device_detection_shared::{
+    MultiDeviceData, MultiDeviceDataCloud, MultiProfileData, HARDWARE_DATA_KEY,
+    HARDWARE_ELEMENT_DATA_KEY,
 };

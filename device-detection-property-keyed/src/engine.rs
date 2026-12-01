@@ -99,10 +99,10 @@ impl Validation {
 /// [`TacEngineBuilder`] builds the engine for `TAC`, the first eight digits
 /// of a mobile device's IMEI, and [`NativeEngineBuilder`] the engine for
 /// `NativeModel`, the model name a device's own operating system reports.
-/// Both write a [`MultiDeviceData`] under
-/// [`HARDWARE_DATA_KEY`](fiftyone_device_detection_shared::HARDWARE_DATA_KEY),
-/// so when both are in one pipeline the second adds its profiles after the
-/// first's. [`PropertyKeyedDeviceEngineBuilder`] builds one for any other
+/// Both write a [`MultiDeviceData`] under the data key `hardware`, which
+/// [`HARDWARE_DATA_KEY`](fiftyone_device_detection_shared::HARDWARE_DATA_KEY)
+/// reads, so when both are in one pipeline the second adds its profiles after
+/// the first's. [`PropertyKeyedDeviceEngineBuilder`] builds one for any other
 /// property.
 ///
 /// Add the engine after a [`DeviceDetectionOnPremiseEngine`]. When the

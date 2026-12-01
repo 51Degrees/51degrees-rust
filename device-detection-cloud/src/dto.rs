@@ -20,7 +20,7 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! Mapping the cloud `device` JSON object into a [`DeviceDataBase`].
+//! Mapping the cloud `device` JSON object into a [`DeviceDataCloud`].
 //!
 //! The cloud service returns a single JSON document whose `device` member holds
 //! the device-detection result. Each property appears as a flat entry, for
@@ -29,8 +29,9 @@
 //! named `<property>nullreason` that explains why, for example
 //! `"hardwarevendor": null, "hardwarevendornullreason": "No matching profiles"`.
 //!
-//! [`map_device_object`] turns that object into a [`DeviceDataBase`], the same
-//! concrete type the on-premise engine populates, so the two engines are
+//! [`map_device_object`] turns that object into a [`DeviceDataCloud`], which
+//! implements the same [`DeviceData`](fiftyone_device_detection_shared::DeviceData)
+//! accessors as the on-premise engine's data, so the two engines are
 //! interface-compatible (see the [crate documentation](crate)).
 //!
 //! ## How a value becomes a typed [`PropertyValue`]
@@ -45,14 +46,14 @@
 //! - an array of scalars becomes [`PropertyValue::StringList`] (each element
 //!   stringified).
 //!
-//! The shared [`DeviceDataBase`] typed accessors read these back and coerce them
+//! The shared [`DeviceDataCloud`] typed accessors read these back and coerce them
 //! as needed (for example a one-element list is accepted for a scalar list
 //! accessor), so a caller sees the same shape whichever engine ran.
 //!
 //! ## No-value handling
 //!
 //! A `null` property is held with no value through
-//! [`DeviceDataBase::insert_no_value`], with the reason the shared Cloud
+//! [`DeviceDataCloud::insert_no_value`], with the reason the shared Cloud
 //! Aspect Engine processing in [`fiftyone_cloud_request_engine::aspect`]
 //! gives it, as step 4 of the
 //! [cloud aspect engine specification's processing](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-aspect-engine.md#processing)
@@ -62,11 +63,11 @@
 //! describes.
 
 use fiftyone_cloud_request_engine::aspect::{aspect_values, AspectValue};
-use fiftyone_device_detection_shared::DeviceDataBase;
+use fiftyone_device_detection_shared::DeviceDataCloud;
 use fiftyone_pipeline_core::PropertyValue;
 use serde_json::{Map, Value};
 
-/// Build a [`DeviceDataBase`] from the cloud `device` JSON object, or one
+/// Build a [`DeviceDataCloud`] from the cloud `device` JSON object, or one
 /// profile of the `hardware` object, through the shared Cloud Aspect Engine
 /// processing in [`fiftyone_cloud_request_engine::aspect`].
 ///
@@ -77,18 +78,18 @@ use serde_json::{Map, Value};
 /// sends them); the bag folds case, so the shared canonical accessors such as
 /// `IsMobile` still resolve them.
 ///
-/// Returns an empty [`DeviceDataBase`] if `device` is not a JSON object, which
+/// Returns an empty [`DeviceDataCloud`] if `device` is not a JSON object, which
 /// keeps a malformed or unexpected payload from panicking.
-pub(crate) fn map_device_object(device: &Value) -> DeviceDataBase {
+pub(crate) fn map_device_object(device: &Value) -> DeviceDataCloud {
     match device.as_object() {
         Some(object) => map_device_portion(object),
-        None => DeviceDataBase::new(),
+        None => DeviceDataCloud::new(),
     }
 }
 
 /// As [`map_device_object`], for an object already taken from the response.
-pub(crate) fn map_device_portion(object: &Map<String, Value>) -> DeviceDataBase {
-    let mut data = DeviceDataBase::new();
+pub(crate) fn map_device_portion(object: &Map<String, Value>) -> DeviceDataCloud {
+    let mut data = DeviceDataCloud::new();
     for (name, value) in aspect_values(object) {
         match value {
             AspectValue::NoValue(reason) => data.insert_no_value(name, reason),

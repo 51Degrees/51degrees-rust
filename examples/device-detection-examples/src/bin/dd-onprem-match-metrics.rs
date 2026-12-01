@@ -350,7 +350,7 @@ trait HardwareNameJoined {
     fn hardware_name_joined(&self) -> AspectPropertyValue<String>;
 }
 
-impl HardwareNameJoined for fiftyone_device_detection::DeviceDataBase {
+impl<D: DeviceData + ?Sized> HardwareNameJoined for D {
     fn hardware_name_joined(&self) -> AspectPropertyValue<String> {
         self.hardware_name().map(|names| names.join(", "))
     }

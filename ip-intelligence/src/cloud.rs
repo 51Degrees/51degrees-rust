@@ -187,7 +187,7 @@ mod tests {
         CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine, HttpMethod,
     };
     use fiftyone_ip_intelligence_cloud::IpIntelligenceCloudEngine;
-    use fiftyone_ip_intelligence_shared::{IpIntelligenceData, IP_DATA_KEY};
+    use fiftyone_ip_intelligence_shared::IP_DATA_KEY;
     use fiftyone_pipeline_core::{Evidence, Pipeline};
 
     use crate::IpIntelligencePipelineBuilder;

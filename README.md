@@ -206,9 +206,7 @@ documentation for what a key grants.
 ### Cloud Device Detection
 
 ```rust
-use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionPipelineBuilder, Evidence, DEVICE_DATA_KEY,
-};
+use fiftyone_device_detection::{DeviceDetectionPipelineBuilder, Evidence, DEVICE_DATA_KEY};
 
 let pipeline = DeviceDetectionPipelineBuilder::cloud("YOUR_RESOURCE_KEY").build()?;
 
@@ -253,9 +251,7 @@ Requires the `on-premise` feature (default-on) and a C toolchain.
 ### Cloud IP Intelligence
 
 ```rust
-use fiftyone_ip_intelligence::{
-    IpIntelligencePipelineBuilder, IpIntelligenceData, Evidence, IP_DATA_KEY,
-};
+use fiftyone_ip_intelligence::{IpIntelligencePipelineBuilder, Evidence, IP_DATA_KEY};
 
 let pipeline = IpIntelligencePipelineBuilder::cloud("YOUR_RESOURCE_KEY").build()?;
 

@@ -152,7 +152,7 @@ fn lookup(
     let mut data =
         pipeline.create_flow_data_with(Evidence::builder().add("query.client-ip", ip).build());
     data.process().expect("processing succeeds");
-    data.get(IP_DATA_KEY)
+    data.get(IpIntelligenceOnPremiseEngine::DATA_KEY)
         .expect("ip intelligence data was produced")
         .clone()
 }
@@ -701,7 +701,9 @@ fn its_element_data_is_read_only_once_processed() {
         "no data under '{}'",
         IP_DATA_KEY.name()
     );
-    match data.get_or_add(IP_DATA_KEY, || unreachable!("the element added its data")) {
+    match data.get_or_add(IpIntelligenceOnPremiseEngine::DATA_KEY, || {
+        unreachable!("the element added its data")
+    }) {
         Err(fiftyone_pipeline_core::Error::PipelineConfiguration { message }) => {
             assert!(message.contains("cannot be written"), "{message}")
         }

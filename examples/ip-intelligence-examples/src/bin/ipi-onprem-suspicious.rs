@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use fiftyone_ip_intelligence::{
-    IpIntelligenceDataBase, IpIntelligencePipelineBuilder, PerformanceProfile, IP_DATA_KEY,
+    IpIntelligenceData, IpIntelligencePipelineBuilder, PerformanceProfile, IP_DATA_KEY,
 };
 use fiftyone_pipeline_core::{Evidence, Pipeline};
 
@@ -277,7 +277,7 @@ fn shown(name: &str, value: String, available: &[String]) -> String {
 }
 
 /// Read a plain string property, or `(no value)` when it has none.
-fn plain_string(ip_data: &IpIntelligenceDataBase, name: &str) -> String {
+fn plain_string(ip_data: &dyn IpIntelligenceData, name: &str) -> String {
     ip_data
         .string(name)
         .value()
@@ -316,7 +316,7 @@ fn is_suspicious(inputs: &SuspiciousInputs) -> bool {
 /// Read a property as text, being its plain string value, or otherwise the most
 /// probable candidate of a weighted list. `None` when the property had no value
 /// (for example because the data tier does not carry it).
-fn top_string(ip_data: &IpIntelligenceDataBase, name: &str) -> Option<String> {
+fn top_string(ip_data: &dyn IpIntelligenceData, name: &str) -> Option<String> {
     ip_data.string(name).value().ok().cloned().or_else(|| {
         ip_data
             .weighted_string(name)
@@ -329,7 +329,7 @@ fn top_string(ip_data: &IpIntelligenceDataBase, name: &str) -> Option<String> {
 /// Read a property as an integer, being its plain integer value, or otherwise
 /// [`top_string`] parsed to an `i64`, tolerating a trailing fractional part.
 /// Returns `0` when the property had no value or did not parse.
-fn top_integer(ip_data: &IpIntelligenceDataBase, name: &str) -> i64 {
+fn top_integer(ip_data: &dyn IpIntelligenceData, name: &str) -> i64 {
     if let Ok(value) = ip_data.integer(name).value() {
         return i64::from(*value);
     }
@@ -349,7 +349,7 @@ fn top_integer(ip_data: &IpIntelligenceDataBase, name: &str) -> i64 {
 /// Read a property as a boolean, being its plain boolean value, or otherwise
 /// [`top_string`] read as `True`/`False` (or `1`/`0`), the spellings the native
 /// side renders. Returns `false` when the property had no value.
-fn top_bool(ip_data: &IpIntelligenceDataBase, name: &str) -> bool {
+fn top_bool(ip_data: &dyn IpIntelligenceData, name: &str) -> bool {
     if let Ok(value) = ip_data.boolean(name).value() {
         return *value;
     }
@@ -448,7 +448,7 @@ mod tests {
     /// plain string, which a weighted read alone missed.
     #[test]
     fn inputs_are_read_as_stored() {
-        use fiftyone_ip_intelligence::{WeightedValue, IP_DATA_KEY_NAME};
+        use fiftyone_ip_intelligence::{IpIntelligenceDataBase, WeightedValue, IP_DATA_KEY_NAME};
 
         let mut plain = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME);
         plain.set_string("RegisteredCountry", "GB");

@@ -40,7 +40,6 @@ use std::time::Instant;
 use anyhow::Context;
 use fiftyone_ip_intelligence::{IpIntelligencePipelineBuilder, PerformanceProfile, IP_DATA_KEY};
 use fiftyone_pipeline_core::{Evidence, Pipeline};
-use fiftyone_pipeline_engines::AspectData;
 
 /// Where to ask about a copy of the Enterprise data file.
 const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-onprem-metrics.rs&utm_term=enterprise-data-file";

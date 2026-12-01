@@ -24,7 +24,8 @@
 //! before the group, from several threads at once, two by name and one by
 //! type. Device data reads its values from the engine's results, and reading
 //! a value writes into them, so it is not `Sync`, and the reads that need no
-//! `unsafe` do not give it to an element of the group. The elements read it
+//! `unsafe` (`get`, `get_str`, `get_from_element` and
+//! `get_evidence_or_property`) do not give it to an element of the group. The elements read it
 //! with the reads that are `unsafe`, and are responsible for the thread
 //! safety of those reads, as the parallel processing specification says, so
 //! they share a lock of their own and hold it while they read. The group
@@ -34,7 +35,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use fiftyone_device_detection_onpremise::DeviceDetectionOnPremiseEngineBuilder;
+use fiftyone_device_detection_onpremise::{
+    DeviceDetectionOnPremiseEngine, DeviceDetectionOnPremiseEngineBuilder,
+};
 use fiftyone_device_detection_shared::DEVICE_DATA_KEY;
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{
@@ -77,6 +80,7 @@ fn read_all(data: &dyn ElementData) -> Answers {
 struct Reader {
     key: &'static str,
     typed: bool,
+    engine: Arc<DeviceDetectionOnPremiseEngine>,
     /// The lock every reader of the device data in the group shares, and
     /// holds while it reads, so that no two read the data at once.
     reading: Arc<Mutex<()>>,
@@ -85,10 +89,16 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(key: &'static str, typed: bool, reading: &Arc<Mutex<()>>) -> Arc<Self> {
+    fn new(
+        key: &'static str,
+        typed: bool,
+        engine: &Arc<DeviceDetectionOnPremiseEngine>,
+        reading: &Arc<Mutex<()>>,
+    ) -> Arc<Self> {
         Arc::new(Reader {
             key,
             typed,
+            engine: Arc::clone(engine),
             reading: Arc::clone(reading),
             filter: EvidenceKeyFilterWhitelist::default(),
             read: Mutex::new(None),
@@ -110,6 +120,19 @@ impl FlowElement for Reader {
         assert!(
             data.get(DEVICE_DATA_KEY).is_none(),
             "the device data is not Sync, so get does not give it"
+        );
+        assert!(
+            data.get(DeviceDetectionOnPremiseEngine::DATA_KEY).is_none(),
+            "nor through the engine's own key"
+        );
+        let engine: &dyn FlowElement = self.engine.as_ref();
+        assert!(
+            data.get_from_element(engine).is_none(),
+            "nor get_from_element"
+        );
+        assert!(
+            data.get_evidence_or_property("ismobile").is_err(),
+            "nor does get_evidence_or_property search it"
         );
         let _reading = self.reading.lock().unwrap();
         // SAFETY: every element of the group that reads the device data
@@ -171,11 +194,11 @@ fn group_members_read_the_device_data_from_before_the_group() {
         .build()
         .expect("the engine builds over the Lite file");
     let reading = Arc::new(Mutex::new(()));
-    let first = Reader::new("first", false, &reading);
-    let second = Reader::new("second", false, &reading);
-    let typed = Reader::new("typed", true, &reading);
+    let first = Reader::new("first", false, &engine, &reading);
+    let second = Reader::new("second", false, &engine, &reading);
+    let typed = Reader::new("typed", true, &engine, &reading);
     let pipeline = Pipeline::builder()
-        .add_element(engine)
+        .add_element(Arc::clone(&engine) as Arc<dyn FlowElement>)
         .add_parallel_elements(vec![
             Arc::clone(&first) as Arc<dyn FlowElement>,
             Arc::clone(&second) as Arc<dyn FlowElement>,

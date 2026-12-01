@@ -26,7 +26,7 @@
 //! These drive a real pipeline (cloud request engine followed by the
 //! hardware-profile cloud engine) against a fake HTTP transport, so no network is
 //! touched. A representative cloud `hardware.profiles` response is fed through and
-//! the resulting [`MultiDeviceData`] profiles are asserted on, proving the engine
+//! the resulting `MultiDeviceDataCloud` profiles are asserted on, proving the engine
 //! parses the multi-profile `hardware.profiles` shape, and the JSON builder
 //! writes them back in that shape.
 
@@ -34,8 +34,8 @@ use std::sync::Arc;
 
 use fiftyone_json_builder::{JsonBuilderElement, JSON_BUILDER_DATA_KEY};
 use fiftyone_pipeline_core::{
-    ElementData, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
-    Pipeline, PropertyMetaData, PropertyValue, PropertyValueType, Result as PipelineResult,
+    Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
+    PropertyMetaData, PropertyValue, PropertyValueType, Result as PipelineResult, TypedKey,
 };
 use fiftyone_pipeline_engines_fiftyone::SequenceElement;
 use serde_json::{json, Value};
@@ -44,7 +44,7 @@ use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine, HttpMethod,
 };
 use fiftyone_device_detection_cloud::{
-    DeviceData, DeviceDataBase, HardwareProfileCloudEngine, MultiDeviceData, HARDWARE_DATA_KEY,
+    DeviceDataBase, HardwareProfileCloudEngine, MultiDeviceData, HARDWARE_DATA_KEY,
     HARDWARE_ELEMENT_DATA_KEY,
 };
 use fiftyone_device_detection_shared::ProfileReader;
@@ -204,8 +204,11 @@ struct EarlierProfile {
 
 impl FlowElement for EarlierProfile {
     fn process(&self, data: &mut FlowData) -> PipelineResult<()> {
-        data.get_or_add(HARDWARE_DATA_KEY, MultiDeviceData::new)?
-            .push_profile_ids(Arc::new(EarlierReader), vec![12280]);
+        data.get_or_add(
+            TypedKey::new(HARDWARE_ELEMENT_DATA_KEY),
+            MultiDeviceData::new,
+        )?
+        .push_profile_ids(Arc::new(EarlierReader), vec![12280]);
         Ok(())
     }
 
@@ -468,7 +471,7 @@ fn its_element_data_is_read_only_once_processed() {
         "no data under '{}'",
         HARDWARE_DATA_KEY.name()
     );
-    match data.get_or_add(HARDWARE_DATA_KEY, || {
+    match data.get_or_add(HardwareProfileCloudEngine::DATA_KEY, || {
         unreachable!("the element added its data")
     }) {
         Err(fiftyone_pipeline_core::Error::PipelineConfiguration { message }) => {

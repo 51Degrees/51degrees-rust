@@ -45,8 +45,8 @@ use std::sync::Arc;
 use anyhow::{bail, Context, Result};
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDataBase, DeviceDetectionOnPremiseEngineBuilder, FlowElement,
-    PerformanceProfile, Pipeline, DEVICE_ELEMENT_DATA_KEY, HARDWARE_ELEMENT_DATA_KEY,
+    DeviceData, DeviceDetectionOnPremiseEngineBuilder, FlowElement, PerformanceProfile, Pipeline,
+    DEVICE_ELEMENT_DATA_KEY, HARDWARE_ELEMENT_DATA_KEY,
 };
 use fiftyone_pipeline_engines::OnPremiseAspectEngine;
 
@@ -99,7 +99,7 @@ pub const NO_VALUE: &str = "Unknown";
 ///
 /// Shared by the TAC and native-model cloud examples: a hardware-profile lookup
 /// returns a list of device profiles, and both examples list each one this way.
-pub fn profile_line(profile: &DeviceDataBase) -> String {
+pub fn profile_line(profile: &dyn DeviceData) -> String {
     let vendor = profile.hardware_vendor();
     let vendor = vendor.value().map(String::as_str).unwrap_or(NO_VALUE);
 

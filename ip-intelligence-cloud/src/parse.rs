@@ -20,7 +20,7 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! Turns the cloud JSON for the `ip` aspect into an [`IpIntelligenceDataBase`].
+//! Turns the cloud JSON for the `ip` aspect into an [`IpIntelligenceDataCloud`].
 //!
 //! The cloud response is one JSON object per aspect under a top-level key, so
 //! the engine hands this module the value of the `ip` member. That value is an
@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 
 use fiftyone_cloud_request_engine::aspect::{is_reason_entry, null_reason};
-use fiftyone_ip_intelligence_shared::IpIntelligenceDataBase;
+use fiftyone_ip_intelligence_shared::IpIntelligenceDataCloud;
 use fiftyone_pipeline_core::{round_angle, WeightedValue};
 use serde_json::Value;
 
@@ -151,7 +151,7 @@ impl ValueKind {
 /// [`null_reason`], from either a `<name>nullreason` sibling or the
 /// `nullValueReasons` object.
 pub(crate) fn populate_from_aspect(
-    data: &mut IpIntelligenceDataBase,
+    data: &mut IpIntelligenceDataCloud,
     aspect: &serde_json::Map<String, Value>,
     kinds: &HashMap<String, ValueKind>,
 ) {
@@ -306,7 +306,7 @@ fn wkt_text(value: &Value) -> Option<String> {
 /// the value is still surfaced through the dynamic bag. A float is given to 3
 /// decimal places by [`round_angle`], because the IP Intelligence floats are
 /// the latitude and the longitude.
-fn insert_plain(data: &mut IpIntelligenceDataBase, name: &str, kind: ValueKind, value: &Value) {
+fn insert_plain(data: &mut IpIntelligenceDataCloud, name: &str, kind: ValueKind, value: &Value) {
     match kind {
         ValueKind::String => data.set_string(name, value_to_string(value)),
         ValueKind::Integer => match value_to_i64(value) {
@@ -337,7 +337,12 @@ fn insert_plain(data: &mut IpIntelligenceDataBase, name: &str, kind: ValueKind, 
 }
 
 /// Record a no-value for `name` of the given kind, with `reason` as its message.
-fn insert_no_value(data: &mut IpIntelligenceDataBase, name: &str, kind: ValueKind, reason: String) {
+fn insert_no_value(
+    data: &mut IpIntelligenceDataCloud,
+    name: &str,
+    kind: ValueKind,
+    reason: String,
+) {
     match kind {
         ValueKind::String => data.set_string_no_value(name, reason),
         ValueKind::Integer => data.set_integer_no_value(name, reason),
@@ -460,7 +465,7 @@ mod tests {
                 { "rawweighting": 60000, "value": "FR" }
             ] }"#,
         );
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &HashMap::new());
 
         let list = data
@@ -476,7 +481,7 @@ mod tests {
     #[test]
     fn parses_plain_string() {
         let map = aspect(r#"{ "Country": "United Kingdom" }"#);
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &HashMap::new());
         assert_eq!(
             data.string("Country").into_value().unwrap(),
@@ -493,7 +498,7 @@ mod tests {
         let mut kinds = HashMap::new();
         kinds.insert("areas".to_owned(), ValueKind::WktString);
         for kinds in [kinds, HashMap::new()] {
-            let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+            let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
             populate_from_aspect(&mut data, &map, &kinds);
             assert_eq!(data.areas().value().unwrap().as_str(), "POINT(2 4)");
             assert_eq!(
@@ -511,7 +516,7 @@ mod tests {
         let map = aspect(r#"{ "Areas": "POINT(2 4)" }"#);
         let mut kinds = HashMap::new();
         kinds.insert("areas".to_owned(), ValueKind::WktString);
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &kinds);
         assert_eq!(data.areas().value().unwrap().as_str(), "POINT(2 4)");
     }
@@ -521,7 +526,7 @@ mod tests {
         let map = aspect(r#"{ "Areas": null, "Areasnullreason": "No area for this range." }"#);
         let mut kinds = HashMap::new();
         kinds.insert("areas".to_owned(), ValueKind::WktString);
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &kinds);
         assert_eq!(
             data.areas().no_value_message(),
@@ -547,7 +552,7 @@ mod tests {
         kinds.insert("timezoneoffset".to_owned(), ValueKind::Integer);
         kinds.insert("latitude".to_owned(), ValueKind::Double);
 
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &kinds);
 
         assert_eq!(*data.integer("TimeZoneOffset").value().unwrap(), 60_i32);
@@ -568,7 +573,7 @@ mod tests {
         kinds.insert("latitude".to_owned(), ValueKind::Double);
         kinds.insert("longitude".to_owned(), ValueKind::Double);
 
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &kinds);
 
         assert_eq!(*data.float("Latitude").value().unwrap(), 18.543_f32);
@@ -587,7 +592,7 @@ mod tests {
         let mut kinds = HashMap::new();
         kinds.insert("registeredname".to_owned(), ValueKind::String);
 
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &kinds);
 
         let value = data.string("RegisteredName");
@@ -603,7 +608,7 @@ mod tests {
                 "nullValueReasons": { "CountryCode": "empty result" }
             }"#,
         );
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &HashMap::new());
 
         let value = data.string("CountryCode");
@@ -614,7 +619,7 @@ mod tests {
     #[test]
     fn plain_null_without_reason_is_unknown() {
         let map = aspect(r#"{ "Town": null }"#);
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &HashMap::new());
         assert_eq!(data.string("Town").no_value_message(), Some(UNKNOWN_REASON));
     }
@@ -627,7 +632,7 @@ mod tests {
                 "CountryCodenullreason": "no data for this IP"
             }"#,
         );
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &HashMap::new());
 
         let value = data.string("CountryCode");
@@ -643,7 +648,7 @@ mod tests {
                 { "rawweighting": 60000 }
             ] }"#,
         );
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &HashMap::new());
 
         // Every entry was null or malformed, so the property has no value.
@@ -658,7 +663,7 @@ mod tests {
             "countrycodesgeographical".to_owned(),
             ValueKind::WeightedString,
         );
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &kinds);
         let list = data
             .weighted_string("CountryCodesGeographical")
@@ -670,7 +675,7 @@ mod tests {
     #[test]
     fn plain_bare_scalar_is_a_value() {
         let map = aspect(r#"{ "Country": "GB" }"#);
-        let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+        let mut data = IpIntelligenceDataCloud::new(ENGINE_KEY);
         populate_from_aspect(&mut data, &map, &HashMap::new());
         assert_eq!(data.string("Country").into_value().unwrap(), "GB");
     }

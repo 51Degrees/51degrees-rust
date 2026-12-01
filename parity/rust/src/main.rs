@@ -74,7 +74,7 @@ use serde_json::{json, Map, Value};
 use fiftyone_cloud_request_engine::ELEMENT_DATA_KEY as CLOUD_REQUEST_DATA_KEY;
 use fiftyone_device_detection_onpremise::DeviceDetectionOnPremiseEngineBuilder;
 use fiftyone_ip_intelligence_onpremise::IpIntelligenceOnPremiseEngineBuilder;
-use fiftyone_ip_intelligence_shared::IpIntelligenceDataBase;
+use fiftyone_ip_intelligence_shared::IP_DATA_KEY;
 use fiftyone_javascript_builder::{
     JavaScriptBuilderElementBuilder, JAVASCRIPT_BUILDER_DATA_KEY,
     JAVASCRIPT_BUILDER_ELEMENT_DATA_KEY,
@@ -476,7 +476,7 @@ fn read(data: &dyn ElementData, name: &str, missing_fails: bool) -> Value {
 /// only carries them as fractions, and a translation engine's leaves out an
 /// item with no translation, so each is read from its own data.
 fn weighted(data: &dyn ElementData, name: &str) -> Option<Value> {
-    if let Some(ip) = data.as_any().downcast_ref::<IpIntelligenceDataBase>() {
+    if let Some(ip) = IP_DATA_KEY.read(data) {
         let list = ip.weighted_string(name);
         let list = list.value().ok()?;
         return Some(Value::Array(

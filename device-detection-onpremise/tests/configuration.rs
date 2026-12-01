@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 
 use fiftyone_device_detection_onpremise::{configuration, DeviceDetectionOnPremiseEngine};
-use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+use fiftyone_device_detection_shared::DEVICE_DATA_KEY;
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::configuration::{BuilderRegistry, ElementOptions, PipelineOptions};
 use fiftyone_pipeline_core::{Error, Evidence, Pipeline, PipelineBuilder, Result};

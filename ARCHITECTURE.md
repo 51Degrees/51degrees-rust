@@ -111,12 +111,19 @@ examples        examples-shared, device-detection-examples,
   `fiftyone-device-detection-property-keyed` sits beside them as well. Its
   TAC and Native engines look up the hardware profiles holding a TAC or a
   native model name through the on-premise Device Detection engine before
-  them, and write the same `MultiDeviceData` under `hardware` as the cloud's
-  hardware lookup, so it is on-premise only.
+  them, and write a `MultiDeviceData` under `hardware`, where the cloud's
+  hardware lookup writes a `MultiDeviceDataCloud`, and `HARDWARE_DATA_KEY`
+  reads either. It is on-premise only.
 - **facades** (`fiftyone-device-detection`, `fiftyone-ip-intelligence`).
   Re-exports plus a builder that selects the cloud or on-premise deployment.
-  Both populate the same data type under the same key, so swapping deployment
-  does not change the result-reading code.
+  Both populate data under the same key that implements the same accessor
+  trait (`DeviceData`, `IpIntelligenceData`), and `DEVICE_DATA_KEY` and
+  `IP_DATA_KEY` read it as that trait, so swapping deployment does not change
+  the result-reading code. The cloud engines' data (`DeviceDataCloud`,
+  `IpIntelligenceDataCloud`) holds its values and is `Sync`, so the members of
+  a parallel group read it, and the on-premise engines' data
+  (`DeviceDataBase`, `IpIntelligenceDataBase`) reads the native results and is
+  not.
 - **web** (`fiftyone-pipeline-web`, `fiftyone-pipeline-web-axum`). The
   framework-neutral web elements and client-side endpoint logic, with axum as
   the reference adapter. The axum crate mounts `GET /51Degrees.core.js` and

@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 
 use fiftyone_pipeline_core::{
     Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, PropertyMetaData,
-    Result,
+    Result, TypedKey,
 };
 use fiftyone_pipeline_engines::{
     default_missing_property_reason, AspectEngine, AspectPropertyMetaData, EngineDeployment,
@@ -40,7 +40,8 @@ use serde_json::{Map, Value};
 use crate::dto::map_device_object;
 use crate::meta::{fill_metadata, property_list_request_failed, DiscoveredMetadata};
 use fiftyone_device_detection_shared::{
-    MultiDeviceData, HARDWARE_DATA_KEY, HARDWARE_ELEMENT_DATA_KEY,
+    DeviceDataBase, DeviceDataCloud, MultiDeviceData, MultiDeviceDataCloud,
+    HARDWARE_ELEMENT_DATA_KEY,
 };
 
 /// The engine's name in configuration errors and log records.
@@ -59,9 +60,17 @@ const ENGINE_NAME: &str = "HardwareProfileCloudEngine";
 /// this engine consumes no evidence of its own. It reads the raw JSON a
 /// [`CloudRequestEngine`] stored under the `cloud` data key, slices out the
 /// `hardware.profiles` array, and turns each entry into a
-/// [`DeviceDataBase`](fiftyone_device_detection_shared::DeviceDataBase),
-/// collecting them into a [`MultiDeviceData`] stored under [`HARDWARE_DATA_KEY`].
-/// It must therefore sit *after* a `CloudRequestEngine` in the pipeline.
+/// [`DeviceDataCloud`](fiftyone_device_detection_shared::DeviceDataCloud),
+/// collecting them into a [`MultiDeviceDataCloud`] stored under
+/// [`HARDWARE_ELEMENT_DATA_KEY`], which
+/// [`HARDWARE_DATA_KEY`](fiftyone_device_detection_shared::HARDWARE_DATA_KEY)
+/// reads. It must therefore sit *after* a `CloudRequestEngine` in the
+/// pipeline.
+///
+/// The data holds the values the response gave and reads nothing on request,
+/// so its type is `Sync`, and a member of a parallel group that runs after
+/// this engine reads it with the reads of
+/// [`FlowData`](fiftyone_pipeline_core::FlowData) that need no `unsafe`.
 ///
 /// The lookup parameter is supplied as evidence to the request engine, not to
 /// this engine: `query.tac` for a TAC, `query.nativemodel` for a native model
@@ -72,7 +81,7 @@ const ENGINE_NAME: &str = "HardwareProfileCloudEngine";
 /// Hardware-profile lookup needs a resource key that grants the
 /// hardware-profile-lookup product (a paid subscription). A key without it
 /// returns the standard single-device `device` block with no `hardware.profiles`,
-/// so this engine produces an empty [`MultiDeviceData`] rather than failing.
+/// so this engine produces an empty [`MultiDeviceDataCloud`] rather than failing.
 ///
 /// # Example
 ///
@@ -81,7 +90,6 @@ const ENGINE_NAME: &str = "HardwareProfileCloudEngine";
 /// use fiftyone_pipeline_core::{Evidence, Pipeline};
 /// use fiftyone_cloud_request_engine::CloudRequestEngine;
 /// use fiftyone_device_detection_cloud::{HardwareProfileCloudEngine, HARDWARE_DATA_KEY};
-/// use fiftyone_device_detection_shared::DeviceData;
 ///
 /// let request_engine = Arc::new(
 ///     CloudRequestEngine::builder()
@@ -125,6 +133,14 @@ pub struct HardwareProfileCloudEngine {
 }
 
 impl HardwareProfileCloudEngine {
+    /// The typed key under which this engine's [`MultiDeviceDataCloud`] is
+    /// stored in a flow data.
+    /// [`HARDWARE_DATA_KEY`](fiftyone_device_detection_shared::HARDWARE_DATA_KEY)
+    /// reads the same data as `&dyn MultiProfileData`, as it reads the
+    /// on-premise lookups' [`MultiDeviceData`], and this key reads it as the
+    /// concrete type.
+    pub const DATA_KEY: TypedKey<MultiDeviceDataCloud> = TypedKey::new(HARDWARE_ELEMENT_DATA_KEY);
+
     /// Start building a hardware-profile cloud engine.
     pub fn builder() -> HardwareProfileCloudEngineBuilder {
         HardwareProfileCloudEngineBuilder::new()
@@ -184,9 +200,11 @@ impl HardwareProfileCloudEngine {
 
     /// Take the `hardware` portion of the cloud response through the shared
     /// Cloud Aspect Engine processing in
-    /// [`fiftyone_cloud_request_engine::aspect`], and add its profiles to the
-    /// [`MultiDeviceData`] under [`HARDWARE_DATA_KEY`], after any that an
-    /// on-premise TAC or Native engine added before this one.
+    /// [`fiftyone_cloud_request_engine::aspect`], and add its profiles to a
+    /// [`MultiDeviceDataCloud`] under [`HARDWARE_ELEMENT_DATA_KEY`]. When an
+    /// on-premise TAC or Native engine added a [`MultiDeviceData`] there
+    /// before this one, the profiles are added to it, after its own, as
+    /// [`DeviceDataBase`] holding the same values.
     ///
     /// Returns an [`Error::PipelineConfiguration`] if no cloud request engine ran
     /// before this engine. A request engine that failed and recorded its own
@@ -204,21 +222,44 @@ impl HardwareProfileCloudEngine {
                     HARDWARE_ELEMENT_DATA_KEY,
                     module_path!(),
                 );
-                data.get_or_add(HARDWARE_DATA_KEY, MultiDeviceData::new)?;
+                add_profiles(data, Vec::new())?;
                 return Ok(());
             }
         };
 
         let result = hardware_profiles(&portion, self.metadata.get());
-        let hardware = data.get_or_add(HARDWARE_DATA_KEY, MultiDeviceData::new)?;
-        for profile in result.into_profiles() {
-            hardware.push_profile(profile);
-        }
-        Ok(())
+        add_profiles(data, result.into_profiles())
     }
 }
 
-/// Build a [`MultiDeviceData`] from the `profiles` array of the cloud
+/// Add `profiles` to the hardware data in `data`, creating a
+/// [`MultiDeviceDataCloud`] for them unless an on-premise lookup added a
+/// [`MultiDeviceData`] first, which they are then added to, after its own.
+fn add_profiles(data: &mut FlowData, profiles: Vec<DeviceDataCloud>) -> Result<()> {
+    let on_premise = data
+        .get_str(HARDWARE_ELEMENT_DATA_KEY)
+        .is_some_and(|hardware| hardware.as_any().is::<MultiDeviceData>());
+    if on_premise {
+        let hardware = data.get_or_add(
+            TypedKey::new(HARDWARE_ELEMENT_DATA_KEY),
+            MultiDeviceData::new,
+        )?;
+        for profile in profiles {
+            hardware.push_profile(DeviceDataBase::from(profile));
+        }
+    } else {
+        let hardware = data.get_or_add(
+            HardwareProfileCloudEngine::DATA_KEY,
+            MultiDeviceDataCloud::new,
+        )?;
+        for profile in profiles {
+            hardware.push_profile(profile);
+        }
+    }
+    Ok(())
+}
+
+/// Build a [`MultiDeviceDataCloud`] from the `profiles` array of the cloud
 /// response's `hardware` portion.
 ///
 /// Each profile object is mapped with the shared [`map_device_object`] so a
@@ -233,8 +274,8 @@ impl HardwareProfileCloudEngine {
 fn hardware_profiles(
     portion: &Map<String, Value>,
     metadata: Option<&DiscoveredMetadata>,
-) -> MultiDeviceData {
-    let mut result = MultiDeviceData::new();
+) -> MultiDeviceDataCloud {
+    let mut result = MultiDeviceDataCloud::new();
 
     let profiles = portion.get("profiles").and_then(Value::as_array);
 
@@ -403,7 +444,7 @@ mod tests {
     fn slice_hardware_profiles(
         json: &str,
         metadata: Option<&DiscoveredMetadata>,
-    ) -> Result<MultiDeviceData> {
+    ) -> Result<MultiDeviceDataCloud> {
         Ok(hardware_profiles(
             &aspect_portion(json, HARDWARE_ELEMENT_DATA_KEY)?,
             metadata,

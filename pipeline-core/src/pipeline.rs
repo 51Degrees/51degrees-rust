@@ -459,12 +459,13 @@ impl PipelineBuilder {
     /// at the same time, from several threads, and the group takes no lock.
     /// [`FlowData::get`] and the other reads that need no `unsafe` give them
     /// that data only when its type is `Sync`, as
-    /// [`crate::ElementData::as_sync`] shows. Data that is not `Sync`, such
-    /// as on-premise Device Detection and IP Intelligence data, which reads
-    /// from a results instance, is read only with
-    /// [`FlowData::get_unchecked`] or [`FlowData::get_str_unchecked`], and
-    /// the elements that read it are responsible for the thread safety of
-    /// those reads, for example by sharing a lock of their own. An element
+    /// [`crate::ElementData::as_sync`] shows, such as the Device Detection
+    /// and IP Intelligence data a cloud engine gives, which holds its values.
+    /// Data that is not `Sync`, such as on-premise Device Detection and IP
+    /// Intelligence data, which reads from a results instance, is read only
+    /// with [`FlowData::get_unchecked`] or [`FlowData::get_str_unchecked`],
+    /// and the elements that read it are responsible for the thread safety
+    /// of those reads, for example by sharing a lock of their own. An element
     /// that needs such data and does not take that on is added on its own,
     /// after the group.
     ///

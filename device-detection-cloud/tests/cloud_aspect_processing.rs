@@ -33,8 +33,7 @@ use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
 };
 use fiftyone_device_detection_cloud::{
-    DeviceData, DeviceDetectionCloudEngine, HardwareProfileCloudEngine, DEVICE_DATA_KEY,
-    HARDWARE_DATA_KEY,
+    DeviceDetectionCloudEngine, HardwareProfileCloudEngine, DEVICE_DATA_KEY, HARDWARE_DATA_KEY,
 };
 use fiftyone_pipeline_core::{Error, Evidence, FlowElement, Pipeline};
 
@@ -112,7 +111,8 @@ fn a_reason_in_null_value_reasons_is_the_reason_a_profile_property_has_no_value(
     data.process().unwrap();
 
     let hardware = data.get(HARDWARE_DATA_KEY).expect("hardware data");
-    let profile = hardware.profiles().first().expect("one profile");
+    let profiles = hardware.profiles();
+    let profile = profiles.first().expect("one profile");
     assert_eq!(
         profile.hardware_vendor().no_value_message(),
         Some("Not from a TAC alone.")

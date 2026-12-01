@@ -34,8 +34,9 @@
 //! # What it provides
 //!
 //! - **Re-exports.** The element-data read trait
-//!   [`IpIntelligenceData`], the concrete [`IpIntelligenceDataBase`], the shared
-//!   [`IP_DATA_KEY`] used to read the result out of a flow data, the
+//!   [`IpIntelligenceData`], the concrete [`IpIntelligenceDataBase`] and
+//!   [`IpIntelligenceDataCloud`], the shared [`IP_DATA_KEY`] used to read the
+//!   result out of a flow data, the
 //!   [`WeightedValue`] and [`AspectPropertyValue`] value wrappers, and the
 //!   underlying engine builders. An application can therefore depend only on this
 //!   crate and never name the sub-crates directly.
@@ -52,9 +53,10 @@
 //!   sequence element before the engines and a usage-sharing element after
 //!   them. A console or off-line tool turns it off with `share_usage(false)`.
 //!
-//! Both deployments populate the same [`IpIntelligenceDataBase`] under the same
-//! [`IP_DATA_KEY`], so an application can swap one for the other without touching
-//! its read code.
+//! The on-premise deployment populates an [`IpIntelligenceDataBase`] and the
+//! cloud deployment an [`IpIntelligenceDataCloud`], under the same data key, and
+//! [`IP_DATA_KEY`] reads either as `&dyn IpIntelligenceData`, so an application
+//! can swap one for the other without touching its read code.
 //!
 //! # Data updates are on by default
 //!
@@ -107,7 +109,8 @@
 // results through, regardless of which engine produced them.
 
 pub use fiftyone_ip_intelligence_shared::{
-    IpIntelligenceData, IpIntelligenceDataBase, WeightedStore, IP_DATA_KEY, IP_DATA_KEY_NAME,
+    IpIntelligenceData, IpIntelligenceDataBase, IpIntelligenceDataCloud, WeightedStore,
+    IP_DATA_KEY, IP_DATA_KEY_NAME,
 };
 
 // The value wrappers the typed accessors and the by-name getters return.
@@ -197,7 +200,7 @@ impl IpIntelligencePipelineBuilder {
     /// into a pipeline of `[CloudRequestEngine, IpIntelligenceCloudEngine]`.
     ///
     /// ```no_run
-    /// use fiftyone_ip_intelligence::{IpIntelligencePipelineBuilder, IpIntelligenceData, IP_DATA_KEY};
+    /// use fiftyone_ip_intelligence::{IpIntelligencePipelineBuilder, IP_DATA_KEY};
     /// use fiftyone_pipeline_core::Evidence;
     ///
     /// # fn main() -> fiftyone_pipeline_core::Result<()> {

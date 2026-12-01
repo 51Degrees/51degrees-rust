@@ -292,7 +292,6 @@ mod tests {
     use fiftyone_ip_intelligence_shared::IP_DATA_KEY;
     use fiftyone_native::PerformanceProfile;
     use fiftyone_pipeline_core::Evidence;
-    use fiftyone_pipeline_engines::AspectData;
 
     use crate::IpIntelligencePipelineBuilder;
 

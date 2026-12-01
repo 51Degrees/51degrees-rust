@@ -30,14 +30,16 @@
 //! This file is produced by the 51Degrees PropertyGenerator tool from the
 //! common metadata. It defines the [`IpIntelligenceData`] trait, one accessor
 //! per documented property, and implements it for the hand-written
-//! [`IpIntelligenceDataBase`] by delegating to its getters, each given the
-//! slot of the accessor's property in [`TYPED_PROPERTY_NAMES`] so that it
-//! reads by the position its reader resolved rather than by name. Plain
+//! [`IpIntelligenceDataBase`](crate::IpIntelligenceDataBase) and
+//! [`IpIntelligenceDataCloud`](crate::IpIntelligenceDataCloud) by delegating
+//! to their getters, each given the slot of the accessor's property in
+//! [`TYPED_PROPERTY_NAMES`] so that it reads by the position its reader
+//! resolved rather than by name. Plain
 //! properties resolve to a single typed value, and the weighted properties
 //! (the country-code distributions, `Mcc` and `StateGeoNameIdsGeographical`)
 //! resolve to an ordered list of weighted candidates.
 
-use crate::data::IpIntelligenceDataBase;
+use crate::data::sealed::AccessorReads;
 use fiftyone_pipeline_core::{PropertyValueType, WeightedValue};
 use fiftyone_pipeline_engines::{AspectData, AspectPropertyValue};
 
@@ -49,8 +51,10 @@ use fiftyone_pipeline_engines::{AspectData, AspectPropertyValue};
 ///
 /// Each accessor has a default body that gives no value, with a reason
 /// naming the property, so an implementation outside these crates keeps
-/// compiling when a property is added. [`IpIntelligenceDataBase`] reads
-/// every property from its stores.
+/// compiling when a property is added.
+/// [`IpIntelligenceDataBase`](crate::IpIntelligenceDataBase) and
+/// [`IpIntelligenceDataCloud`](crate::IpIntelligenceDataCloud) read every
+/// property from their stores.
 pub trait IpIntelligenceData: AspectData {
     /// Radius in kilometers of the circle centred around the most probable location that encompasses the entire area. Where multiple areas are returned, this will only cover the area the most probable location is in. See Areas property. This will likely be a very large distance. It is recommend to use the AccuracyRadiusMin property.
     fn accuracy_radius_max(&self) -> AspectPropertyValue<i32> {
@@ -351,7 +355,7 @@ fn not_provided<T>(name: &str) -> AspectPropertyValue<T> {
     ))
 }
 
-impl IpIntelligenceData for IpIntelligenceDataBase {
+impl<T: AccessorReads> IpIntelligenceData for T {
     fn accuracy_radius_max(&self) -> AspectPropertyValue<i32> {
         self.integer_at(0, "AccuracyRadiusMax")
     }

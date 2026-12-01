@@ -231,12 +231,11 @@ fn device_data_is_interface_compatible_with_the_on_premise_engine() {
     // Element Data for a Cloud Aspect Engine MUST be interface compatible
     // with the Element Data for the equivalent on-premise Engine."
     //
-    // The on-premise engine stores its data under the shared crate's
-    // DEVICE_DATA_KEY, a TypedKey of DeviceDataBase. The cloud engine's key
-    // must be that same key, which the compiler checks here, and the data it
-    // stores must read through that key and the DeviceData trait.
-    let shared: fiftyone_pipeline_core::TypedKey<fiftyone_device_detection_shared::DeviceDataBase> =
-        DEVICE_DATA_KEY;
+    // The on-premise engine stores a DeviceDataBase and the cloud engine a
+    // DeviceDataCloud, under the same data key. The shared crate's
+    // DEVICE_DATA_KEY, a TypedKey of dyn DeviceData, which the compiler
+    // checks here, must read the cloud engine's data as the DeviceData trait.
+    let shared: fiftyone_pipeline_core::TypedKey<dyn DeviceData> = DEVICE_DATA_KEY;
     let (pipeline, _request_engine) = fake_pipeline();
     let mut data = pipeline.create_flow_data_with(
         Evidence::builder()
@@ -265,6 +264,9 @@ fn populates_device_data_from_cloud_json() {
     let device = data
         .get(DEVICE_DATA_KEY)
         .expect("device data is present under the shared key");
+    let cloud = data
+        .get(DeviceDetectionCloudEngine::DATA_KEY)
+        .expect("and under the cloud engine's own key");
 
     // Scalar values come through typed.
     assert!(*device.is_mobile().value().unwrap());
@@ -286,18 +288,18 @@ fn populates_device_data_from_cloud_json() {
     // generated metadata declares, so a consumer never gets a wrong-type
     // no-value for a value that is present.
     use fiftyone_device_detection_shared::GENERATED_PROPERTY_TYPES;
-    use fiftyone_pipeline_core::{ElementData, PropertyValueType};
+    use fiftyone_pipeline_core::PropertyValueType;
     let mut offenders: Vec<String> = Vec::new();
     for (name, declared) in GENERATED_PROPERTY_TYPES {
         if device.get(name).is_err() {
             continue;
         }
         let unpacks = match declared {
-            PropertyValueType::Bool => device.bool_property(name).value().is_ok(),
-            PropertyValueType::Integer => device.integer_property(name).value().is_ok(),
-            PropertyValueType::Double => device.double_property(name).value().is_ok(),
-            PropertyValueType::StringList => device.string_list_property(name).value().is_ok(),
-            _ => device.string_property(name).value().is_ok(),
+            PropertyValueType::Bool => cloud.bool_property(name).value().is_ok(),
+            PropertyValueType::Integer => cloud.integer_property(name).value().is_ok(),
+            PropertyValueType::Double => cloud.double_property(name).value().is_ok(),
+            PropertyValueType::StringList => cloud.string_list_property(name).value().is_ok(),
+            _ => cloud.string_property(name).value().is_ok(),
         };
         if !unpacks {
             offenders.push(format!(
@@ -334,7 +336,6 @@ fn null_property_becomes_no_value_with_reason() {
     );
 
     // The nullreason entry is not a property, so it is not in the data.
-    use fiftyone_pipeline_core::ElementData;
     assert!(device.get("hardwarevendornullreason").is_err());
     assert!(!device
         .keys()
@@ -639,7 +640,7 @@ fn its_element_data_is_read_only_once_processed() {
         "no data under '{}'",
         DEVICE_DATA_KEY.name()
     );
-    match data.get_or_add(DEVICE_DATA_KEY, || {
+    match data.get_or_add(DeviceDetectionCloudEngine::DATA_KEY, || {
         unreachable!("the element added its data")
     }) {
         Err(fiftyone_pipeline_core::Error::PipelineConfiguration { message }) => {

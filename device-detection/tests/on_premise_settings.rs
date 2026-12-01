@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionOnPremisePipelineBuilder, DeviceDetectionPipelineBuilder, Evidence,
+    DeviceDetectionOnPremisePipelineBuilder, DeviceDetectionPipelineBuilder, Evidence,
     PerformanceProfile, Pipeline, DEVICE_DATA_KEY,
 };
 

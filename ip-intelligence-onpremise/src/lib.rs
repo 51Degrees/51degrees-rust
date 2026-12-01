@@ -31,11 +31,14 @@
 //! # What it produces
 //!
 //! The engine populates an [`IpIntelligenceDataBase`] (from the shared
-//! [`fiftyone_ip_intelligence_shared`] crate) under the shared
-//! [`IP_DATA_KEY`], the same element-data type and key the cloud engine
-//! populates. A consuming application can therefore swap the on-premise engine
+//! [`fiftyone_ip_intelligence_shared`] crate), and the cloud engine an
+//! `IpIntelligenceDataCloud`, under the same data key. Both implement the same
+//! [`IpIntelligenceData`] accessors, and the shared [`IP_DATA_KEY`] reads
+//! either. A consuming application can therefore swap the on-premise engine
 //! for the cloud one (or run both) and read the result the same way, satisfying
 //! the engine-compatibility requirement from the workspace coordination notes.
+//! The engine's data reads the native results when a value is requested, so
+//! its type is not `Sync`.
 //!
 //! Because IP Intelligence values are probabilistic, each property is read
 //! through the native *weighted* getter
@@ -79,7 +82,7 @@
 //! ```no_run
 //! use std::sync::Arc;
 //! use fiftyone_pipeline_core::{Evidence, Pipeline};
-//! use fiftyone_ip_intelligence_shared::{IpIntelligenceData, IP_DATA_KEY};
+//! use fiftyone_ip_intelligence_shared::IP_DATA_KEY;
 //! use fiftyone_ip_intelligence_onpremise::IpIntelligenceOnPremiseEngine;
 //! use fiftyone_native::PerformanceProfile;
 //!

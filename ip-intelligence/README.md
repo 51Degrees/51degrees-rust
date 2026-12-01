@@ -43,7 +43,7 @@ ASN data file.
 
 ```rust,no_run
 use fiftyone_ip_intelligence::configuration::{self, PipelineOptions};
-use fiftyone_ip_intelligence::{IpIntelligenceData, IP_DATA_KEY};
+use fiftyone_ip_intelligence::IP_DATA_KEY;
 use fiftyone_pipeline_core::{Evidence, PipelineBuilder};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

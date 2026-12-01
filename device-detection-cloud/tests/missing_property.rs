@@ -34,8 +34,7 @@ use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
 };
 use fiftyone_device_detection_cloud::{
-    DeviceData, DeviceDetectionCloudEngine, HardwareProfileCloudEngine, DEVICE_DATA_KEY,
-    HARDWARE_DATA_KEY,
+    DeviceData, DeviceDetectionCloudEngine, HardwareProfileCloudEngine,
 };
 use fiftyone_pipeline_core::{
     ElementData, Evidence, FlowData, FlowElement, MissingPropertyReason, Pipeline,
@@ -85,7 +84,7 @@ const NOT_GRANTED_DEVICE: &str = "WARN Aspect properties could not be loaded for
 
 /// The record of each read of a property the data does not hold.
 fn missing_read(property: &str, reason: &str) -> String {
-    format!("WARN Property '{property}' missing from aspect data 'DeviceDataBase'. {reason}")
+    format!("WARN Property '{property}' missing from aspect data 'DeviceDataCloud'. {reason}")
 }
 
 /// Records at warning level or above from the cloud crates, the aspect data
@@ -200,7 +199,9 @@ fn a_property_the_response_did_not_return_gives_the_resource_key_reason() {
     let engine = Arc::new(DeviceDetectionCloudEngine::new(Arc::clone(&request)));
     let pipeline = pipeline(request, engine.clone());
     let data = process(&pipeline, "header.user-agent", "A");
-    let device = data.get(DEVICE_DATA_KEY).expect("the device data is there");
+    let device = data
+        .get(DeviceDetectionCloudEngine::DATA_KEY)
+        .expect("the device data is there");
     assert!(!device.base().cloud_request_failed());
     assert_eq!(
         take_logged(),
@@ -286,7 +287,9 @@ fn a_key_without_the_device_product_is_logged_once_and_not_on_each_read() {
 
     for request in 1..=3 {
         let data = process(&pipeline, "header.user-agent", "A");
-        let device = data.get(DEVICE_DATA_KEY).expect("the device data is there");
+        let device = data
+            .get(DeviceDetectionCloudEngine::DATA_KEY)
+            .expect("the device data is there");
         assert!(device.keys().is_empty());
         assert!(!device.has_property("IsMobile"));
         assert_eq!(
@@ -313,7 +316,7 @@ fn each_hardware_profile_gives_the_reason_for_a_property_it_does_not_hold() {
     let pipeline = pipeline(request, engine.clone());
     let data = process(&pipeline, "query.tac", "35925406");
     let profiles = data
-        .get(HARDWARE_DATA_KEY)
+        .get(HardwareProfileCloudEngine::DATA_KEY)
         .expect("the hardware data is there")
         .profiles();
     assert_eq!(profiles.len(), 2);
@@ -386,7 +389,9 @@ fn with_a_license_key_alone_every_property_counts_as_held() {
     let engine = Arc::new(DeviceDetectionCloudEngine::new(Arc::clone(&request)));
     let pipeline = pipeline(request, engine);
     let data = process(&pipeline, "header.user-agent", "A");
-    let device = data.get(DEVICE_DATA_KEY).expect("the device data is there");
+    let device = data
+        .get(DeviceDetectionCloudEngine::DATA_KEY)
+        .expect("the device data is there");
 
     // The properties a license key grants are not listed, so the data
     // cannot say why one is missing.

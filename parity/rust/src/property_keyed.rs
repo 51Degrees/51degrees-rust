@@ -55,11 +55,11 @@ use fiftyone_device_detection_property_keyed::{
     NativeEngineBuilder, PropertyKeyedDeviceEngine, TacEngineBuilder,
 };
 use fiftyone_device_detection_shared::{
-    DeviceDataBase, HARDWARE_DATA_KEY, HARDWARE_ELEMENT_DATA_KEY,
+    DeviceDataBase, MultiDeviceData, HARDWARE_ELEMENT_DATA_KEY,
 };
 use fiftyone_json_builder::{JsonBuilderElementBuilder, JSON_BUILDER_DATA_KEY};
 use fiftyone_native::PerformanceProfile;
-use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};
+use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline, TypedKey};
 use fiftyone_pipeline_engines::AspectEngine;
 use fiftyone_pipeline_engines_fiftyone::SequenceElement;
 
@@ -376,7 +376,7 @@ fn run_case(chosen: &Engines, engines: &Engines, case: &Case) -> Result<Value> {
             })
         })
         .collect();
-    let hardware = data.get(HARDWARE_DATA_KEY);
+    let hardware = data.get(TypedKey::<MultiDeviceData>::new(HARDWARE_ELEMENT_DATA_KEY));
     let profile_ids = hardware.map(|hardware| {
         hardware
             .profiles()

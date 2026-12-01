@@ -37,8 +37,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionPipelineBuilder, Evidence, PerformanceProfile, Pipeline,
-    DEVICE_DATA_KEY,
+    DeviceDetectionPipelineBuilder, Evidence, PerformanceProfile, Pipeline, DEVICE_DATA_KEY,
 };
 
 use device_detection_examples::ENTERPRISE_PROPERTIES;

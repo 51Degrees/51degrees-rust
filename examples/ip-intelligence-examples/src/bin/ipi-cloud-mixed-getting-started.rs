@@ -37,8 +37,8 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use fiftyone_cloud_request_engine::CloudRequestEngine;
-use fiftyone_device_detection_cloud::{DeviceData, DeviceDetectionCloudEngine, DEVICE_DATA_KEY};
-use fiftyone_ip_intelligence_cloud::{IpIntelligenceCloudEngine, IpIntelligenceData, IP_DATA_KEY};
+use fiftyone_device_detection_cloud::{DeviceDetectionCloudEngine, DEVICE_DATA_KEY};
+use fiftyone_ip_intelligence_cloud::{IpIntelligenceCloudEngine, IP_DATA_KEY};
 use fiftyone_pipeline_core::{Evidence, Pipeline};
 use fiftyone_pipeline_engines::AspectPropertyValue;
 

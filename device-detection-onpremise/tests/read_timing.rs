@@ -38,7 +38,7 @@ use std::time::Instant;
 use fiftyone_device_detection_onpremise::{
     DeviceDetectionOnPremiseEngine, DeviceDetectionOnPremiseEngineBuilder,
 };
-use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+use fiftyone_device_detection_shared::DeviceData;
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};
 use fiftyone_pipeline_engines::OnPremiseAspectEngine;
@@ -175,7 +175,9 @@ fn a_read_by_name_and_a_typed_read() {
             .build(),
     );
     data.process().expect("processing succeeds");
-    let device = data.get(DEVICE_DATA_KEY).expect("device data was produced");
+    let device = data
+        .get(DeviceDetectionOnPremiseEngine::DATA_KEY)
+        .expect("device data was produced");
     assert_eq!(
         format!("{:?}", device.is_mobile()),
         format!("{:?}", device.bool_property("IsMobile"))
@@ -221,7 +223,9 @@ fn refreshing_and_reading_with_no_names() {
             .build(),
     );
     data.process().expect("processing succeeds");
-    let device = data.get(DEVICE_DATA_KEY).expect("device data was produced");
+    let device = data
+        .get(DeviceDetectionOnPremiseEngine::DATA_KEY)
+        .expect("device data was produced");
     assert_eq!(
         format!("{:?}", device.is_mobile()),
         format!("{:?}", device.bool_property("IsMobile"))

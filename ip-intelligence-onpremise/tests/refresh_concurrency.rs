@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use fiftyone_ip_intelligence_onpremise::{IpIntelligenceOnPremiseEngine, IP_DATA_KEY};
 use fiftyone_native::PerformanceProfile;
-use fiftyone_pipeline_core::{ElementData, Evidence, FlowElement, Pipeline};
+use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};
 use fiftyone_pipeline_engines::OnPremiseAspectEngine;
 
 /// The ASN file in the data repository.

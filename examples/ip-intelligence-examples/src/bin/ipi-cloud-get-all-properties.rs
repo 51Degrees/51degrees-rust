@@ -30,7 +30,7 @@
 
 use anyhow::{Context, Result};
 use fiftyone_ip_intelligence::{IpIntelligencePipelineBuilder, IP_DATA_KEY};
-use fiftyone_pipeline_core::{ElementData, Evidence, PropertyValue};
+use fiftyone_pipeline_core::{Evidence, PropertyValue};
 
 /// The links the example's output ends with.
 const FIND_OUT_MORE: &[(&str, &str)] = &[

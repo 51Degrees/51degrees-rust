@@ -20,14 +20,14 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! The multi-profile result type produced by the hardware-profile lookup,
+//! The multi-profile result types produced by the hardware-profile lookup,
 //! in the cloud and on premise.
 
 use std::any::Any;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use crate::DeviceDataBase;
+use crate::{DeviceData, DeviceDataBase, DeviceDataCloud};
 use fiftyone_pipeline_core::{
     ElementData, ElementDataList, ElementDataSnapshot, NoValueError, PropertyValue, TypedKey,
 };
@@ -37,11 +37,16 @@ use fiftyone_pipeline_engines::AspectData;
 /// under, which is `"hardware"`.
 pub const HARDWARE_ELEMENT_DATA_KEY: &str = "hardware";
 
-/// The typed key a caller reads the hardware-profile lookup result back through.
+/// The typed key a caller reads the hardware-profile lookup result back
+/// through, whichever lookup gave it.
+///
+/// It reads the on-premise lookup's [`MultiDeviceData`] and the cloud
+/// lookup's [`MultiDeviceDataCloud`] as `&dyn MultiProfileData`, the trait
+/// both implement.
 ///
 /// ```no_run
 /// # use fiftyone_pipeline_core::FlowData;
-/// # use fiftyone_device_detection_shared::{DeviceData, HARDWARE_DATA_KEY};
+/// # use fiftyone_device_detection_shared::HARDWARE_DATA_KEY;
 /// # fn demo(data: &FlowData) {
 /// if let Some(hardware) = data.get(HARDWARE_DATA_KEY) {
 ///     for profile in hardware.profiles() {
@@ -51,11 +56,44 @@ pub const HARDWARE_ELEMENT_DATA_KEY: &str = "hardware";
 /// # }
 /// # let _ = demo;
 /// ```
-pub const HARDWARE_DATA_KEY: TypedKey<MultiDeviceData> = TypedKey::new(HARDWARE_ELEMENT_DATA_KEY);
+pub const HARDWARE_DATA_KEY: TypedKey<dyn MultiProfileData> =
+    TypedKey::with_read(HARDWARE_ELEMENT_DATA_KEY, multi_profile_data);
+
+/// `data` as the result of a hardware-profile lookup, when it is a
+/// [`MultiDeviceDataCloud`] or a [`MultiDeviceData`].
+fn multi_profile_data(data: &dyn ElementData) -> Option<&dyn MultiProfileData> {
+    let data = data.as_any();
+    match data.downcast_ref::<MultiDeviceDataCloud>() {
+        Some(cloud) => Some(cloud),
+        None => data
+            .downcast_ref::<MultiDeviceData>()
+            .map(|on_premise| on_premise as &dyn MultiProfileData),
+    }
+}
 
 /// The one property a [`MultiDeviceData`] lists, `Profiles`, holding every
 /// matched profile, as .NET's `MultiDeviceData` names it.
 pub const PROFILES_PROPERTY_NAME: &str = "Profiles";
+
+/// The device profiles a hardware-profile lookup matched, read through the
+/// [`DeviceData`] accessors of each, whichever lookup gave them, as .NET's
+/// `IMultiProfileData<IDeviceData>` gives them.
+///
+/// [`MultiDeviceData`] and [`MultiDeviceDataCloud`] implement it, and
+/// [`HARDWARE_DATA_KEY`] reads either as `&dyn MultiProfileData`.
+pub trait MultiProfileData: AspectData {
+    /// The device profiles that matched the lookup, in the order they were
+    /// added. Empty when nothing matched.
+    fn profiles(&self) -> Vec<&dyn DeviceData>;
+
+    /// The number of matching profiles.
+    fn len(&self) -> usize;
+
+    /// True when no profiles matched.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
 
 /// Gives the device data of a profile from its id, for the profiles a
 /// [`MultiDeviceData`] holds by id until they are first read.
@@ -65,25 +103,29 @@ pub trait ProfileReader: Send + Sync {
     fn read_profile(&self, id: u32) -> DeviceDataBase;
 }
 
-/// The result of a hardware-profile lookup: the list of device profiles that
-/// matched the supplied parameter (a TAC or a native model name).
+/// The result of an on-premise hardware-profile lookup: the list of device
+/// profiles that matched the supplied parameter (a TAC or a native model
+/// name).
 ///
 /// A single TAC or native model name can match several device profiles, so the
 /// lookup gives a list rather than a single device. This type carries a list of
 /// [`DeviceDataBase`] profiles, each interface-compatible with the result of a
 /// normal single-device detection, so the same typed accessors
-/// ([`DeviceData`](crate::DeviceData)) read each one. The cloud and on-premise
-/// lookups both store this type under [`HARDWARE_DATA_KEY`], so one lookup can
-/// add its profiles to another's.
+/// ([`DeviceData`]) read each one. The on-premise lookups store this type
+/// under [`HARDWARE_ELEMENT_DATA_KEY`], so one lookup can add its profiles
+/// to another's, and the cloud lookup stores a [`MultiDeviceDataCloud`].
+/// [`HARDWARE_DATA_KEY`] reads either.
 ///
 /// A profile is added with its values by
-/// [`push_profile`](MultiDeviceData::push_profile), as a cloud response gives
-/// them, or by id with
+/// [`push_profile`](MultiDeviceData::push_profile), or by id with
 /// [`push_profile_ids`](MultiDeviceData::push_profile_ids), as an on-premise
 /// engine finds them. Profiles added by id are read through their
 /// [`ProfileReader`] on the first call to
 /// [`profiles`](MultiDeviceData::profiles), once, and are read again only if
-/// more profiles are added after that.
+/// more profiles are added after that. A profile read this way reads a
+/// results instance, so the type is not `Sync`, and a member of a parallel
+/// group reads it, when it was added before the group, only through the
+/// `unsafe` reads of [`FlowData`](fiftyone_pipeline_core::FlowData).
 ///
 /// Its dynamic [`ElementData`] view lists one property,
 /// [`PROFILES_PROPERTY_NAME`], holding the values of each profile added
@@ -157,9 +199,8 @@ impl MultiDeviceData {
     }
 
     /// The device profiles that matched the lookup, in the order they were
-    /// added. Empty when nothing matched (or, in the cloud, when the resource
-    /// key does not grant the hardware-profile-lookup product). Profiles
-    /// added by id are read on the first call.
+    /// added. Empty when nothing matched. Profiles added by id are read on
+    /// the first call.
     pub fn profiles(&self) -> &[DeviceDataBase] {
         if self.found.is_empty() {
             return &self.profiles;
@@ -230,22 +271,35 @@ impl MultiDeviceData {
     }
 }
 
+/// The value of the property [`PROFILES_PROPERTY_NAME`], holding each of
+/// `profiles` read once into an [`ElementDataSnapshot`], or a no-value
+/// naming that property for any other `name`.
+fn profiles_property<'a>(
+    name: &str,
+    profiles: impl Iterator<Item = &'a dyn ElementData>,
+) -> Result<PropertyValue, NoValueError> {
+    if name.eq_ignore_ascii_case(PROFILES_PROPERTY_NAME) {
+        let profiles = profiles
+            .map(|profile| {
+                Arc::new(ElementDataSnapshot::new(profile)) as Arc<dyn ElementData + Sync>
+            })
+            .collect::<ElementDataList>();
+        return Ok(PropertyValue::ElementDataList(profiles));
+    }
+    Err(NoValueError::new(format!(
+        "No value for property '{name}'. A hardware-profile lookup lists \
+         its device profiles under '{PROFILES_PROPERTY_NAME}'."
+    )))
+}
+
 impl ElementData for MultiDeviceData {
     fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
-        if name.eq_ignore_ascii_case(PROFILES_PROPERTY_NAME) {
-            let profiles = self
-                .profiles
+        profiles_property(
+            name,
+            self.profiles
                 .iter()
-                .map(|profile| {
-                    Arc::new(ElementDataSnapshot::new(profile)) as Arc<dyn ElementData + Sync>
-                })
-                .collect::<ElementDataList>();
-            return Ok(PropertyValue::ElementDataList(profiles));
-        }
-        Err(NoValueError::new(format!(
-            "No value for property '{name}'. A hardware-profile lookup lists \
-             its device profiles under '{PROFILES_PROPERTY_NAME}'."
-        )))
+                .map(|profile| profile as &dyn ElementData),
+        )
     }
 
     fn has_property(&self, name: &str) -> bool {
@@ -274,6 +328,158 @@ impl AspectData for MultiDeviceData {
     /// cache.
     fn cache_hit(&self) -> bool {
         false
+    }
+}
+
+impl MultiProfileData for MultiDeviceData {
+    /// Every profile, reading those added by id on the first call, as
+    /// [`MultiDeviceData::profiles`] gives them.
+    fn profiles(&self) -> Vec<&dyn DeviceData> {
+        MultiDeviceData::profiles(self)
+            .iter()
+            .map(|profile| profile as &dyn DeviceData)
+            .collect()
+    }
+
+    fn len(&self) -> usize {
+        MultiDeviceData::len(self)
+    }
+}
+
+/// The result of the cloud hardware-profile lookup: the list of device
+/// profiles the cloud response gave for the supplied parameter (a TAC or a
+/// native model name).
+///
+/// Each profile is a [`DeviceDataCloud`] holding the values the response
+/// gave, read through the [`DeviceData`] accessors as the result of a
+/// single-device detection is. It holds nothing that reads a results
+/// instance, so the type is `Sync`, and a member of a parallel group reads
+/// it, when it was added before the group, with
+/// [`FlowData::get`](fiftyone_pipeline_core::FlowData::get) and the other
+/// reads that need no `unsafe`, as it reads any other data. The cloud lookup
+/// stores it under [`HARDWARE_ELEMENT_DATA_KEY`], and [`HARDWARE_DATA_KEY`]
+/// reads it as it reads a [`MultiDeviceData`].
+///
+/// Its dynamic [`ElementData`] view lists one property,
+/// [`PROFILES_PROPERTY_NAME`], holding the values of each profile, as
+/// [`MultiDeviceData`] lists those added with their values, so the JSON
+/// builder writes `hardware.profiles` with each profile as an object.
+///
+/// It is [`AspectData`] naming the engine that wrote it by its data key,
+/// [`HARDWARE_ELEMENT_DATA_KEY`] unless made with
+/// [`with_engine_key`](MultiDeviceDataCloud::with_engine_key).
+#[derive(Debug, Clone)]
+pub struct MultiDeviceDataCloud {
+    /// The profiles, in the order added.
+    profiles: Vec<DeviceDataCloud>,
+    /// The data key of the engine that wrote this data.
+    engine_keys: Vec<String>,
+}
+
+impl Default for MultiDeviceDataCloud {
+    fn default() -> Self {
+        MultiDeviceDataCloud::with_engine_key(HARDWARE_ELEMENT_DATA_KEY)
+    }
+}
+
+impl MultiDeviceDataCloud {
+    /// Create an empty result with no matching profiles, written by an
+    /// engine under [`HARDWARE_ELEMENT_DATA_KEY`].
+    pub fn new() -> Self {
+        MultiDeviceDataCloud::default()
+    }
+
+    /// Create an empty result with no matching profiles, written by the
+    /// engine whose data key is `engine_key`.
+    pub fn with_engine_key(engine_key: impl Into<String>) -> Self {
+        MultiDeviceDataCloud {
+            profiles: Vec::new(),
+            engine_keys: vec![engine_key.into()],
+        }
+    }
+
+    /// The device profiles that matched the lookup, in the order they were
+    /// added. Empty when nothing matched, or when the resource key does not
+    /// grant the hardware-profile-lookup product.
+    pub fn profiles(&self) -> &[DeviceDataCloud] {
+        &self.profiles
+    }
+
+    /// Consume the result and return the owned list of matching profiles.
+    pub fn into_profiles(self) -> Vec<DeviceDataCloud> {
+        self.profiles
+    }
+
+    /// Append a matched profile to the result. It is written under
+    /// [`PROFILES_PROPERTY_NAME`] with every property the profile lists.
+    pub fn push_profile(&mut self, profile: DeviceDataCloud) {
+        self.profiles.push(profile);
+    }
+
+    /// The number of matching profiles.
+    pub fn len(&self) -> usize {
+        self.profiles.len()
+    }
+
+    /// True when no profiles matched.
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty()
+    }
+}
+
+impl ElementData for MultiDeviceDataCloud {
+    fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
+        profiles_property(
+            name,
+            self.profiles
+                .iter()
+                .map(|profile| profile as &dyn ElementData),
+        )
+    }
+
+    fn has_property(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(PROFILES_PROPERTY_NAME)
+    }
+
+    fn keys(&self) -> Vec<String> {
+        vec![PROFILES_PROPERTY_NAME.to_owned()]
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
+    }
+}
+
+impl AspectData for MultiDeviceDataCloud {
+    fn engine_keys(&self) -> &[String] {
+        &self.engine_keys
+    }
+
+    /// Always false, as the cloud hardware profile engine has no results
+    /// cache.
+    fn cache_hit(&self) -> bool {
+        false
+    }
+}
+
+impl MultiProfileData for MultiDeviceDataCloud {
+    fn profiles(&self) -> Vec<&dyn DeviceData> {
+        self.profiles
+            .iter()
+            .map(|profile| profile as &dyn DeviceData)
+            .collect()
+    }
+
+    fn len(&self) -> usize {
+        self.profiles.len()
     }
 }
 
@@ -503,5 +709,57 @@ mod tests {
         let aspect: &dyn AspectData = &browsers;
         assert_eq!(aspect.engine_keys(), ["browsers"]);
         assert!(!aspect.cache_hit());
+    }
+
+    /// The cloud lookup's result holds profiles with their values and reads
+    /// nothing on request, so it is `Sync` and says so, and lists its
+    /// profiles under `Profiles` as the on-premise lookup's result lists
+    /// those added with their values.
+    #[test]
+    fn the_cloud_result_is_sync_and_lists_its_profiles() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<MultiDeviceDataCloud>();
+        let mut cloud = MultiDeviceDataCloud::new();
+        assert!(cloud.as_sync().is_some());
+        assert!(MultiDeviceData::new().as_sync().is_none());
+
+        cloud.push_profile(DeviceDataCloud::new().set("HardwareVendor", "Apple"));
+        cloud.push_profile(DeviceDataCloud::new().set("HardwareVendor", "Samsung"));
+        let mut on_premise = MultiDeviceData::new();
+        on_premise.push_profile(DeviceDataBase::new().set("HardwareVendor", "Apple"));
+        on_premise.push_profile(DeviceDataBase::new().set("HardwareVendor", "Samsung"));
+
+        assert_eq!(cloud.len(), 2);
+        assert_eq!(cloud.keys(), on_premise.keys());
+        assert_eq!(
+            cloud.get("Profiles").unwrap(),
+            on_premise.get("Profiles").unwrap()
+        );
+        assert_eq!(cloud.engine_keys(), [HARDWARE_ELEMENT_DATA_KEY]);
+        assert!(!cloud.cache_hit());
+    }
+
+    /// The shared key reads the result of either lookup, and its profiles
+    /// read through the device data accessors.
+    #[test]
+    fn the_shared_key_reads_either_result() {
+        let mut cloud = MultiDeviceDataCloud::new();
+        cloud.push_profile(DeviceDataCloud::new().set("HardwareVendor", "Apple"));
+        let mut on_premise = MultiDeviceData::new();
+        on_premise.push_profile(DeviceDataBase::new().set("HardwareVendor", "Samsung"));
+        on_premise.push_profile_ids(Arc::new(CountingReader::default()), vec![7]);
+
+        let vendors = |data: &dyn ElementData| {
+            let hardware = HARDWARE_DATA_KEY.read(data).expect("the key reads it");
+            assert_eq!(hardware.len(), hardware.profiles().len());
+            hardware
+                .profiles()
+                .iter()
+                .map(|profile| format!("{:?}", profile.get("HardwareVendor").ok()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(vendors(&cloud), [r#"Some(String("Apple"))"#]);
+        assert_eq!(vendors(&on_premise), [r#"Some(String("Samsung"))"#, "None"]);
+        assert!(HARDWARE_DATA_KEY.read(&DeviceDataCloud::new()).is_none());
     }
 }

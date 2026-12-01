@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 
 use fiftyone_ip_intelligence_onpremise::{
-    configuration, IpIntelligenceData, IpIntelligenceOnPremiseEngine, IP_DATA_KEY,
+    configuration, IpIntelligenceOnPremiseEngine, IP_DATA_KEY,
 };
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::configuration::{BuilderRegistry, ElementOptions, PipelineOptions};

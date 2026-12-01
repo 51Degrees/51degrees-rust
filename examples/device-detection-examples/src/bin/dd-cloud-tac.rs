@@ -212,7 +212,7 @@ mod tests {
  * A TAC identifies a class of device, so a single lookup can match more than one
  * device profile. The pipeline carries a `HardwareProfileCloudEngine`, which
  * parses the cloud response's `hardware.profiles` array into a
- * `MultiDeviceData`. The example reads the matches back through
+ * `MultiDeviceDataCloud`. The example reads the matches back through
  * `HARDWARE_DATA_KEY` and prints each as a `Vendor Name (Model)` line, using the
  * same typed accessors as single-device detection.
  *

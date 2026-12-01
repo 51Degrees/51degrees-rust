@@ -30,14 +30,14 @@
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use fiftyone_ip_intelligence_shared::{IpIntelligenceDataBase, IP_DATA_KEY, IP_DATA_KEY_NAME};
+use fiftyone_ip_intelligence_shared::{IpIntelligenceDataBase, IP_DATA_KEY_NAME};
 use fiftyone_ip_intelligence_translation::{
     CountriesTranslationEngine, CountryCodeTranslationEngine,
 };
 use fiftyone_json_builder::JsonBuilderElementBuilder;
 use fiftyone_pipeline_core::{
     EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
-    PropertyMetaData, WeightedValue,
+    PropertyMetaData, TypedKey, WeightedValue,
 };
 use fiftyone_pipeline_engines::{EngineDeployment, MissingPropertySource};
 use fiftyone_pipeline_engines_fiftyone::SequenceElement;
@@ -132,7 +132,7 @@ impl FlowElement for CountriesElement {
             }
         }
         if let Some(ip) = written {
-            data.get_or_add(IP_DATA_KEY, || ip)?;
+            data.get_or_add(TypedKey::new(IP_DATA_KEY_NAME), || ip)?;
         }
         Ok(())
     }

@@ -36,8 +36,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fiftyone_ip_intelligence_onpremise::{
-    IpIntelligenceData, IpIntelligenceOnPremiseEngine, IpIntelligenceOnPremiseEngineBuilder,
-    IP_DATA_KEY,
+    IpIntelligenceOnPremiseEngine, IpIntelligenceOnPremiseEngineBuilder, IP_DATA_KEY,
 };
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};

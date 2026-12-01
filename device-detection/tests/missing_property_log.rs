@@ -33,13 +33,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionOnPremiseEngineBuilder, Evidence, FlowElement, PerformanceProfile,
-    Pipeline, DEVICE_DATA_KEY,
+    DeviceDetectionOnPremiseEngineBuilder, Evidence, FlowElement, PerformanceProfile, Pipeline,
+    DEVICE_DATA_KEY,
 };
-use fiftyone_ip_intelligence::{
-    IpIntelligenceData, IpIntelligenceOnPremiseEngineBuilder, IP_DATA_KEY,
-};
-use fiftyone_pipeline_core::ElementData;
+use fiftyone_ip_intelligence::{IpIntelligenceOnPremiseEngineBuilder, IP_DATA_KEY};
 use fiftyone_pipeline_engines::AspectEngine;
 
 /// A mobile Safari on iPhone User-Agent.

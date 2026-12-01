@@ -23,10 +23,11 @@
 //! The shared device-data interface and its concrete backing.
 //!
 //! [`DeviceData`](crate::DeviceData) is the typed view of a device-detection
-//! result. [`DeviceDataBase`]
-//! is the single concrete type both engines populate, so callers always retrieve
-//! the same type under [`DEVICE_DATA_KEY`] regardless of which engine ran. See
-//! the [crate documentation](crate) for how this keeps the engines
+//! result. [`DeviceDataBase`] is the concrete type the on-premise engine
+//! populates and [`DeviceDataCloud`] the one the cloud engine populates.
+//! [`DEVICE_DATA_KEY`] reads either as `&dyn DeviceData`, so callers read the
+//! result the same way regardless of which engine ran. See the
+//! [crate documentation](crate) for how this keeps the engines
 //! interface-compatible.
 
 use std::any::Any;
@@ -43,6 +44,7 @@ use fiftyone_pipeline_engines::{
 };
 
 use crate::device_data::GENERATED_PROPERTY_TYPES;
+use crate::DeviceData;
 
 /// The string data key device detection stores its element data under.
 ///
@@ -50,16 +52,49 @@ use crate::device_data::GENERATED_PROPERTY_TYPES;
 /// engines MUST use this same key so their results land in the same slot.
 pub const DEVICE_ELEMENT_DATA_KEY: &str = "device";
 
-/// The typed handle used to store and retrieve [`DeviceDataBase`] in a flow
-/// data.
+/// The typed handle used to read device data from a flow data, whichever
+/// engine gave it.
 ///
 /// Pass this to
-/// [`FlowData::get`](fiftyone_pipeline_core::FlowData::get) to read a device
-/// result already downcast to `&DeviceDataBase`, or to
-/// [`FlowData::get_or_add`](fiftyone_pipeline_core::FlowData::get_or_add) from an
-/// engine to create the data exactly once. The key string is
+/// [`FlowData::get`](fiftyone_pipeline_core::FlowData::get) to read the
+/// device result as `&dyn DeviceData`, the trait the on-premise engine's
+/// [`DeviceDataBase`] and the cloud engine's [`DeviceDataCloud`] both
+/// implement, as the specification reads it with
+/// `flowData.Get<IDeviceData>()`. The key string is
 /// [`DEVICE_ELEMENT_DATA_KEY`].
-pub const DEVICE_DATA_KEY: TypedKey<DeviceDataBase> = TypedKey::new(DEVICE_ELEMENT_DATA_KEY);
+///
+/// The reads by name of both types, such as
+/// [`DeviceDataBase::string_property`], and
+/// [`DeviceDataBase::values_as_string`], are on `dyn DeviceData` too. To read
+/// the concrete type, use the engine's own key, such as
+/// `DeviceDetectionOnPremiseEngine::DATA_KEY`, or downcast it through
+/// [`ElementData::as_any`]. An engine creates its data exactly once with
+/// [`FlowData::get_or_add`](fiftyone_pipeline_core::FlowData::get_or_add)
+/// and a key for its own type, such as
+/// `TypedKey::<DeviceDataBase>::new(DEVICE_ELEMENT_DATA_KEY)`.
+///
+/// ```
+/// use fiftyone_device_detection_shared::{DeviceData, DeviceDataBase, DEVICE_DATA_KEY};
+///
+/// let on_premise = DeviceDataBase::new().set("IsMobile", true);
+/// let device: &dyn DeviceData = DEVICE_DATA_KEY.read(&on_premise).unwrap();
+/// assert!(*device.is_mobile().value().unwrap());
+/// assert!(device.as_any().downcast_ref::<DeviceDataBase>().is_some());
+/// ```
+pub const DEVICE_DATA_KEY: TypedKey<dyn DeviceData> =
+    TypedKey::with_read(DEVICE_ELEMENT_DATA_KEY, device_data);
+
+/// `data` as device data, when it is a [`DeviceDataCloud`] or a
+/// [`DeviceDataBase`].
+fn device_data(data: &dyn ElementData) -> Option<&dyn DeviceData> {
+    let data = data.as_any();
+    match data.downcast_ref::<DeviceDataCloud>() {
+        Some(cloud) => Some(cloud),
+        None => data
+            .downcast_ref::<DeviceDataBase>()
+            .map(|on_premise| on_premise as &dyn DeviceData),
+    }
+}
 
 /// The explanation a typed accessor gives for a property with no value, when
 /// the engine gave no reason it is missing.
@@ -74,9 +109,6 @@ const ABSENT_MESSAGE: &str = "The property was not present in the device data.";
 /// unexpected type for the requested accessor.
 const WRONG_TYPE_MESSAGE: &str =
     "The property was present but its stored value did not match the requested type.";
-
-/// The type the warning for a read of a missing property names.
-const DATA_TYPE_NAME: &str = "DeviceDataBase";
 
 /// Reads the properties of one detection from its native results when they are
 /// requested.
@@ -324,22 +356,417 @@ enum Lookup {
     Failed(String),
 }
 
-// The strongly-typed `DeviceData` read trait and its `impl` for
-// `DeviceDataBase` are generated from the common metadata by the 51Degrees
-// PropertyGenerator tool and live in the `crate::device_data` module. Each
-// generated accessor delegates to one of the by-name dynamic-bag getters on
-// `DeviceDataBase` below (`string_property`, `bool_property`,
-// `integer_property`, `double_property`, `string_list_property`).
+/// The values device data holds itself: those set on it directly and those
+/// held with no value. [`DeviceDataBase`] and [`DeviceDataCloud`] each hold
+/// one, and each read is given the values of the reader as well, which only
+/// a [`DeviceDataBase`] can have.
+#[derive(Debug, Clone)]
+struct HeldValues {
+    base: AspectDataBase,
+    /// The message of each property held with no value, as a string under
+    /// the property's name, in the order the properties were added.
+    no_values: MapElementData,
+    /// For each property in `no_values`, in the same order, how many names
+    /// the bag held when the property was added, so that `keys` lists it
+    /// among the bag's names where it was added.
+    no_value_places: Vec<usize>,
+    /// The name of the data's type, which the warning for a read of a
+    /// missing property gives.
+    type_name: &'static str,
+}
 
-/// The concrete device-data type both the on-premise and cloud engines
-/// populate.
+impl HeldValues {
+    fn new(base: AspectDataBase, type_name: &'static str) -> Self {
+        HeldValues {
+            base,
+            no_values: MapElementData::new(),
+            no_value_places: Vec::new(),
+            type_name,
+        }
+    }
+
+    /// Look a property up in the bag, then among the properties held with no
+    /// value, then through the reader if there is one.
+    fn lookup(&self, name: &str, deferred: Option<&DeferredValues>) -> Lookup {
+        if let Some(value) = self.base.values().get_value(name) {
+            return Lookup::Found(value.clone());
+        }
+        if let Some(message) = self.no_value_message(name) {
+            return Lookup::NoValue(message.to_owned());
+        }
+        match deferred.and_then(|deferred| deferred.get(name)) {
+            Some(outcome) => self.lookup_outcome(outcome, name),
+            // Neither the bag nor the reader holds the property.
+            None => match self.base.missing_property(name, self.type_name) {
+                Some(missing) => Lookup::Missing(missing.description),
+                None => self.absent(name),
+            },
+        }
+    }
+
+    /// What a read through the reader gave. A property the reader holds with
+    /// no value for this detection carries the reader's reason, or the bag's
+    /// own explanation when the reader gives none.
+    fn lookup_outcome(&self, outcome: ReadOutcome, name: &str) -> Lookup {
+        match outcome {
+            Ok(Ok(value)) => Lookup::Found(value),
+            Ok(Err(Some(reason))) => Lookup::NoValue(reason),
+            Ok(Err(None)) => self.absent(name),
+            Err(message) => Lookup::Failed(message),
+        }
+    }
+
+    /// Look up the property a typed accessor reads, by the accessor's slot
+    /// and the property's name. With nothing in the bag and nothing held with
+    /// no value, the reader reads it at the position it resolved for the
+    /// slot, so no name is looked up. Otherwise, or when the reader resolved
+    /// no position, it is looked up by name as [`Self::lookup`] does.
+    fn lookup_at(&self, slot: usize, name: &str, deferred: Option<&DeferredValues>) -> Lookup {
+        if self.base.values().is_empty() && self.no_values.is_empty() {
+            if let Some(outcome) = deferred.and_then(|deferred| deferred.get_at(slot)) {
+                return self.lookup_outcome(outcome, name);
+            }
+        }
+        self.lookup(name, deferred)
+    }
+
+    /// The message of a property held with no value.
+    fn no_value_message(&self, name: &str) -> Option<&str> {
+        self.no_values
+            .get_value(name)
+            .and_then(PropertyValue::as_str)
+    }
+
+    /// Whether the bag, the properties held with no value or the reader hold
+    /// a property.
+    fn holds(&self, name: &str, deferred: Option<&DeferredValues>) -> bool {
+        self.base.values().get_value(name).is_some()
+            || self.no_values.get_value(name).is_some()
+            || deferred.is_some_and(|deferred| deferred.readable(name).is_some())
+    }
+
+    /// The bag's own explanation of a property it has no value for.
+    fn absent(&self, name: &str) -> Lookup {
+        match self.base.values().get(name) {
+            Ok(value) => Lookup::Found(value),
+            Err(absent) => Lookup::Absent(absent),
+        }
+    }
+
+    /// Convert a looked-up value to a typed value, explaining a no-value.
+    /// Inlined so that a read by name costs no more for sharing this with a
+    /// read at a slot.
+    #[inline]
+    fn converted<T>(
+        lookup: Lookup,
+        convert: impl FnOnce(PropertyValue) -> Option<T>,
+    ) -> AspectPropertyValue<T> {
+        match lookup {
+            Lookup::Found(value) => match convert(value) {
+                Some(typed) => AspectPropertyValue::new(typed),
+                None => AspectPropertyValue::no_value(WRONG_TYPE_MESSAGE),
+            },
+            Lookup::Absent(_) => AspectPropertyValue::no_value(ABSENT_MESSAGE),
+            Lookup::NoValue(message) | Lookup::Missing(message) | Lookup::Failed(message) => {
+                AspectPropertyValue::no_value(message)
+            }
+        }
+    }
+
+    /// Hold a property with no value, as
+    /// [`DeviceDataBase::insert_no_value`] describes.
+    fn insert_no_value(&mut self, name: impl AsRef<str>, message: impl Into<String>) {
+        if self.no_values.get_value(name.as_ref()).is_none() {
+            self.no_value_places.push(self.base.values().len());
+        }
+        self.no_values
+            .insert(name, PropertyValue::String(message.into()));
+    }
+
+    /// The value of a property, as [`ElementData::get`] gives it.
+    fn get(
+        &self,
+        name: &str,
+        deferred: Option<&DeferredValues>,
+    ) -> Result<PropertyValue, NoValueError> {
+        match self.lookup(name, deferred) {
+            Lookup::Found(value) => Ok(value),
+            Lookup::Absent(absent) => Err(absent),
+            Lookup::NoValue(message) | Lookup::Missing(message) | Lookup::Failed(message) => {
+                Err(NoValueError::new(message))
+            }
+        }
+    }
+
+    /// Whether the data holds a property, as [`ElementData::has_property`]
+    /// answers it.
+    fn has_property(&self, name: &str, deferred: Option<&DeferredValues>) -> bool {
+        !self.base.knows_missing_properties() || self.holds(name, deferred)
+    }
+
+    /// The names of the properties, as [`ElementData::keys`] lists them.
+    fn keys(&self, deferred: Option<&DeferredValues>) -> Vec<String> {
+        let bag = self.base.keys();
+        let mut keys = Vec::with_capacity(bag.len() + self.no_value_places.len());
+        let mut listed = 0;
+        for (name, &place) in self.no_values.keys().into_iter().zip(&self.no_value_places) {
+            // The bag only grows, so each place is at least the one before
+            // and at most the bag's length.
+            let place = place.clamp(listed, bag.len());
+            keys.extend_from_slice(&bag[listed..place]);
+            listed = place;
+            if self.base.values().get_value(&name).is_none() {
+                keys.push(name);
+            }
+        }
+        keys.extend_from_slice(&bag[listed..]);
+        if let Some(deferred) = deferred {
+            // The reader's names are distinct, so only the few names set
+            // directly can repeat one of them.
+            let set_directly = keys.len();
+            for name in deferred.keys() {
+                if !keys[..set_directly].contains(&name) {
+                    keys.push(name);
+                }
+            }
+        }
+        keys
+    }
+}
+
+// The strongly-typed `DeviceData` read trait and its `impl` are generated
+// from the common metadata by the 51Degrees PropertyGenerator tool and live
+// in the `crate::device_data` module. The `impl` is for every type that
+// implements `sealed::AccessorReads`, being `DeviceDataBase` and
+// `DeviceDataCloud`, and each generated accessor calls one of the getters at
+// a typed accessor's slot below (`string_property_at`, `bool_property_at`,
+// `integer_property_at`, `double_property_at`, `string_list_property_at`).
+pub(crate) mod sealed {
+    use fiftyone_pipeline_engines::{AspectData, AspectPropertyValue};
+
+    /// The reads the generated `DeviceData` accessors make, each at its
+    /// accessor's slot. Only the device data types of this crate implement
+    /// it.
+    pub trait AccessorReads: AspectData {
+        /// As `DeviceDataBase::string_property_at`.
+        fn string_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<String>;
+        /// As `DeviceDataBase::bool_property_at`.
+        fn bool_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<bool>;
+        /// As `DeviceDataBase::integer_property_at`.
+        fn integer_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<i64>;
+        /// As `DeviceDataBase::double_property_at`.
+        fn double_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<f64>;
+        /// As `DeviceDataBase::string_list_property_at`.
+        fn string_list_property_at(
+            &self,
+            slot: usize,
+            name: &str,
+        ) -> AspectPropertyValue<Vec<String>>;
+    }
+}
+
+/// The methods [`DeviceDataBase`] and [`DeviceDataCloud`] share, for a type
+/// that holds its values in a `values` field and gives the values of its
+/// reader, if it has one, from a `deferred` method.
+macro_rules! shared_device_data {
+    ($name:ident) => {
+        impl $name {
+            /// Set a property value, overwriting any existing value for that
+            /// name, and return `self` for chaining during construction. The
+            /// name is matched case-insensitively. Delegates to
+            /// [`AspectDataBase::insert`].
+            pub fn set(mut self, name: impl AsRef<str>, value: impl Into<PropertyValue>) -> Self {
+                self.values.base.insert(name, value);
+                self
+            }
+
+            /// Insert a property value by mutable reference (for use after
+            /// the data has been created), overwriting any existing value for
+            /// that name. Delegates to [`AspectDataBase::insert`].
+            pub fn insert(&mut self, name: impl AsRef<str>, value: impl Into<PropertyValue>) {
+                self.values.base.insert(name, value);
+            }
+
+            /// Hold a property with no value, with the message that says why,
+            /// as a cloud engine does for a property the response gives as
+            /// null.
+            ///
+            /// The typed accessor then gives a no-value carrying `message`,
+            /// and [`ElementData::get`] fails with it. The data holds the
+            /// property, so nothing is logged and no missing property reason
+            /// is given. A value set for the same name takes precedence. The
+            /// name is matched case-insensitively.
+            pub fn insert_no_value(&mut self, name: impl AsRef<str>, message: impl Into<String>) {
+                self.values.insert_no_value(name, message);
+            }
+
+            /// Mark this data as having been served from a cache hit.
+            /// Delegates to [`AspectDataBase::set_cache_hit`].
+            pub fn set_cache_hit(&mut self) {
+                self.values.base.set_cache_hit();
+            }
+
+            /// Borrow the wrapped [`AspectDataBase`], which holds the values
+            /// set on this data directly. Values a reader supplies and
+            /// properties held with no value are not in it, so read through
+            /// [`ElementData`] or the typed getters to see every property.
+            pub fn base(&self) -> &AspectDataBase {
+                &self.values.base
+            }
+
+            /// Mutably borrow the wrapped [`AspectDataBase`].
+            pub fn base_mut(&mut self) -> &mut AspectDataBase {
+                &mut self.values.base
+            }
+
+            /// Read a string-typed property, wrapping the result in an
+            /// [`AspectPropertyValue`]. Absent or wrong-typed values become a
+            /// no-value with an explanatory message.
+            pub fn string_property(&self, name: &str) -> AspectPropertyValue<String> {
+                HeldValues::converted(self.values.lookup(name, self.deferred()), |value| {
+                    value.as_str().map(str::to_owned)
+                })
+            }
+
+            /// Read a boolean-typed property, wrapping the result in an
+            /// [`AspectPropertyValue`].
+            pub fn bool_property(&self, name: &str) -> AspectPropertyValue<bool> {
+                HeldValues::converted(self.values.lookup(name, self.deferred()), |value| {
+                    value.as_bool()
+                })
+            }
+
+            /// Read an integer-typed property, wrapping the result in an
+            /// [`AspectPropertyValue`].
+            pub fn integer_property(&self, name: &str) -> AspectPropertyValue<i64> {
+                HeldValues::converted(self.values.lookup(name, self.deferred()), |value| {
+                    value.as_integer()
+                })
+            }
+
+            /// Read a double-typed property, wrapping the result in an
+            /// [`AspectPropertyValue`]. Single-precision properties are
+            /// surfaced as doubles too, so this serves every floating-point
+            /// Device Detection property.
+            pub fn double_property(&self, name: &str) -> AspectPropertyValue<f64> {
+                HeldValues::converted(self.values.lookup(name, self.deferred()), |value| {
+                    value.as_double()
+                })
+            }
+
+            /// Read a string-list-typed property, wrapping the result in an
+            /// [`AspectPropertyValue`]. A single string value is accepted and
+            /// returned as a one-element list, since some sources return a
+            /// scalar where the property is declared as a list.
+            pub fn string_list_property(&self, name: &str) -> AspectPropertyValue<Vec<String>> {
+                HeldValues::converted(self.values.lookup(name, self.deferred()), string_list)
+            }
+
+            /// Read a string-typed property through the slot of its typed
+            /// accessor in [`TYPED_PROPERTY_NAMES`](crate::TYPED_PROPERTY_NAMES),
+            /// as [`Self::string_property`] reads it by `name`. The generated
+            /// [`DeviceData`](crate::DeviceData) accessors call this and its
+            /// siblings.
+            pub fn string_property_at(
+                &self,
+                slot: usize,
+                name: &str,
+            ) -> AspectPropertyValue<String> {
+                HeldValues::converted(
+                    self.values.lookup_at(slot, name, self.deferred()),
+                    |value| value.as_str().map(str::to_owned),
+                )
+            }
+
+            /// Read a boolean-typed property through its typed accessor's
+            /// slot.
+            pub fn bool_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<bool> {
+                HeldValues::converted(
+                    self.values.lookup_at(slot, name, self.deferred()),
+                    |value| value.as_bool(),
+                )
+            }
+
+            /// Read an integer-typed property through its typed accessor's
+            /// slot.
+            pub fn integer_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<i64> {
+                HeldValues::converted(
+                    self.values.lookup_at(slot, name, self.deferred()),
+                    |value| value.as_integer(),
+                )
+            }
+
+            /// Read a double-typed property through its typed accessor's
+            /// slot.
+            pub fn double_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<f64> {
+                HeldValues::converted(
+                    self.values.lookup_at(slot, name, self.deferred()),
+                    |value| value.as_double(),
+                )
+            }
+
+            /// Read a string-list-typed property through its typed
+            /// accessor's slot.
+            pub fn string_list_property_at(
+                &self,
+                slot: usize,
+                name: &str,
+            ) -> AspectPropertyValue<Vec<String>> {
+                HeldValues::converted(
+                    self.values.lookup_at(slot, name, self.deferred()),
+                    string_list,
+                )
+            }
+        }
+
+        impl sealed::AccessorReads for $name {
+            fn string_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<String> {
+                $name::string_property_at(self, slot, name)
+            }
+
+            fn bool_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<bool> {
+                $name::bool_property_at(self, slot, name)
+            }
+
+            fn integer_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<i64> {
+                $name::integer_property_at(self, slot, name)
+            }
+
+            fn double_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<f64> {
+                $name::double_property_at(self, slot, name)
+            }
+
+            fn string_list_property_at(
+                &self,
+                slot: usize,
+                name: &str,
+            ) -> AspectPropertyValue<Vec<String>> {
+                $name::string_list_property_at(self, slot, name)
+            }
+        }
+
+        impl AspectData for $name {
+            fn engine_keys(&self) -> &[String] {
+                self.values.base.engine_keys()
+            }
+
+            fn cache_hit(&self) -> bool {
+                self.values.base.cache_hit()
+            }
+        }
+    };
+}
+
+/// The device data an on-premise engine gives, which reads its values from
+/// the native results when they are requested.
 ///
 /// `DeviceDataBase` embeds an [`AspectDataBase`] for the property bag, engine
-/// keys and cache-hit flag, and implements [`DeviceData`](crate::DeviceData) by reading each typed
-/// property out of that bag. Because it is the single shared type, it is what
-/// makes the two engines interface-compatible: an engine builds one of these,
-/// fills the bag through [`DeviceDataBase::set`] / [`DeviceDataBase::insert`],
-/// and the caller reads it back through [`DEVICE_DATA_KEY`].
+/// keys and cache-hit flag, and implements [`DeviceData`](crate::DeviceData)
+/// by reading each typed property out of that bag. An engine builds one of
+/// these and fills the bag through [`DeviceDataBase::set`] /
+/// [`DeviceDataBase::insert`]. A caller reads it through [`DEVICE_DATA_KEY`],
+/// which gives it as `&dyn DeviceData`, as it gives the [`DeviceDataCloud`] a
+/// cloud engine builds, so the same code reads the result of either engine.
 ///
 /// The bag keys are the property names (for example `IsMobile`,
 /// `HardwareVendor`). Lookups are case-insensitive, so an engine that populates
@@ -348,11 +775,13 @@ enum Lookup {
 /// An on-premise engine also attaches a [`DevicePropertyReader`] through
 /// [`DeviceDataBase::with_reader`], and a property not in the bag is then read
 /// from the native results the first time it is requested. A property the
-/// results hold no value for carries the reason the reader gives.
+/// results hold no value for carries the reason the reader gives. The reads
+/// take no lock, so the type is not `Sync`, and a member of a parallel group
+/// reads it, when it was added before the group, only through the `unsafe`
+/// reads of [`FlowData`](fiftyone_pipeline_core::FlowData).
 ///
-/// A cloud engine holds a property the response gives as null through
-/// [`DeviceDataBase::insert_no_value`], so the property has no value and
-/// carries the response's message.
+/// A property held through [`DeviceDataBase::insert_no_value`] has no value
+/// and carries the message given with it.
 ///
 /// A property the data does not hold in any of these ways is missing. When
 /// the engine added a
@@ -383,14 +812,7 @@ enum Lookup {
 /// ```
 #[derive(Debug, Clone)]
 pub struct DeviceDataBase {
-    base: AspectDataBase,
-    /// The message of each property held with no value, as a string under
-    /// the property's name, in the order the properties were added.
-    no_values: MapElementData,
-    /// For each property in `no_values`, in the same order, how many names
-    /// the bag held when the property was added, so that `keys` lists it
-    /// among the bag's names where it was added.
-    no_value_places: Vec<usize>,
+    values: HeldValues,
     /// The values read on request, when an engine attached a reader.
     deferred: Option<Box<DeferredValues>>,
 }
@@ -409,9 +831,7 @@ impl DeviceDataBase {
     /// flag carried by the `AspectDataBase` are preserved.
     pub fn from_base(base: AspectDataBase) -> Self {
         DeviceDataBase {
-            base,
-            no_values: MapElementData::new(),
-            no_value_places: Vec::new(),
+            values: HeldValues::new(base, "DeviceDataBase"),
             deferred: None,
         }
     }
@@ -436,8 +856,8 @@ impl DeviceDataBase {
 
     /// The stored string of each property, where the reader the engine
     /// attached holds its values as strings and parses them, as the
-    /// on-premise engine's does, or `None` where it does not, as for the
-    /// cloud engine's data. The typed accessors are unchanged either way.
+    /// on-premise engine's does, or `None` where it does not. The typed
+    /// accessors are unchanged either way.
     pub fn values_as_string(&self) -> Option<&dyn ProvidesValuesAsString> {
         self.deferred
             .as_ref()
@@ -445,246 +865,151 @@ impl DeviceDataBase {
             .map(|_| self as &dyn ProvidesValuesAsString)
     }
 
-    /// Look a property up in the bag, then among the properties held with no
-    /// value, then through the reader if there is one.
-    fn lookup(&self, name: &str) -> Lookup {
-        if let Some(value) = self.base.values().get_value(name) {
-            return Lookup::Found(value.clone());
-        }
-        if let Some(message) = self.no_value_message(name) {
-            return Lookup::NoValue(message.to_owned());
-        }
-        match self
-            .deferred
-            .as_ref()
-            .and_then(|deferred| deferred.get(name))
-        {
-            Some(outcome) => self.lookup_outcome(outcome, name),
-            // Neither the bag nor the reader holds the property.
-            None => match self.base.missing_property(name, DATA_TYPE_NAME) {
-                Some(missing) => Lookup::Missing(missing.description),
-                None => self.absent(name),
-            },
-        }
+    /// The values the reader has read, when there is a reader.
+    fn deferred(&self) -> Option<&DeferredValues> {
+        self.deferred.as_deref()
+    }
+}
+
+shared_device_data!(DeviceDataBase);
+
+/// The device data a cloud engine gives, which holds every value the cloud
+/// response gave and reads nothing on request.
+///
+/// It has the methods of [`DeviceDataBase`] that build and read the values,
+/// and implements [`DeviceData`](crate::DeviceData) in the same way, but takes
+/// no reader. So the type is `Sync`, and a member of a parallel group reads
+/// it, when it was added before the group, with
+/// [`FlowData::get`](fiftyone_pipeline_core::FlowData::get) and the other
+/// reads that need no `unsafe`, as it reads any other data.
+///
+/// [`DEVICE_DATA_KEY`] reads it as `&dyn DeviceData`, as it reads a
+/// [`DeviceDataBase`].
+///
+/// ```
+/// use fiftyone_device_detection_shared::{DeviceData, DeviceDataCloud};
+/// use fiftyone_pipeline_core::ElementData;
+///
+/// let device = DeviceDataCloud::new().set("IsMobile", true);
+/// assert!(*device.is_mobile().value().unwrap());
+/// assert!(device.as_sync().is_some());
+/// ```
+#[derive(Debug, Clone)]
+pub struct DeviceDataCloud {
+    values: HeldValues,
+}
+
+impl DeviceDataCloud {
+    /// Create an empty device data attributed to the device-detection engine
+    /// (data key [`DEVICE_ELEMENT_DATA_KEY`]).
+    pub fn new() -> Self {
+        DeviceDataCloud::from_base(AspectDataBase::new(DEVICE_ELEMENT_DATA_KEY))
     }
 
-    /// What a read through the reader gave. A property the reader holds with
-    /// no value for this detection carries the reader's reason, or the bag's
-    /// own explanation when the reader gives none.
-    fn lookup_outcome(&self, outcome: ReadOutcome, name: &str) -> Lookup {
-        match outcome {
-            Ok(Ok(value)) => Lookup::Found(value),
-            Ok(Err(Some(reason))) => Lookup::NoValue(reason),
-            Ok(Err(None)) => self.absent(name),
-            Err(message) => Lookup::Failed(message),
-        }
-    }
-
-    /// Look up the property a typed accessor reads, by the accessor's slot
-    /// and the property's name. With nothing in the bag and nothing held with
-    /// no value, the reader reads it at the position it resolved for the
-    /// slot, so no name is looked up. Otherwise, or when the reader resolved
-    /// no position, it is looked up by name as [`Self::lookup`] does.
-    fn lookup_at(&self, slot: usize, name: &str) -> Lookup {
-        if self.base.values().is_empty() && self.no_values.is_empty() {
-            if let Some(outcome) = self
-                .deferred
-                .as_ref()
-                .and_then(|deferred| deferred.get_at(slot))
-            {
-                return self.lookup_outcome(outcome, name);
-            }
-        }
-        self.lookup(name)
-    }
-
-    /// The message of a property held with no value.
-    fn no_value_message(&self, name: &str) -> Option<&str> {
-        self.no_values
-            .get_value(name)
-            .and_then(PropertyValue::as_str)
-    }
-
-    /// Whether the bag, the properties held with no value or the reader hold
-    /// a property.
-    fn holds(&self, name: &str) -> bool {
-        self.base.values().get_value(name).is_some()
-            || self.no_values.get_value(name).is_some()
-            || self
-                .deferred
-                .as_ref()
-                .is_some_and(|deferred| deferred.readable(name).is_some())
-    }
-
-    /// The bag's own explanation of a property it has no value for.
-    fn absent(&self, name: &str) -> Lookup {
-        match self.base.values().get(name) {
-            Ok(value) => Lookup::Found(value),
-            Err(absent) => Lookup::Absent(absent),
+    /// Create a device data wrapping an existing [`AspectDataBase`], so the
+    /// engine keys and cache-hit flag it carries are preserved.
+    pub fn from_base(base: AspectDataBase) -> Self {
+        DeviceDataCloud {
+            values: HeldValues::new(base, "DeviceDataCloud"),
         }
     }
 
-    /// Look a property up by name and convert its value to a typed value,
-    /// explaining a no-value.
-    fn typed<T>(
-        &self,
-        name: &str,
-        convert: impl FnOnce(PropertyValue) -> Option<T>,
-    ) -> AspectPropertyValue<T> {
-        Self::converted(self.lookup(name), convert)
+    /// Cloud data has no reader, so every read is of the values it holds.
+    fn deferred(&self) -> Option<&DeferredValues> {
+        None
     }
+}
 
-    /// As [`Self::typed`], for the property a typed accessor reads by its
-    /// slot.
-    fn typed_at<T>(
-        &self,
-        slot: usize,
-        name: &str,
-        convert: impl FnOnce(PropertyValue) -> Option<T>,
-    ) -> AspectPropertyValue<T> {
-        Self::converted(self.lookup_at(slot, name), convert)
-    }
+shared_device_data!(DeviceDataCloud);
 
-    /// Convert a looked-up value to a typed value, explaining a no-value.
-    /// Inlined so that a read by name costs no more for sharing this with a
-    /// read at a slot.
-    #[inline]
-    fn converted<T>(
-        lookup: Lookup,
-        convert: impl FnOnce(PropertyValue) -> Option<T>,
-    ) -> AspectPropertyValue<T> {
-        match lookup {
-            Lookup::Found(value) => match convert(value) {
-                Some(typed) => AspectPropertyValue::new(typed),
-                None => AspectPropertyValue::no_value(WRONG_TYPE_MESSAGE),
-            },
-            Lookup::Absent(_) => AspectPropertyValue::no_value(ABSENT_MESSAGE),
-            Lookup::NoValue(message) | Lookup::Missing(message) | Lookup::Failed(message) => {
-                AspectPropertyValue::no_value(message)
-            }
+/// The device data types of this crate that a `&dyn DeviceData` can be.
+enum Shipped<'a> {
+    OnPremise(&'a DeviceDataBase),
+    Cloud(&'a DeviceDataCloud),
+    Other,
+}
+
+/// The reads by name of [`DeviceDataBase`] and [`DeviceDataCloud`], for the
+/// `&dyn DeviceData` that [`DEVICE_DATA_KEY`] gives, so a caller reads by
+/// name whichever engine gave the data.
+///
+/// For data of another type that implements
+/// [`DeviceData`](crate::DeviceData), each read gives no value, with a
+/// reason saying the implementation does not provide it.
+impl dyn DeviceData {
+    /// The data as one of the types of this crate.
+    fn shipped(&self) -> Shipped<'_> {
+        let data = self.as_any();
+        if let Some(cloud) = data.downcast_ref::<DeviceDataCloud>() {
+            return Shipped::Cloud(cloud);
+        }
+        match data.downcast_ref::<DeviceDataBase>() {
+            Some(on_premise) => Shipped::OnPremise(on_premise),
+            None => Shipped::Other,
         }
     }
 
-    /// Set a property value, overwriting any existing value for that name, and
-    /// return `self` for chaining during construction. The name is matched
-    /// case-insensitively. Delegates to [`AspectDataBase::set`].
-    pub fn set(mut self, name: impl AsRef<str>, value: impl Into<PropertyValue>) -> Self {
-        self.base = self.base.set(name, value);
-        self
-    }
-
-    /// Insert a property value by mutable reference (for use after the data has
-    /// been created), overwriting any existing value for that name. Delegates
-    /// to [`AspectDataBase::insert`].
-    pub fn insert(&mut self, name: impl AsRef<str>, value: impl Into<PropertyValue>) {
-        self.base.insert(name, value);
-    }
-
-    /// Hold a property with no value, with the message that says why, as a
-    /// cloud engine does for a property the response gives as null.
-    ///
-    /// The typed accessor then gives a no-value carrying `message`, and
-    /// [`ElementData::get`] fails with it. The data holds the property, so
-    /// nothing is logged and no missing property reason is given. A value
-    /// set for the same name takes precedence. The name is matched
-    /// case-insensitively.
-    pub fn insert_no_value(&mut self, name: impl AsRef<str>, message: impl Into<String>) {
-        if self.no_values.get_value(name.as_ref()).is_none() {
-            self.no_value_places.push(self.base.values().len());
-        }
-        self.no_values
-            .insert(name, PropertyValue::String(message.into()));
-    }
-
-    /// Mark this data as having been served from a cache hit. Delegates to
-    /// [`AspectDataBase::set_cache_hit`].
-    pub fn set_cache_hit(&mut self) {
-        self.base.set_cache_hit();
-    }
-
-    /// Borrow the wrapped [`AspectDataBase`], which holds the values set on
-    /// this data directly. Values a reader supplies and properties held with
-    /// no value are not in it, so read through [`ElementData`] or the typed
-    /// getters to see every property.
-    pub fn base(&self) -> &AspectDataBase {
-        &self.base
-    }
-
-    /// Mutably borrow the wrapped [`AspectDataBase`].
-    pub fn base_mut(&mut self) -> &mut AspectDataBase {
-        &mut self.base
-    }
-
-    /// Read a string-typed property, wrapping the result in an
-    /// [`AspectPropertyValue`]. Absent or wrong-typed values become a no-value
-    /// with an explanatory message.
-    ///
-    /// The generated [`DeviceData`](crate::DeviceData) accessors delegate here
-    /// (and to the sibling typed getters) by property name.
+    /// As [`DeviceDataBase::string_property`].
     pub fn string_property(&self, name: &str) -> AspectPropertyValue<String> {
-        self.typed(name, |value| value.as_str().map(str::to_owned))
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.string_property(name),
+            Shipped::Cloud(data) => data.string_property(name),
+            Shipped::Other => not_provided(name),
+        }
     }
 
-    /// Read a boolean-typed property, wrapping the result in an
-    /// [`AspectPropertyValue`].
+    /// As [`DeviceDataBase::bool_property`].
     pub fn bool_property(&self, name: &str) -> AspectPropertyValue<bool> {
-        self.typed(name, |value| value.as_bool())
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.bool_property(name),
+            Shipped::Cloud(data) => data.bool_property(name),
+            Shipped::Other => not_provided(name),
+        }
     }
 
-    /// Read an integer-typed property, wrapping the result in an
-    /// [`AspectPropertyValue`].
+    /// As [`DeviceDataBase::integer_property`].
     pub fn integer_property(&self, name: &str) -> AspectPropertyValue<i64> {
-        self.typed(name, |value| value.as_integer())
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.integer_property(name),
+            Shipped::Cloud(data) => data.integer_property(name),
+            Shipped::Other => not_provided(name),
+        }
     }
 
-    /// Read a double-typed property, wrapping the result in an
-    /// [`AspectPropertyValue`]. Single-precision properties are surfaced as
-    /// doubles too, so this serves every floating-point Device Detection
-    /// property.
+    /// As [`DeviceDataBase::double_property`].
     pub fn double_property(&self, name: &str) -> AspectPropertyValue<f64> {
-        self.typed(name, |value| value.as_double())
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.double_property(name),
+            Shipped::Cloud(data) => data.double_property(name),
+            Shipped::Other => not_provided(name),
+        }
     }
 
-    /// Read a string-list-typed property, wrapping the result in an
-    /// [`AspectPropertyValue`]. A single string value is accepted and returned
-    /// as a one-element list, since some sources return a scalar where the
-    /// property is declared as a list.
+    /// As [`DeviceDataBase::string_list_property`].
     pub fn string_list_property(&self, name: &str) -> AspectPropertyValue<Vec<String>> {
-        self.typed(name, string_list)
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.string_list_property(name),
+            Shipped::Cloud(data) => data.string_list_property(name),
+            Shipped::Other => not_provided(name),
+        }
     }
 
-    /// Read a string-typed property through the slot of its typed accessor
-    /// in [`TYPED_PROPERTY_NAMES`](crate::TYPED_PROPERTY_NAMES), as
-    /// [`Self::string_property`] reads it by `name`. The generated
-    /// [`DeviceData`](crate::DeviceData) accessors call this and its
-    /// siblings.
-    pub fn string_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<String> {
-        self.typed_at(slot, name, |value| value.as_str().map(str::to_owned))
+    /// As [`DeviceDataBase::values_as_string`], which only the on-premise
+    /// engine's data offers.
+    pub fn values_as_string(&self) -> Option<&dyn ProvidesValuesAsString> {
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.values_as_string(),
+            Shipped::Cloud(_) | Shipped::Other => None,
+        }
     }
+}
 
-    /// Read a boolean-typed property through its typed accessor's slot.
-    pub fn bool_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<bool> {
-        self.typed_at(slot, name, |value| value.as_bool())
-    }
-
-    /// Read an integer-typed property through its typed accessor's slot.
-    pub fn integer_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<i64> {
-        self.typed_at(slot, name, |value| value.as_integer())
-    }
-
-    /// Read a double-typed property through its typed accessor's slot.
-    pub fn double_property_at(&self, slot: usize, name: &str) -> AspectPropertyValue<f64> {
-        self.typed_at(slot, name, |value| value.as_double())
-    }
-
-    /// Read a string-list-typed property through its typed accessor's slot.
-    pub fn string_list_property_at(
-        &self,
-        slot: usize,
-        name: &str,
-    ) -> AspectPropertyValue<Vec<String>> {
-        self.typed_at(slot, name, string_list)
-    }
+/// The no-value a read by name gives for device data of a type this crate
+/// does not know.
+fn not_provided<T>(name: &str) -> AspectPropertyValue<T> {
+    AspectPropertyValue::no_value(format!(
+        "Property '{name}' is not provided by this implementation of DeviceData."
+    ))
 }
 
 /// A string list, or a single string as a one-element list.
@@ -702,6 +1027,26 @@ impl Default for DeviceDataBase {
     }
 }
 
+impl From<DeviceDataCloud> for DeviceDataBase {
+    /// Device data holding the same values and no reader, for a list that
+    /// also holds data an on-premise engine gave, such as a
+    /// [`MultiDeviceData`](crate::MultiDeviceData).
+    fn from(cloud: DeviceDataCloud) -> Self {
+        let mut values = cloud.values;
+        values.type_name = "DeviceDataBase";
+        DeviceDataBase {
+            values,
+            deferred: None,
+        }
+    }
+}
+
+impl Default for DeviceDataCloud {
+    fn default() -> Self {
+        DeviceDataCloud::new()
+    }
+}
+
 impl ProvidesValuesAsString for DeviceDataBase {
     /// The string the reader stores for the property, read each time. A
     /// property in the bag, or one the reader does not hold as a string such
@@ -709,34 +1054,27 @@ impl ProvidesValuesAsString for DeviceDataBase {
     /// giving a string value as it is and no value for any other. A property
     /// with no value has the message the typed accessors give.
     fn value_as_string(&self, name: &str) -> AspectPropertyValue<String> {
-        let in_bag =
-            self.base.values().get_value(name).is_some() || self.no_value_message(name).is_some();
+        let in_bag = self.values.base.values().get_value(name).is_some()
+            || self.values.no_value_message(name).is_some();
         let stored = if in_bag {
             None
         } else {
-            self.deferred
-                .as_ref()
+            self.deferred()
                 .and_then(|deferred| deferred.stored_string(name))
         };
         let lookup = match stored {
-            Some(outcome) => {
-                self.lookup_outcome(outcome.map(|value| value.map(PropertyValue::String)), name)
-            }
-            None => self.lookup(name),
+            Some(outcome) => self
+                .values
+                .lookup_outcome(outcome.map(|value| value.map(PropertyValue::String)), name),
+            None => self.values.lookup(name, self.deferred()),
         };
-        Self::converted(lookup, |value| value.as_str().map(str::to_owned))
+        HeldValues::converted(lookup, |value| value.as_str().map(str::to_owned))
     }
 }
 
 impl ElementData for DeviceDataBase {
     fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
-        match self.lookup(name) {
-            Lookup::Found(value) => Ok(value),
-            Lookup::Absent(absent) => Err(absent),
-            Lookup::NoValue(message) | Lookup::Missing(message) | Lookup::Failed(message) => {
-                Err(NoValueError::new(message))
-            }
-        }
+        self.values.get(name, self.deferred())
     }
 
     /// Whether the bag, the properties held with no value or the reader hold
@@ -746,41 +1084,17 @@ impl ElementData for DeviceDataBase {
     /// or a failed cloud request, it answers `true`, because without one the
     /// data cannot say which properties should be there.
     fn has_property(&self, name: &str) -> bool {
-        !self.base.knows_missing_properties() || self.holds(name)
+        self.values.has_property(name, self.deferred())
     }
 
     /// The names of the properties in the bag and those held with no value,
     /// in the order they were added, then those the reader holds, with or
     /// without a value, as .NET's data lists every property it holds. A
     /// property with no value is listed so the JSON builder writes it as
-    /// null with the reason, in the place the cloud response gave it.
-    /// Listing reads nothing.
+    /// null with the reason, in the place it was added. Listing reads
+    /// nothing.
     fn keys(&self) -> Vec<String> {
-        let bag = self.base.keys();
-        let mut keys = Vec::with_capacity(bag.len() + self.no_value_places.len());
-        let mut listed = 0;
-        for (name, &place) in self.no_values.keys().into_iter().zip(&self.no_value_places) {
-            // The bag only grows, so each place is at least the one before
-            // and at most the bag's length.
-            let place = place.clamp(listed, bag.len());
-            keys.extend_from_slice(&bag[listed..place]);
-            listed = place;
-            if self.base.values().get_value(&name).is_none() {
-                keys.push(name);
-            }
-        }
-        keys.extend_from_slice(&bag[listed..]);
-        if let Some(deferred) = &self.deferred {
-            // The reader's names are distinct, so only the few names set
-            // directly can repeat one of them.
-            let set_directly = keys.len();
-            for name in deferred.keys() {
-                if !keys[..set_directly].contains(&name) {
-                    keys.push(name);
-                }
-            }
-        }
-        keys
+        self.values.keys(self.deferred())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -792,13 +1106,35 @@ impl ElementData for DeviceDataBase {
     }
 }
 
-impl AspectData for DeviceDataBase {
-    fn engine_keys(&self) -> &[String] {
-        self.base.engine_keys()
+impl ElementData for DeviceDataCloud {
+    fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
+        self.values.get(name, None)
     }
 
-    fn cache_hit(&self) -> bool {
-        self.base.cache_hit()
+    /// Whether the bag or the properties held with no value hold the
+    /// property, answered as [`DeviceDataBase`] answers it.
+    fn has_property(&self, name: &str) -> bool {
+        self.values.has_property(name, None)
+    }
+
+    /// The names of the properties in the bag and those held with no value,
+    /// in the order they were added, as [`DeviceDataBase`] lists them, so
+    /// the JSON builder writes a property with no value as null with the
+    /// reason, in the place the cloud response gave it.
+    fn keys(&self) -> Vec<String> {
+        self.values.keys(None)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
     }
 }
 
@@ -1598,5 +1934,158 @@ mod tests {
         for name in names {
             assert_eq!(reads_of(&reads, name), 1, "{name}");
         }
+    }
+
+    fn assert_sync<T: Sync>() {}
+
+    /// Cloud device data holds its values and reads nothing on request, so
+    /// it is `Sync` and says so, where device data that can read a results
+    /// instance does not.
+    #[test]
+    fn cloud_data_is_sync_and_says_so() {
+        assert_sync::<DeviceDataCloud>();
+        assert_send::<DeviceDataCloud>();
+        assert!(DeviceDataCloud::new().as_sync().is_some());
+        assert!(DeviceDataBase::new().as_sync().is_none());
+    }
+
+    /// Cloud data built the way the cloud engine builds it reads as data
+    /// with no reader built the same way does, and a conversion keeps every
+    /// value.
+    #[test]
+    fn cloud_data_reads_as_data_with_no_reader_does() {
+        let mut cloud = DeviceDataCloud::new()
+            .set("IsMobile", true)
+            .set("HardwareName", "Pixel");
+        let mut base = DeviceDataBase::new()
+            .set("IsMobile", true)
+            .set("HardwareName", "Pixel");
+        cloud.insert_no_value("HardwareVendor", "Not in the response.");
+        base.insert_no_value("HardwareVendor", "Not in the response.");
+
+        assert_eq!(cloud.keys(), base.keys());
+        for name in ["IsMobile", "HardwareName", "HardwareVendor", "Absent"] {
+            assert_eq!(
+                format!("{:?}", cloud.get(name)),
+                format!("{:?}", base.get(name)),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            format!("{:?}", cloud.hardware_name()),
+            format!("{:?}", base.hardware_name())
+        );
+        assert_eq!(
+            cloud.hardware_vendor().no_value_message(),
+            Some("Not in the response.")
+        );
+
+        let converted = DeviceDataBase::from(cloud.clone());
+        assert_eq!(converted.keys(), cloud.keys());
+        assert_eq!(
+            format!("{:?}", converted.is_mobile()),
+            format!("{:?}", cloud.is_mobile())
+        );
+    }
+
+    /// The shared key reads device data of either type as the trait both
+    /// implement, and nothing of another type.
+    #[test]
+    fn the_shared_key_reads_either_type() {
+        let base = DeviceDataBase::new().set("PlatformName", "iOS");
+        let cloud = DeviceDataCloud::new().set("PlatformName", "Android");
+        let read = |data: &dyn ElementData| {
+            DEVICE_DATA_KEY
+                .read(data)
+                .map(|device| device.platform_name().value().unwrap().clone())
+        };
+        assert_eq!(read(&base).as_deref(), Some("iOS"));
+        assert_eq!(read(&cloud).as_deref(), Some("Android"));
+        assert!(read(&MapElementData::new().set("PlatformName", "iOS")).is_none());
+    }
+
+    /// The reads by name of either type are reached through the trait object
+    /// the shared key gives, and data of another type gives no value.
+    #[test]
+    fn reads_by_name_through_the_trait_object() {
+        let (reader, _reads) = CountingReader::new();
+        let base = DeviceDataBase::new().with_reader(reader);
+        let cloud = DeviceDataCloud::new()
+            .set("IsMobile", false)
+            .set("PlatformName", "Android");
+        let base: &dyn DeviceData = &base;
+        let cloud: &dyn DeviceData = &cloud;
+        assert_eq!(base.bool_property("IsMobile").value().ok(), Some(&true));
+        assert_eq!(cloud.bool_property("IsMobile").value().ok(), Some(&false));
+        assert_eq!(
+            cloud
+                .string_property("PlatformName")
+                .value()
+                .ok()
+                .map(String::as_str),
+            Some("Android")
+        );
+        assert_eq!(
+            format!("{:?}", cloud.string_list_property("PlatformName")),
+            format!(
+                "{:?}",
+                DeviceDataCloud::new()
+                    .set("PlatformName", "Android")
+                    .string_list_property("PlatformName")
+            )
+        );
+        assert!(base.values_as_string().is_none());
+        assert!(cloud.values_as_string().is_none());
+
+        struct Other(AspectDataBase);
+        impl ElementData for Other {
+            fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
+                self.0.get(name)
+            }
+            fn keys(&self) -> Vec<String> {
+                self.0.keys()
+            }
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+        }
+        impl AspectData for Other {
+            fn engine_keys(&self) -> &[String] {
+                self.0.engine_keys()
+            }
+            fn cache_hit(&self) -> bool {
+                false
+            }
+        }
+        impl sealed::AccessorReads for Other {
+            fn string_property_at(&self, _: usize, name: &str) -> AspectPropertyValue<String> {
+                not_provided(name)
+            }
+            fn bool_property_at(&self, _: usize, name: &str) -> AspectPropertyValue<bool> {
+                not_provided(name)
+            }
+            fn integer_property_at(&self, _: usize, name: &str) -> AspectPropertyValue<i64> {
+                not_provided(name)
+            }
+            fn double_property_at(&self, _: usize, name: &str) -> AspectPropertyValue<f64> {
+                not_provided(name)
+            }
+            fn string_list_property_at(
+                &self,
+                _: usize,
+                name: &str,
+            ) -> AspectPropertyValue<Vec<String>> {
+                not_provided(name)
+            }
+        }
+        let other = Other(AspectDataBase::new(DEVICE_ELEMENT_DATA_KEY).set("IsMobile", true));
+        let other: &dyn DeviceData = &other;
+        assert_eq!(
+            other.bool_property("IsMobile").no_value_message(),
+            Some("Property 'IsMobile' is not provided by this implementation of DeviceData.")
+        );
     }
 }

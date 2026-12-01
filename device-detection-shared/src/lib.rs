@@ -28,10 +28,11 @@
 //! build on, implementing the
 //! [device-detection specification](https://github.com/51Degrees/specifications/tree/main/device-detection-specification).
 //! Keeping these here, rather than in either engine crate, is what makes the two
-//! engines interface-compatible: both populate the same [`DeviceDataBase`] under
-//! the same [`DEVICE_DATA_KEY`], so a consuming application can swap an
-//! on-premise engine for a cloud one (or the reverse) without touching its
-//! result-reading code.
+//! engines interface-compatible, because the on-premise engine's
+//! [`DeviceDataBase`] and the cloud engine's [`DeviceDataCloud`] implement the
+//! same [`DeviceData`] accessors, and [`DEVICE_DATA_KEY`] reads either as
+//! `&dyn DeviceData`, so a consuming application can swap an on-premise engine
+//! for a cloud one (or the reverse) without touching its result-reading code.
 //!
 //! ## What the crate provides
 //!
@@ -45,18 +46,23 @@
 //! - [`DeviceDataBase`], a concrete backing that embeds an
 //!   [`AspectDataBase`](fiftyone_pipeline_engines::AspectDataBase) and reads
 //!   each typed property out of the dynamic property bag, wrapping it in an
-//!   `AspectPropertyValue`. Both engines write into one of these.
+//!   `AspectPropertyValue`, or from the native results through a reader. The
+//!   on-premise engine writes into one of these.
+//! - [`DeviceDataCloud`], the same backing with no reader, so its type is
+//!   `Sync`. The cloud engine writes into one of these.
 //! - [`DEVICE_DATA_KEY`], the [`TypedKey`](fiftyone_pipeline_core::TypedKey)
-//!   used to store and retrieve the device data, with the data key string
+//!   used to read either as `&dyn DeviceData`, with the data key string
 //!   `"device"`.
 //! - [`GENERATED_PROPERTY_TYPES`] (and the [`declared_property_value_type`] /
 //!   [`default_property_metadata`] helpers derived from it) which a wrapper can
 //!   use to type and publish the generated property set.
 //! - [`UACH_EVIDENCE_QUERY_KEY`] and [`UACH_EVIDENCE_COOKIE_KEY`], the keys
 //!   the high entropy values are supplied under.
-//! - [`MultiDeviceData`], the list of device profiles a hardware-profile
-//!   lookup by TAC or native model gives, stored under [`HARDWARE_DATA_KEY`]
-//!   (data key string `"hardware"`) by the cloud and on-premise lookups alike.
+//! - [`MultiDeviceData`], the list of device profiles an on-premise
+//!   hardware-profile lookup by TAC or native model gives, and
+//!   [`MultiDeviceDataCloud`], the list the cloud lookup gives, both stored
+//!   under the data key string `"hardware"`. [`HARDWARE_DATA_KEY`] reads
+//!   either as `&dyn MultiProfileData`.
 //! - [`UachJsConversionElement`], deprecated, the User-Agent Client Hints
 //!   high-entropy decoder element described in the
 //!   [UA-CH high-entropy decoder specification](https://github.com/51Degrees/specifications/blob/main/device-detection-specification/pipeline-elements/uach-high-entropy-decoder.md).
@@ -83,13 +89,13 @@ mod uach;
 
 pub use data::{
     declared_property_value_type, default_aspect_property_metadata, default_property_metadata,
-    generated_property_names, DeviceDataBase, DevicePropertyReader, StoredOutcome, DEVICE_DATA_KEY,
-    DEVICE_ELEMENT_DATA_KEY,
+    generated_property_names, DeviceDataBase, DeviceDataCloud, DevicePropertyReader, StoredOutcome,
+    DEVICE_DATA_KEY, DEVICE_ELEMENT_DATA_KEY,
 };
 pub use device_data::{DeviceData, GENERATED_PROPERTY_TYPES, TYPED_PROPERTY_NAMES};
 pub use multi_device::{
-    MultiDeviceData, ProfileReader, HARDWARE_DATA_KEY, HARDWARE_ELEMENT_DATA_KEY,
-    PROFILES_PROPERTY_NAME,
+    MultiDeviceData, MultiDeviceDataCloud, MultiProfileData, ProfileReader, HARDWARE_DATA_KEY,
+    HARDWARE_ELEMENT_DATA_KEY, PROFILES_PROPERTY_NAME,
 };
 #[allow(deprecated)]
 pub use uach::UachJsConversionElement;

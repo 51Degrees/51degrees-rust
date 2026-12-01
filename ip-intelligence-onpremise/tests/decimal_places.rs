@@ -32,9 +32,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fiftyone_ip_intelligence_onpremise::{
-    IpIntelligenceData, IpIntelligenceOnPremiseEngineBuilder, IP_DATA_KEY,
-};
+use fiftyone_ip_intelligence_onpremise::{IpIntelligenceOnPremiseEngineBuilder, IP_DATA_KEY};
 use fiftyone_native::ipi::Manager;
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};

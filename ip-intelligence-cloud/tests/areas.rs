@@ -31,10 +31,8 @@ use std::sync::Arc;
 use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
 };
-use fiftyone_ip_intelligence_cloud::{
-    IpIntelligenceCloudEngine, IpIntelligenceData, WktString, IP_DATA_KEY,
-};
-use fiftyone_pipeline_core::{ElementData, Evidence, Pipeline, PropertyValue};
+use fiftyone_ip_intelligence_cloud::{IpIntelligenceCloudEngine, WktString, IP_DATA_KEY};
+use fiftyone_pipeline_core::{Evidence, Pipeline, PropertyValue};
 
 /// The properties the resource key offers.
 const ACCESSIBLE_PROPERTIES: &str = r#"{
@@ -174,7 +172,9 @@ fn its_element_data_is_read_only_once_processed() {
         "no data under '{}'",
         IP_DATA_KEY.name()
     );
-    match data.get_or_add(IP_DATA_KEY, || unreachable!("the element added its data")) {
+    match data.get_or_add(IpIntelligenceCloudEngine::DATA_KEY, || {
+        unreachable!("the element added its data")
+    }) {
         Err(fiftyone_pipeline_core::Error::PipelineConfiguration { message }) => {
             assert!(message.contains("cannot be written"), "{message}")
         }

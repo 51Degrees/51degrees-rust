@@ -40,7 +40,7 @@ use chrono::{DateTime, Utc};
 
 use fiftyone_device_detection_shared::{
     declared_property_value_type, DeviceDataBase, DevicePropertyReader, StoredOutcome,
-    DEVICE_DATA_KEY, DEVICE_ELEMENT_DATA_KEY, TYPED_PROPERTY_NAMES,
+    DEVICE_ELEMENT_DATA_KEY, TYPED_PROPERTY_NAMES,
 };
 use fiftyone_native::dd::{
     hardware_profile_script, DataFileComponent, DataFileProperty, DataFileValue, HashOptions,
@@ -49,7 +49,7 @@ use fiftyone_native::dd::{
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{
     Error, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
-    PropertyMetaData, PropertyValue, PropertyValueType, Result,
+    PropertyMetaData, PropertyValue, PropertyValueType, Result, TypedKey,
 };
 use fiftyone_pipeline_engines::{
     product_name, AspectEngine, AspectEngineDataFile, AspectPropertyMetaData,
@@ -469,6 +469,13 @@ fn describe(
 }
 
 impl DeviceDetectionOnPremiseEngine {
+    /// The typed key under which this engine's [`DeviceDataBase`] is stored
+    /// in a flow data. [`DEVICE_DATA_KEY`](fiftyone_device_detection_shared::DEVICE_DATA_KEY)
+    /// reads the same data as `&dyn DeviceData`, as it reads the cloud
+    /// engine's, and this key reads it as the concrete type, for example for
+    /// [`DeviceDataBase::values_as_string`].
+    pub const DATA_KEY: TypedKey<DeviceDataBase> = TypedKey::new(DEVICE_ELEMENT_DATA_KEY);
+
     /// The product name of the Hash data file at `path`, read from its
     /// header without loading the file, for example `V4TAC`, as a data
     /// update asks the Distributor for it. `None` when the file is missing,
@@ -874,7 +881,7 @@ impl FlowElement for DeviceDetectionOnPremiseEngine {
         // (which borrows the flow data immutably for evidence) finishes before
         // the mutable element-data borrow begins.
         let device = self.detect(data)?;
-        data.get_or_add(DEVICE_DATA_KEY, || device)?;
+        data.get_or_add(Self::DATA_KEY, || device)?;
         Ok(())
     }
 
@@ -2049,7 +2056,9 @@ mod tests {
         }
 
         data.process().expect("processing succeeds");
-        let device = data.get(DEVICE_DATA_KEY).expect("device data was produced");
+        let device = data
+            .get(DeviceDetectionOnPremiseEngine::DATA_KEY)
+            .expect("device data was produced");
         assert_eq!(
             format!("{:?}", device.is_mobile()),
             format!("{:?}", device.bool_property("IsMobile"))
@@ -2129,7 +2138,9 @@ mod tests {
             }
         }
         data.process().expect("processing succeeds");
-        let device = data.get(DEVICE_DATA_KEY).expect("device data was produced");
+        let device = data
+            .get(DeviceDetectionOnPremiseEngine::DATA_KEY)
+            .expect("device data was produced");
         assert_eq!(
             format!("{:?}", device.is_mobile()),
             format!("{:?}", device.bool_property("IsMobile"))

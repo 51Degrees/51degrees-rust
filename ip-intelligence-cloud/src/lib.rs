@@ -23,7 +23,7 @@
 //! [![51Degrees](https://51degrees.com/img/logo.png?utm_source=docs.rs&utm_medium=docs&utm_campaign=51degrees-rust&utm_content=fiftyone-ip-intelligence-cloud-lib.rs&utm_term=logo "Data rewards the curious")](https://51degrees.com/?utm_source=docs.rs&utm_medium=docs&utm_campaign=51degrees-rust&utm_content=fiftyone-ip-intelligence-cloud-lib.rs&utm_term=logo)
 //!
 //! Cloud IP-intelligence engine that maps the cloud JSON response to
-//! [`IpIntelligenceDataBase`].
+//! [`IpIntelligenceDataCloud`].
 //!
 //! This crate realises the
 //! [ip-intelligence-cloud specification](https://github.com/51Degrees/specifications/blob/main/ip-intelligence-specification/pipeline-elements/ip-intelligence-cloud.md).
@@ -35,11 +35,12 @@
 //! [`IpIntelligenceCloudEngine`]. The request engine makes the single HTTP call
 //! and stores the raw JSON response under its `cloud` data key. This engine then
 //! reads that JSON, slices out the part it owns (the `ip` member) and
-//! deserializes it into the shared
-//! [`IpIntelligenceDataBase`], stored under [`IP_DATA_KEY`]. Because both the
-//! cloud and on-premise engines produce that same type under that same key, a
-//! consuming application can swap one engine for the other without changing how
-//! it reads results.
+//! deserializes it into an [`IpIntelligenceDataCloud`], stored under the data
+//! key [`IP_DATA_KEY_NAME`]. The on-premise engine stores an
+//! [`IpIntelligenceDataBase`] under the same key, both implement the
+//! [`IpIntelligenceData`] accessors, and [`IP_DATA_KEY`] reads either as
+//! `&dyn IpIntelligenceData`, so a consuming application can swap one engine for
+//! the other without changing how it reads results.
 //!
 //! # Weighted values
 //!
@@ -106,7 +107,8 @@ pub use engine::{IpIntelligenceCloudEngine, IpIntelligenceCloudEngineBuilder};
 // Re-export the shared element-data type and key so a consumer of the cloud
 // engine can read results without depending on the shared crate directly.
 pub use fiftyone_ip_intelligence_shared::{
-    IpIntelligenceData, IpIntelligenceDataBase, IP_DATA_KEY, IP_DATA_KEY_NAME,
+    IpIntelligenceData, IpIntelligenceDataBase, IpIntelligenceDataCloud, IP_DATA_KEY,
+    IP_DATA_KEY_NAME,
 };
 
 // Re-export the weighted-value, WKT and aspect-value types used in this

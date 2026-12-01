@@ -39,7 +39,7 @@ use chrono::{DateTime, Utc};
 
 use fiftyone_ip_intelligence_shared::{
     declared_property_value_type, IpIntelligenceDataBase, IpIntelligencePropertyReader,
-    IP_DATA_KEY, IP_DATA_KEY_NAME, TYPED_PROPERTY_NAMES, WEIGHTED_PROPERTY_VALUE_TYPE,
+    IP_DATA_KEY_NAME, TYPED_PROPERTY_NAMES, WEIGHTED_PROPERTY_VALUE_TYPE,
 };
 use fiftyone_native::ipi::{
     ip_address_text, ClientIpEvidence, DataFileComponent, DataFileProperty, DataFileValue, Manager,
@@ -48,7 +48,7 @@ use fiftyone_native::ipi::{
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{
     round_angle, Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
-    PropertyMetaData, PropertyValueType, Result, WeightedValue,
+    PropertyMetaData, PropertyValueType, Result, TypedKey, WeightedValue,
 };
 use fiftyone_pipeline_engines::{
     product_name, AspectEngine, AspectEngineDataFile, AspectPropertyMetaData, EngineDeployment,
@@ -117,7 +117,8 @@ const MCC_PROPERTY: &str = "Mcc";
 ///
 /// Reads IP-intelligence properties for the client IP carried in a request's
 /// evidence from a local `.ipi` data file, populating an
-/// [`IpIntelligenceDataBase`] under the shared [`IP_DATA_KEY`]. Implements
+/// [`IpIntelligenceDataBase`] under the data key [`IP_DATA_KEY_NAME`], which
+/// [`IP_DATA_KEY`](fiftyone_ip_intelligence_shared::IP_DATA_KEY) reads. Implements
 /// [`FlowElement`], [`AspectEngine`] and [`OnPremiseAspectEngine`].
 ///
 /// Build one with [`IpIntelligenceOnPremiseEngine::builder`]. The engine is
@@ -291,6 +292,13 @@ pub(crate) fn record_dates(manager: &Manager, data_file: &AspectEngineDataFile) 
 }
 
 impl IpIntelligenceOnPremiseEngine {
+    /// The typed key under which this engine's [`IpIntelligenceDataBase`] is
+    /// stored in a flow data.
+    /// [`IP_DATA_KEY`](fiftyone_ip_intelligence_shared::IP_DATA_KEY) reads
+    /// the same data as `&dyn IpIntelligenceData`, as it reads the cloud
+    /// engine's, and this key reads it as the concrete type.
+    pub const DATA_KEY: TypedKey<IpIntelligenceDataBase> = TypedKey::new(IP_DATA_KEY_NAME);
+
     /// The product name of the IP Intelligence data file at `path`, read from its
     /// header without loading the file, for example `IPIV4Enterprise`, as a data
     /// update asks the Distributor for it. `None` when the file is missing,
@@ -1212,7 +1220,7 @@ impl FlowElement for IpIntelligenceOnPremiseEngine {
         // No results cache, because the result reads a results instance, so
         // it is not `Sync` and cannot be shared between requests.
         let produced = self.lookup(data)?;
-        data.get_or_add(IP_DATA_KEY, || produced)?;
+        data.get_or_add(Self::DATA_KEY, || produced)?;
         Ok(())
     }
 
@@ -1303,8 +1311,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    use fiftyone_ip_intelligence_shared::IP_DATA_KEY;
     use fiftyone_pipeline_core::{ElementData, Evidence, Pipeline};
-    use fiftyone_pipeline_engines::AspectData;
 
     /// Implemented twice for a `Sync` type, so naming `check` on one is then
     /// ambiguous and the test does not build.
@@ -2132,7 +2140,6 @@ mod tests {
     /// refresh, and a typed read gives what a read by name gives.
     #[test]
     fn each_typed_slot_reads_where_its_name_does() {
-        use fiftyone_ip_intelligence_shared::IpIntelligenceData;
         let Some(data_file) = ipi_data_file() else {
             eprintln!("no usable IP-intelligence data file; skipping the typed slots");
             return;
@@ -2431,7 +2438,7 @@ mod tests {
         let mut data = pipeline.create_flow_data_with(builder.build());
         data.process().expect("processing should not error");
         assert!(data.errors().is_empty(), "{evidence:?}");
-        data.get(IP_DATA_KEY)
+        data.get(IpIntelligenceOnPremiseEngine::DATA_KEY)
             .expect("ip data should be present")
             .clone()
     }

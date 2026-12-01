@@ -42,7 +42,7 @@
 use std::path::PathBuf;
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionPipelineBuilder, PerformanceProfile, DEVICE_DATA_KEY,
+    DeviceDetectionPipelineBuilder, PerformanceProfile, DEVICE_DATA_KEY,
 };
 use fiftyone_ip_intelligence::{IpIntelligencePipelineBuilder, IP_DATA_KEY};
 use fiftyone_pipeline_core::Evidence;
@@ -256,8 +256,8 @@ mod parallel_group {
     };
 
     use super::{
-        find_up, DeviceData, DeviceDetectionPipelineBuilder, IpIntelligencePipelineBuilder,
-        PerformanceProfile, DEVICE_DATA_KEY, IP_DATA_KEY,
+        find_up, DeviceDetectionPipelineBuilder, IpIntelligencePipelineBuilder, PerformanceProfile,
+        DEVICE_DATA_KEY, IP_DATA_KEY,
     };
 
     /// An element that always fails.

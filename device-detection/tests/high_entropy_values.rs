@@ -31,7 +31,7 @@
 use std::path::PathBuf;
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionPipelineBuilder, Evidence, PerformanceProfile, DEVICE_DATA_KEY,
+    DeviceDetectionPipelineBuilder, Evidence, PerformanceProfile, DEVICE_DATA_KEY,
     DEVICE_ELEMENT_DATA_KEY,
 };
 use fiftyone_pipeline_core::FlowElement;

@@ -63,12 +63,14 @@ use crate::value::PropertyValue;
 /// It is not bound on [`Sync`], because element data is not safe to use from
 /// several threads at once, so neither is a flow data. Element data that
 /// reads its values from an on-premise engine's results instance, such as the
-/// Device Detection and IP Intelligence data, takes no lock and is not
-/// `Sync`, as the
+/// on-premise Device Detection and IP Intelligence data, takes no lock and is
+/// not `Sync`, as the
 /// [thread-safety specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#results-instances)
 /// requires, so the compiler refuses code that shares it across threads. A
 /// caller that must share it wraps it in a lock of its own, such as a
-/// `Mutex`.
+/// `Mutex`. The Device Detection and IP Intelligence data a cloud engine
+/// gives holds its values and reads no results instance, so its type is
+/// `Sync`.
 ///
 /// The members of a parallel group read the element data added before the
 /// group from several threads at once. They read data whose type is `Sync`,

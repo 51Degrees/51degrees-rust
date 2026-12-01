@@ -34,7 +34,7 @@ use std::sync::Arc;
 use fiftyone_device_detection_onpremise::{
     DeviceDetectionOnPremiseEngine, DeviceDetectionOnPremiseEngineBuilder,
 };
-use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+use fiftyone_device_detection_shared::DEVICE_DATA_KEY;
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{Evidence, FlowData, Pipeline};
 

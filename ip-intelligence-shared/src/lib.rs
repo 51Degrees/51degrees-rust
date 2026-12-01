@@ -28,10 +28,12 @@
 //! build on, following the
 //! [ip-intelligence specification](https://github.com/51Degrees/specifications/tree/main/ip-intelligence-specification).
 //! Keeping these here, rather than in either engine crate, is what makes the two
-//! engines interface-compatible: both populate the same [`IpIntelligenceDataBase`]
-//! under the same [`IP_DATA_KEY`], so a consuming application can swap an
-//! on-premise engine for a cloud one (or the reverse) without touching its
-//! result-reading code. This mirrors the device-detection shared model in
+//! engines interface-compatible, because the on-premise engine's
+//! [`IpIntelligenceDataBase`] and the cloud engine's [`IpIntelligenceDataCloud`]
+//! implement the same [`IpIntelligenceData`] accessors, and [`IP_DATA_KEY`]
+//! reads either as `&dyn IpIntelligenceData`, so a consuming application can
+//! swap an on-premise engine for a cloud one (or the reverse) without touching
+//! its result-reading code. This mirrors the device-detection shared model in
 //! `fiftyone-device-detection-shared`.
 //!
 //! ## What the crate provides
@@ -47,11 +49,15 @@
 //!   Every accessor wraps its value in an
 //!   [`AspectPropertyValue`](fiftyone_pipeline_engines::AspectPropertyValue) so
 //!   an absent value carries the engine's no-value reason.
-//! - [`IpIntelligenceDataBase`], the concrete backing both engines populate. It
-//!   embeds an [`AspectDataBase`](fiftyone_pipeline_engines::AspectDataBase) and
-//!   keeps the typed values in dedicated stores beside it.
+//! - [`IpIntelligenceDataBase`], the concrete backing the on-premise engine
+//!   populates, which reads each value from the native results when it is
+//!   requested. It embeds an
+//!   [`AspectDataBase`](fiftyone_pipeline_engines::AspectDataBase) and keeps
+//!   the typed values in dedicated stores beside it.
+//! - [`IpIntelligenceDataCloud`], the concrete backing the cloud engine
+//!   populates, with the same stores and no reader, so its type is `Sync`.
 //! - [`IP_DATA_KEY`], the [`TypedKey`](fiftyone_pipeline_core::TypedKey) used to
-//!   store and retrieve the data, with the data key string `"ip"`.
+//!   read either as `&dyn IpIntelligenceData`, with the data key string `"ip"`.
 //! - [`GENERATED_PROPERTY_TYPES`] (and the [`generated_property_names`] and
 //!   [`default_property_metadata`] / [`default_aspect_property_metadata`]
 //!   helpers derived from it) a minimal wrapper can publish.
@@ -71,9 +77,9 @@ mod ip_intelligence_data;
 
 pub use data::{
     declared_property_value_type, default_aspect_property_metadata, default_property_metadata,
-    generated_property_names, IpIntelligenceDataBase, IpIntelligencePropertyReader, ValueStore,
-    WeightedStore, IP_DATA_KEY, IP_DATA_KEY_NAME, WEIGHTED_PROPERTY_VALUE_TYPE,
-    WEIGHTED_RECORD_RAW_WEIGHTING_KEY, WEIGHTED_RECORD_VALUE_KEY,
+    generated_property_names, IpIntelligenceDataBase, IpIntelligenceDataCloud,
+    IpIntelligencePropertyReader, ValueStore, WeightedStore, IP_DATA_KEY, IP_DATA_KEY_NAME,
+    WEIGHTED_PROPERTY_VALUE_TYPE, WEIGHTED_RECORD_RAW_WEIGHTING_KEY, WEIGHTED_RECORD_VALUE_KEY,
 };
 pub use ip_intelligence_data::{
     IpIntelligenceData, GENERATED_PROPERTY_TYPES, TYPED_PROPERTY_NAMES,

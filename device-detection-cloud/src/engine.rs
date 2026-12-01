@@ -26,7 +26,7 @@ use std::sync::{Arc, OnceLock};
 
 use fiftyone_pipeline_core::{
     Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, PropertyMetaData,
-    Result,
+    Result, TypedKey,
 };
 use fiftyone_pipeline_engines::{
     default_missing_property_reason, AspectEngine, AspectPropertyMetaData, EngineDeployment,
@@ -35,7 +35,7 @@ use fiftyone_pipeline_engines::{
 
 use fiftyone_cloud_request_engine::aspect::{aspect_response, AspectResponse};
 use fiftyone_cloud_request_engine::CloudRequestEngine;
-use fiftyone_device_detection_shared::{DeviceDataBase, DEVICE_DATA_KEY, DEVICE_ELEMENT_DATA_KEY};
+use fiftyone_device_detection_shared::{DeviceDataCloud, DEVICE_ELEMENT_DATA_KEY};
 
 use crate::dto::map_device_portion;
 use crate::meta::{fill_metadata, property_list_request_failed, DiscoveredMetadata};
@@ -44,7 +44,7 @@ use crate::meta::{fill_metadata, property_list_request_failed, DiscoveredMetadat
 const ENGINE_NAME: &str = "DeviceDetectionCloudEngine";
 
 /// An engine that turns the cloud JSON response into a
-/// [`DeviceDataBase`](fiftyone_device_detection_shared::DeviceDataBase).
+/// [`DeviceDataCloud`](fiftyone_device_detection_shared::DeviceDataCloud).
 ///
 /// It implements the
 /// [device-detection-cloud specification](https://github.com/51Degrees/specifications/blob/main/device-detection-specification/pipeline-elements/device-detection-cloud.md).
@@ -53,8 +53,8 @@ const ENGINE_NAME: &str = "DeviceDetectionCloudEngine";
 ///
 /// This engine consumes no evidence of its own. Instead it reads the raw JSON a
 /// [`CloudRequestEngine`] stored under the `cloud-response` data key, slices
-/// out the `device` member, and deserializes it into the shared
-/// [`DeviceDataBase`](fiftyone_device_detection_shared::DeviceDataBase). It must
+/// out the `device` member, and deserializes it into a
+/// [`DeviceDataCloud`](fiftyone_device_detection_shared::DeviceDataCloud). It must
 /// therefore sit *after* a `CloudRequestEngine` in the pipeline. The engine is
 /// constructed from an [`Arc<CloudRequestEngine>`], the same instance added to
 /// the pipeline, so it can also derive its property metadata from that engine's
@@ -62,12 +62,21 @@ const ENGINE_NAME: &str = "DeviceDetectionCloudEngine";
 ///
 /// # Interface compatibility with the on-premise engine
 ///
-/// The data it produces is the exact same type, under the exact same key
-/// ([`DEVICE_DATA_KEY`], data key string `"device"`), as the on-premise Hash
-/// engine. A consuming application reads its result through `DEVICE_DATA_KEY` or
-/// the shared [`DeviceData`](fiftyone_device_detection_shared::DeviceData)
-/// accessors and can swap a cloud engine for an on-premise one without changing
-/// its result-reading code.
+/// The data it produces implements the same
+/// [`DeviceData`](fiftyone_device_detection_shared::DeviceData) accessors,
+/// under the same key
+/// ([`DEVICE_DATA_KEY`](fiftyone_device_detection_shared::DEVICE_DATA_KEY),
+/// data key string `"device"`), as
+/// the on-premise Hash engine's. A consuming application reads its result
+/// through `DEVICE_DATA_KEY`, which gives either as `&dyn DeviceData`, and
+/// can swap a cloud engine for an on-premise one without changing its
+/// result-reading code.
+///
+/// The data holds the values the response gave and reads nothing on
+/// request, so its type is `Sync`, and a member of a parallel group that
+/// runs after this engine reads it with
+/// [`FlowData::get`](fiftyone_pipeline_core::FlowData::get) and the other
+/// reads that need no `unsafe`.
 ///
 /// # Metadata
 ///
@@ -97,7 +106,7 @@ const ENGINE_NAME: &str = "DeviceDetectionCloudEngine";
 /// use fiftyone_pipeline_core::{Evidence, Pipeline};
 /// use fiftyone_cloud_request_engine::CloudRequestEngine;
 /// use fiftyone_device_detection_cloud::DeviceDetectionCloudEngine;
-/// use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+/// use fiftyone_device_detection_shared::DEVICE_DATA_KEY;
 ///
 /// let request_engine = Arc::new(
 ///     CloudRequestEngine::builder()
@@ -142,6 +151,13 @@ pub struct DeviceDetectionCloudEngine {
 }
 
 impl DeviceDetectionCloudEngine {
+    /// The typed key under which this engine's [`DeviceDataCloud`] is stored
+    /// in a flow data.
+    /// [`DEVICE_DATA_KEY`](fiftyone_device_detection_shared::DEVICE_DATA_KEY)
+    /// reads the same data as `&dyn DeviceData`, as it reads the on-premise
+    /// engine's, and this key reads it as the concrete type.
+    pub const DATA_KEY: TypedKey<DeviceDataCloud> = TypedKey::new(DEVICE_ELEMENT_DATA_KEY);
+
     /// Start building a cloud device-detection engine.
     pub fn builder() -> DeviceDetectionCloudEngineBuilder {
         DeviceDetectionCloudEngineBuilder::new()
@@ -202,8 +218,8 @@ impl DeviceDetectionCloudEngine {
     /// Take the `device` portion of the cloud response through the shared
     /// Cloud Aspect Engine processing in
     /// [`fiftyone_cloud_request_engine::aspect`], and store the resulting
-    /// [`DeviceDataBase`](fiftyone_device_detection_shared::DeviceDataBase) under
-    /// [`DEVICE_DATA_KEY`].
+    /// [`DeviceDataCloud`](fiftyone_device_detection_shared::DeviceDataCloud) under
+    /// [`DEVICE_ELEMENT_DATA_KEY`].
     ///
     /// Returns an [`Error::PipelineConfiguration`] if no cloud request engine ran
     /// before this engine. A request engine that failed and recorded its own
@@ -221,9 +237,9 @@ impl DeviceDetectionCloudEngine {
                     DEVICE_ELEMENT_DATA_KEY,
                     module_path!(),
                 );
-                let mut device = DeviceDataBase::new();
+                let mut device = DeviceDataCloud::new();
                 device.base_mut().mark_cloud_request_failed();
-                data.get_or_add(DEVICE_DATA_KEY, || device)?;
+                data.get_or_add(Self::DATA_KEY, || device)?;
                 return Ok(());
             }
         };
@@ -232,7 +248,7 @@ impl DeviceDetectionCloudEngine {
         if let Some(metadata) = self.metadata.get() {
             metadata.add_missing_property_source(&mut device_data);
         }
-        data.get_or_add(DEVICE_DATA_KEY, || device_data)?;
+        data.get_or_add(Self::DATA_KEY, || device_data)?;
         Ok(())
     }
 }

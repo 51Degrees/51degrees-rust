@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
 };
-use fiftyone_ip_intelligence_cloud::{IpIntelligenceCloudEngine, IpIntelligenceData, IP_DATA_KEY};
+use fiftyone_ip_intelligence_cloud::{IpIntelligenceCloudEngine, IpIntelligenceData};
 use fiftyone_pipeline_core::{
     ElementData, Evidence, FlowData, FlowElement, MissingPropertyReason, Pipeline,
 };
@@ -87,7 +87,7 @@ const NOT_GRANTED_IP: &str = "WARN Aspect properties could not be loaded for \
 /// The record of each read of a property the data does not hold.
 fn missing_read(property: &str, reason: &str) -> String {
     format!(
-        "WARN Property '{property}' missing from aspect data 'IpIntelligenceDataBase'. {reason}"
+        "WARN Property '{property}' missing from aspect data 'IpIntelligenceDataCloud'. {reason}"
     )
 }
 
@@ -215,7 +215,9 @@ fn a_property_the_response_did_not_return_gives_the_resource_key_reason() {
     let engine = ip_engine(&request);
     let pipeline = pipeline(request, engine.clone());
     let data = process(&pipeline);
-    let ip = data.get(IP_DATA_KEY).expect("the IP data is there");
+    let ip = data
+        .get(IpIntelligenceCloudEngine::DATA_KEY)
+        .expect("the IP data is there");
     assert!(!ip.base().cloud_request_failed());
     assert_eq!(
         take_logged(),
@@ -273,7 +275,9 @@ fn a_property_the_response_gave_as_null_keeps_its_reason() {
     let engine = ip_engine(&request);
     let pipeline = pipeline(request, engine);
     let data = process(&pipeline);
-    let ip = data.get(IP_DATA_KEY).expect("the IP data is there");
+    let ip = data
+        .get(IpIntelligenceCloudEngine::DATA_KEY)
+        .expect("the IP data is there");
 
     // Each is held, and listed where the response gave it.
     for name in [
@@ -372,7 +376,9 @@ fn a_key_without_the_ip_product_is_logged_once_and_not_on_each_read() {
 
     for request in 1..=3 {
         let data = process(&pipeline);
-        let ip = data.get(IP_DATA_KEY).expect("the IP data is there");
+        let ip = data
+            .get(IpIntelligenceCloudEngine::DATA_KEY)
+            .expect("the IP data is there");
         assert!(ip.keys().is_empty());
         assert!(!ip.has_property("RegisteredName"));
         assert_eq!(
@@ -409,7 +415,9 @@ fn with_a_license_key_alone_every_property_counts_as_held() {
     let engine = ip_engine(&request);
     let pipeline = pipeline(request, engine);
     let data = process(&pipeline);
-    let ip = data.get(IP_DATA_KEY).expect("the IP data is there");
+    let ip = data
+        .get(IpIntelligenceCloudEngine::DATA_KEY)
+        .expect("the IP data is there");
 
     // The properties a license key grants are not listed, so the data
     // cannot say why one is missing.

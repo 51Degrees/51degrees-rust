@@ -43,7 +43,7 @@ Lite data file.
 
 ```rust,no_run
 use fiftyone_device_detection::configuration::{self, PipelineOptions};
-use fiftyone_device_detection::{DeviceData, Evidence, PipelineBuilder, DEVICE_DATA_KEY};
+use fiftyone_device_detection::{Evidence, PipelineBuilder, DEVICE_DATA_KEY};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = PipelineOptions::from_json(&std::fs::read_to_string("appsettings.json")?)?;

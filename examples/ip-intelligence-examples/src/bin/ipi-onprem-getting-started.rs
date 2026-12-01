@@ -38,8 +38,8 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use fiftyone_ip_intelligence::{
-    AspectPropertyValue, IpIntelligenceData, IpIntelligencePipelineBuilder, PerformanceProfile,
-    WeightedValue, IP_DATA_KEY,
+    AspectPropertyValue, IpIntelligencePipelineBuilder, PerformanceProfile, WeightedValue,
+    IP_DATA_KEY,
 };
 use fiftyone_pipeline_core::{Evidence, Pipeline};
 use ip_intelligence_examples::ENTERPRISE_PROPERTIES;

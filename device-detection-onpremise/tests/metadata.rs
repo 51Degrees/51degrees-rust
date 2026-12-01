@@ -34,7 +34,7 @@ use std::sync::Arc;
 use fiftyone_device_detection_onpremise::{
     DeviceDetectionOnPremiseEngine, DeviceDetectionOnPremiseEngineBuilder,
 };
-use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+use fiftyone_device_detection_shared::DeviceData;
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{ElementData, Evidence, FlowElement, Pipeline, PropertyValueType};
 use fiftyone_pipeline_engines::{AspectEngine, MissingPropertyReason, OnPremiseAspectEngine};
@@ -110,7 +110,7 @@ fn detect(
             .build(),
     );
     data.process().expect("processing succeeds");
-    data.get(DEVICE_DATA_KEY)
+    data.get(DeviceDetectionOnPremiseEngine::DATA_KEY)
         .expect("device data was produced")
         .clone()
 }

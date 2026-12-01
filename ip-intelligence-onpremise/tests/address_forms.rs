@@ -44,7 +44,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fiftyone_ip_intelligence_onpremise::{
-    IpIntelligenceDataBase, IpIntelligenceOnPremiseEngineBuilder, IP_DATA_KEY,
+    IpIntelligenceDataBase, IpIntelligenceOnPremiseEngine, IpIntelligenceOnPremiseEngineBuilder,
 };
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};
@@ -127,7 +127,7 @@ fn lookup(pipeline: &Arc<Pipeline>, address: &str) -> IpIntelligenceDataBase {
         "looking up {address} recorded {:?}",
         data.errors()
     );
-    data.get(IP_DATA_KEY)
+    data.get(IpIntelligenceOnPremiseEngine::DATA_KEY)
         .expect("the IP data should be there")
         .clone()
 }

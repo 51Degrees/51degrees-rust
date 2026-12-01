@@ -38,9 +38,12 @@
 //! [`MultiDeviceData`](fiftyone_device_detection_shared::MultiDeviceData)
 //! holding a list of profiles, each read with the same
 //! [`DeviceData`](fiftyone_device_detection_shared::DeviceData) accessors as
-//! a detection. The TAC and Native engines both write it under
-//! [`HARDWARE_DATA_KEY`](fiftyone_device_detection_shared::HARDWARE_DATA_KEY),
-//! as the cloud's hardware lookup does, so the same code reads either. The
+//! a detection. The TAC and Native engines both write it under the data key
+//! `hardware`, as the cloud's hardware lookup writes its
+//! [`MultiDeviceDataCloud`](fiftyone_device_detection_shared::MultiDeviceDataCloud),
+//! and
+//! [`HARDWARE_DATA_KEY`](fiftyone_device_detection_shared::HARDWARE_DATA_KEY)
+//! reads either, so the same code reads the result of either lookup. The
 //! engines keep the ids of the profiles they find and read the profiles on
 //! the first call to `profiles()`. As .NET's engines do, they write none of
 //! them to the JSON, so the JSON builder writes `hardware.profiles` empty.
@@ -60,7 +63,7 @@
 //!
 //! use fiftyone_device_detection_onpremise::DeviceDetectionOnPremiseEngineBuilder;
 //! use fiftyone_device_detection_property_keyed::{NativeEngineBuilder, TacEngineBuilder};
-//! use fiftyone_device_detection_shared::{DeviceData, HARDWARE_DATA_KEY};
+//! use fiftyone_device_detection_shared::HARDWARE_DATA_KEY;
 //! use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};
 //!
 //! let device = DeviceDetectionOnPremiseEngineBuilder::new("TAC-HashV41.hash")

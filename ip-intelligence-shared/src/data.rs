@@ -20,12 +20,13 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! The IP-intelligence element-data backing both engines populate.
+//! The IP-intelligence element-data backing the engines populate.
 //!
 //! This is the IP Intelligence counterpart of the device-detection
 //! `device-detection-shared::data` module. It defines the concrete backing
-//! ([`IpIntelligenceDataBase`]) that both engines populate, the [`TypedKey`]
-//! ([`IP_DATA_KEY`]) the result is stored under, and the value stores and
+//! the on-premise engine populates ([`IpIntelligenceDataBase`]) and the one
+//! the cloud engine populates ([`IpIntelligenceDataCloud`]), the
+//! [`TypedKey`] ([`IP_DATA_KEY`]) that reads either, and the value stores and
 //! metadata helpers around them. The strongly-typed read trait
 //! ([`IpIntelligenceData`](crate::IpIntelligenceData)) and its accessor set live
 //! in the generated [`crate::ip_intelligence_data`] module; this module supplies
@@ -57,7 +58,7 @@
 //! [`IpIntelligenceDataBase::weighted_string`], being its value as text with
 //! the full weighting, as the IP Intelligence data model requires.
 //!
-//! Both engines populate the same backing the same way: a plain value is stored
+//! Both engines populate their backing the same way: a plain value is stored
 //! through one of the `set_*` builders (for example
 //! [`IpIntelligenceDataBase::set_string`]); a weighted property is stored
 //! through [`IpIntelligenceDataBase::set_weighted_string`], which sorts the
@@ -78,6 +79,7 @@ use fiftyone_pipeline_engines::{
 };
 
 use crate::ip_intelligence_data::GENERATED_PROPERTY_TYPES;
+use crate::IpIntelligenceData;
 
 /// The string element-data key under which IP-intelligence data is stored in a
 /// flow data.
@@ -85,13 +87,40 @@ use crate::ip_intelligence_data::GENERATED_PROPERTY_TYPES;
 /// Both the cloud and on-premise engines store the data under the key `"ip"`.
 pub const IP_DATA_KEY_NAME: &str = "ip";
 
-/// The typed handle used to store and retrieve [`IpIntelligenceDataBase`] in a
-/// [`fiftyone_pipeline_core::FlowData`].
+/// The typed handle used to read IP Intelligence data from a
+/// [`fiftyone_pipeline_core::FlowData`], whichever engine gave it.
 ///
-/// Both the cloud and on-premise engines write their result under this single
-/// key, so an application can call `flow_data.get(IP_DATA_KEY)` and read the
-/// result without caring which engine produced it.
-pub const IP_DATA_KEY: TypedKey<IpIntelligenceDataBase> = TypedKey::new(IP_DATA_KEY_NAME);
+/// Both the cloud and on-premise engines write their result under the data
+/// key [`IP_DATA_KEY_NAME`], the on-premise engine as an
+/// [`IpIntelligenceDataBase`] and the cloud engine as an
+/// [`IpIntelligenceDataCloud`]. An application calls
+/// `flow_data.get(IP_DATA_KEY)` and reads the result as
+/// `&dyn IpIntelligenceData`, the trait both implement, without caring which
+/// engine produced it, as the specification reads it with
+/// `flowData.Get<IIPIntelligenceData>()`.
+///
+/// The reads by name of both types, such as
+/// [`IpIntelligenceDataBase::weighted_string`], are on
+/// `dyn IpIntelligenceData` too. To read the concrete type, use the engine's
+/// own key, such as `IpIntelligenceOnPremiseEngine::DATA_KEY`, or downcast it
+/// through [`ElementData::as_any`]. An engine creates its data exactly once
+/// with [`FlowData::get_or_add`](fiftyone_pipeline_core::FlowData::get_or_add)
+/// and a key for its own type, such as
+/// `TypedKey::<IpIntelligenceDataBase>::new(IP_DATA_KEY_NAME)`.
+pub const IP_DATA_KEY: TypedKey<dyn IpIntelligenceData> =
+    TypedKey::with_read(IP_DATA_KEY_NAME, ip_intelligence_data);
+
+/// `data` as IP Intelligence data, when it is an [`IpIntelligenceDataCloud`]
+/// or an [`IpIntelligenceDataBase`].
+fn ip_intelligence_data(data: &dyn ElementData) -> Option<&dyn IpIntelligenceData> {
+    let data = data.as_any();
+    match data.downcast_ref::<IpIntelligenceDataCloud>() {
+        Some(cloud) => Some(cloud),
+        None => data
+            .downcast_ref::<IpIntelligenceDataBase>()
+            .map(|on_premise| on_premise as &dyn IpIntelligenceData),
+    }
+}
 
 /// The key under which each flattened weighted record stores its candidate
 /// value in the dynamic property bag mirror.
@@ -102,9 +131,6 @@ pub const WEIGHTED_RECORD_VALUE_KEY: &str = "value";
 /// [`PropertyValue::Integer`] from 0 to 65,535. Divide it by 65,535 for the
 /// weighting from 0 to 1 that [`WeightedValue::weighting`] gives.
 pub const WEIGHTED_RECORD_RAW_WEIGHTING_KEY: &str = "rawweighting";
-
-/// The type the warning for a read of a missing property names.
-const DATA_TYPE_NAME: &str = "IpIntelligenceDataBase";
 
 // ---------------------------------------------------------------------------
 // Value stores
@@ -278,6 +304,7 @@ impl StoredValue {
     /// the reader has just written there. The value moves out, because
     /// every read of the property goes to its position from here on.
     fn take(values: &mut IpIntelligenceDataBase, key: &str) -> StoredValue {
+        let values = &mut values.held;
         if let Some(store) = values.strings.remove(key) {
             return StoredValue::String(store);
         }
@@ -460,7 +487,7 @@ impl DeferredValues {
         self.reader
             .property_names()
             .iter()
-            .filter(|name| state.values.lists(name))
+            .filter(|name| state.values.held.lists(name))
             .cloned()
             .collect()
     }
@@ -549,33 +576,13 @@ impl fmt::Debug for DeferredValues {
 // Concrete data
 // ---------------------------------------------------------------------------
 
-/// The concrete IP-intelligence element data both engines produce.
-///
-/// Embeds an [`AspectDataBase`] for the standard aspect plumbing (the dynamic
-/// property bag, the engine keys and the cache-hit flag) and keeps the typed
-/// values in dedicated stores next to it: one plain store per value type, plus a
-/// weighted store for the genuinely weighted properties. The generated
-/// [`IpIntelligenceData`](crate::IpIntelligenceData) accessors read these stores
-/// by name; the dynamic [`ElementData`] bag holds a mirror so string-keyed
-/// lookups also work.
-///
-/// An on-premise engine also attaches an [`IpIntelligencePropertyReader`]
-/// through [`IpIntelligenceDataBase::with_reader`], and a property not set on
-/// the data directly is then read from the native results the first time it is
-/// requested.
-///
-/// A cloud engine sets a property the response gives as null through the
-/// `set_*_no_value` setters, so the data holds the property with no value and
-/// the response's message, and lists it among its keys.
-///
-/// A property neither set directly nor one the reader can read is missing.
-/// When the engine added a
-/// [`MissingPropertySource`](fiftyone_pipeline_engines::MissingPropertySource)
-/// to the embedded [`AspectDataBase`], its no-value carries the reason, as
-/// .NET's `PropertyMissingException` does, and each read of the property logs
-/// a warning, as .NET's aspect data does.
+/// The values IP Intelligence data holds itself: those set on it directly,
+/// with a value or with none. [`IpIntelligenceDataBase`] and
+/// [`IpIntelligenceDataCloud`] each hold one, and each read is given the
+/// values of the reader as well, which only an [`IpIntelligenceDataBase`] can
+/// have.
 #[derive(Debug, Clone)]
-pub struct IpIntelligenceDataBase {
+struct HeldValues {
     base: AspectDataBase,
     strings: BTreeMap<String, ValueStore<String>>,
     wkt_strings: BTreeMap<String, ValueStore<WktString>>,
@@ -587,6 +594,742 @@ pub struct IpIntelligenceDataBase {
     /// first set, with how many names the bag held then, so that `keys`
     /// lists it among the bag's names where it was set.
     no_value_places: Vec<(String, usize)>,
+    /// The name of the data's type, which the warning for a read of a
+    /// missing property gives.
+    type_name: &'static str,
+}
+
+impl HeldValues {
+    fn new(base: AspectDataBase, type_name: &'static str) -> Self {
+        HeldValues {
+            base,
+            strings: BTreeMap::new(),
+            wkt_strings: BTreeMap::new(),
+            floats: BTreeMap::new(),
+            integers: BTreeMap::new(),
+            booleans: BTreeMap::new(),
+            weighted_strings: BTreeMap::new(),
+            no_value_places: Vec::new(),
+            type_name,
+        }
+    }
+
+    /// The reader, and the position of `name` in its names, when there is a
+    /// reader that can read the property.
+    fn readable<'d>(
+        name: &str,
+        deferred: Option<&'d DeferredValues>,
+    ) -> Option<(&'d DeferredValues, usize)> {
+        let deferred = deferred?;
+        Some((deferred, deferred.position(name)?))
+    }
+
+    /// A typed value read through the reader, found by looking `name` up in
+    /// the reader's table of names to positions and reading at the position
+    /// it gives, or the no-value for a missing property when there is no
+    /// reader that can read it.
+    fn deferred_value<T>(
+        &self,
+        name: &str,
+        deferred: Option<&DeferredValues>,
+        convert: impl FnOnce(&StoredValue) -> AspectPropertyValue<T>,
+    ) -> AspectPropertyValue<T> {
+        match Self::readable(name, deferred) {
+            Some((deferred, position)) => deferred
+                .with(position, |stored, _| convert(stored))
+                .unwrap_or_else(|message| AspectPropertyValue::no_value(message)),
+            None => self.missing(name),
+        }
+    }
+
+    /// A typed value read at the position the reader resolved for the typed
+    /// accessor's `slot`, so no name is looked up, or [`None`] when
+    /// something is set on the data directly, there is no reader, or the
+    /// reader resolved no position for the slot. The caller then reads by
+    /// name.
+    fn at<T>(
+        &self,
+        slot: usize,
+        deferred: Option<&DeferredValues>,
+        convert: impl FnOnce(&StoredValue) -> AspectPropertyValue<T>,
+    ) -> Option<AspectPropertyValue<T>> {
+        if !self.holds_nothing_directly() {
+            return None;
+        }
+        let deferred = deferred?;
+        let position = (*deferred.reader.typed_positions()?.get(slot)?)?;
+        if position >= deferred.reader.property_names().len() {
+            return None;
+        }
+        Some(
+            deferred
+                .with(position, |stored, _| convert(stored))
+                .unwrap_or_else(|message| AspectPropertyValue::no_value(message)),
+        )
+    }
+
+    /// Whether nothing is set on the data directly, so every value comes
+    /// from the reader. A value set directly takes precedence and is found
+    /// by name, so a read at a position is only right when there is none.
+    fn holds_nothing_directly(&self) -> bool {
+        self.base.values().is_empty()
+            && self.strings.is_empty()
+            && self.wkt_strings.is_empty()
+            && self.floats.is_empty()
+            && self.integers.is_empty()
+            && self.booleans.is_empty()
+            && self.weighted_strings.is_empty()
+    }
+
+    /// The no-value for a property the data does not hold, carrying the
+    /// reason it is missing when the engine gave a source for one, and the
+    /// default no-value otherwise. A reason also logs a warning, unless the
+    /// resource key lacks the product.
+    fn missing<T>(&self, name: &str) -> AspectPropertyValue<T> {
+        match self.base.missing_property(name, self.type_name) {
+            Some(missing) => AspectPropertyValue::no_value(missing.description),
+            None => AspectPropertyValue::empty(),
+        }
+    }
+
+    /// Whether [`ElementData::keys`] lists the property with the lowercase
+    /// name `key` among those set on the data directly, with a value or with
+    /// none.
+    fn lists(&self, key: &str) -> bool {
+        self.base.values().get_value(key).is_some()
+            || self.no_value_places.iter().any(|(placed, _)| placed == key)
+    }
+
+    /// Whether the property is set on the data directly, with or without a
+    /// value, or the reader can read it.
+    fn holds(&self, name: &str, deferred: Option<&DeferredValues>) -> bool {
+        let key = key(name);
+        self.base.values().get_value(name).is_some()
+            || self.strings.contains_key(&key)
+            || self.wkt_strings.contains_key(&key)
+            || self.floats.contains_key(&key)
+            || self.integers.contains_key(&key)
+            || self.booleans.contains_key(&key)
+            || self.weighted_strings.contains_key(&key)
+            || Self::readable(name, deferred).is_some()
+    }
+
+    /// The message of a property recorded through one of the
+    /// `set_*_no_value` setters.
+    fn stored_no_value(&self, name: &str) -> Option<&str> {
+        let key = if needs_lowercase(name) {
+            Cow::Owned(key(name))
+        } else {
+            Cow::Borrowed(name)
+        };
+        let key = key.as_ref();
+        no_value_message(self.strings.get(key))
+            .or_else(|| no_value_message(self.wkt_strings.get(key)))
+            .or_else(|| no_value_message(self.floats.get(key)))
+            .or_else(|| no_value_message(self.integers.get(key)))
+            .or_else(|| no_value_message(self.booleans.get(key)))
+            .or_else(|| match self.weighted_strings.get(key) {
+                Some(WeightedStore::NoValue { message }) => Some(message.as_str()),
+                _ => None,
+            })
+    }
+
+    // -- setters ------------------------------------------------------------
+
+    fn set_string(&mut self, name: &str, value: String) {
+        self.base.insert(name, PropertyValue::String(value.clone()));
+        self.strings.insert(key(name), ValueStore::Value(value));
+    }
+
+    fn set_wkt_string(&mut self, name: &str, value: WktString) {
+        self.base
+            .insert(name, PropertyValue::WktString(value.clone()));
+        self.wkt_strings.insert(key(name), ValueStore::Value(value));
+    }
+
+    fn set_float(&mut self, name: &str, value: f32) {
+        self.base.insert(name, PropertyValue::Float(value));
+        self.floats.insert(key(name), ValueStore::Value(value));
+    }
+
+    fn set_integer(&mut self, name: &str, value: i32) {
+        self.base
+            .insert(name, PropertyValue::Integer(i64::from(value)));
+        self.integers.insert(key(name), ValueStore::Value(value));
+    }
+
+    fn set_boolean(&mut self, name: &str, value: bool) {
+        self.base.insert(name, PropertyValue::Bool(value));
+        self.booleans.insert(key(name), ValueStore::Value(value));
+    }
+
+    fn set_weighted_string(&mut self, name: &str, values: Vec<WeightedValue<String>>) {
+        let store = WeightedStore::values(values);
+        let WeightedStore::Values(list) = &store else {
+            unreachable!("WeightedStore::values always returns Values");
+        };
+        self.base.insert(
+            name,
+            weighted_mirror(list, |s| PropertyValue::String(s.clone())),
+        );
+        self.weighted_strings.insert(key(name), store);
+    }
+
+    /// The store key for a property being set with no value, noting where
+    /// [`ElementData::keys`] lists the property the first time it is set.
+    fn no_value_key(&mut self, name: &str) -> String {
+        let key = key(name);
+        if !self
+            .no_value_places
+            .iter()
+            .any(|(placed, _)| *placed == key)
+        {
+            self.no_value_places
+                .push((key.clone(), self.base.values().len()));
+        }
+        key
+    }
+
+    // -- getters by name ----------------------------------------------------
+
+    fn string(&self, name: &str, deferred: Option<&DeferredValues>) -> AspectPropertyValue<String> {
+        let key = key(name);
+        if let Some(store) = self.strings.get(&key) {
+            return value_store_to_aspect(Some(store));
+        }
+        match self.wkt_strings.get(&key) {
+            Some(store) => value_store_converted(store),
+            None => self.deferred_value(name, deferred, StoredValue::string),
+        }
+    }
+
+    fn wkt_string(
+        &self,
+        name: &str,
+        deferred: Option<&DeferredValues>,
+    ) -> AspectPropertyValue<WktString> {
+        let key = key(name);
+        if let Some(store) = self.wkt_strings.get(&key) {
+            return value_store_to_aspect(Some(store));
+        }
+        match self.strings.get(&key) {
+            Some(store) => value_store_converted(store),
+            None => self.deferred_value(name, deferred, StoredValue::wkt_string),
+        }
+    }
+
+    fn float(&self, name: &str, deferred: Option<&DeferredValues>) -> AspectPropertyValue<f32> {
+        match self.floats.get(&key(name)) {
+            Some(store) => value_store_to_aspect(Some(store)),
+            None => self.deferred_value(name, deferred, StoredValue::float),
+        }
+    }
+
+    fn integer(&self, name: &str, deferred: Option<&DeferredValues>) -> AspectPropertyValue<i32> {
+        match self.integers.get(&key(name)) {
+            Some(store) => value_store_to_aspect(Some(store)),
+            None => self.deferred_value(name, deferred, StoredValue::integer),
+        }
+    }
+
+    fn boolean(&self, name: &str, deferred: Option<&DeferredValues>) -> AspectPropertyValue<bool> {
+        match self.booleans.get(&key(name)) {
+            Some(store) => value_store_to_aspect(Some(store)),
+            None => self.deferred_value(name, deferred, StoredValue::boolean),
+        }
+    }
+
+    fn weighted_string(
+        &self,
+        name: &str,
+        deferred: Option<&DeferredValues>,
+    ) -> AspectPropertyValue<Vec<WeightedValue<String>>> {
+        let key = key(name);
+        if let Some(store) = self.weighted_strings.get(&key) {
+            return StoredValue::WeightedString(store.clone()).weighted_string();
+        }
+        if let Some(store) = self.strings.get(&key) {
+            return value_store_weighted(store, String::clone);
+        }
+        if let Some(store) = self.wkt_strings.get(&key) {
+            return value_store_weighted(store, |value| value.to_string());
+        }
+        if let Some(store) = self.floats.get(&key) {
+            return value_store_weighted(store, f32::to_string);
+        }
+        if let Some(store) = self.integers.get(&key) {
+            return value_store_weighted(store, i32::to_string);
+        }
+        if let Some(store) = self.booleans.get(&key) {
+            return value_store_weighted(store, render_bool);
+        }
+        self.deferred_value(name, deferred, StoredValue::weighted_string)
+    }
+
+    // -- the dynamic bag ----------------------------------------------------
+
+    /// The value of a property, as [`ElementData::get`] gives it.
+    fn get(
+        &self,
+        name: &str,
+        deferred: Option<&DeferredValues>,
+    ) -> Result<PropertyValue, NoValueError> {
+        if let Some(value) = self.base.values().get_value(name) {
+            return Ok(value.clone());
+        }
+        // A no-value set directly is held, so it is not missing, and it takes
+        // precedence over the reader, as it does in the typed getters.
+        if let Some(message) = self.stored_no_value(name) {
+            return Err(NoValueError::new(message));
+        }
+        match Self::readable(name, deferred) {
+            // The value stored at the property's position holds the reason a
+            // property read with no value has none, and the dynamic-bag
+            // mirror holds the value of one that has.
+            Some((deferred, position)) => deferred
+                .with(position, |stored, values| match stored.no_value_message() {
+                    Some(message) => Err(NoValueError::new(message.to_owned())),
+                    None => values.get(name),
+                })
+                .unwrap_or_else(|message| Err(NoValueError::new(message))),
+            // The property is missing, and the embedded base gives the reason.
+            None => self.base.values().get(name).map_err(|absent| {
+                self.base
+                    .missing_property(name, self.type_name)
+                    .map_or(absent, |missing| NoValueError::new(missing.description))
+            }),
+        }
+    }
+
+    /// Whether the data holds a property, as [`ElementData::has_property`]
+    /// answers it.
+    fn has_property(&self, name: &str, deferred: Option<&DeferredValues>) -> bool {
+        !self.base.knows_missing_properties() || self.holds(name, deferred)
+    }
+
+    /// The names of the properties, as [`ElementData::keys`] lists them.
+    fn keys(&self, deferred: Option<&DeferredValues>) -> Vec<String> {
+        let bag = self.base.keys();
+        let mut keys = Vec::with_capacity(bag.len() + self.no_value_places.len());
+        let mut listed = 0;
+        for (name, place) in &self.no_value_places {
+            // The bag only grows, so each place is at least the one before
+            // and at most the bag's length.
+            let place = (*place).clamp(listed, bag.len());
+            keys.extend_from_slice(&bag[listed..place]);
+            listed = place;
+            // A value set for the same name is listed in the bag's place.
+            if self.base.values().get_value(name).is_none() {
+                keys.push(name.clone());
+            }
+        }
+        keys.extend_from_slice(&bag[listed..]);
+        if let Some(deferred) = deferred {
+            // The reader's names are distinct, so only the names set directly
+            // can repeat one of them.
+            let set_directly = keys.len();
+            for name in deferred.keys() {
+                if !keys[..set_directly].contains(&name) {
+                    keys.push(name);
+                }
+            }
+        }
+        keys
+    }
+}
+
+// The strongly-typed `IpIntelligenceData` read trait and its `impl` are
+// generated from the common metadata by the 51Degrees PropertyGenerator tool
+// and live in the `crate::ip_intelligence_data` module. The `impl` is for
+// every type that implements `sealed::AccessorReads`, being
+// `IpIntelligenceDataBase` and `IpIntelligenceDataCloud`, and each generated
+// accessor calls one of the getters at a typed accessor's slot below.
+pub(crate) mod sealed {
+    use fiftyone_pipeline_core::{WeightedValue, WktString};
+    use fiftyone_pipeline_engines::{AspectData, AspectPropertyValue};
+
+    /// The reads the generated `IpIntelligenceData` accessors make, each at
+    /// its accessor's slot. Only the IP Intelligence data types of this
+    /// crate implement it.
+    pub trait AccessorReads: AspectData {
+        /// As `IpIntelligenceDataBase::string_at`.
+        fn string_at(&self, slot: usize, name: &str) -> AspectPropertyValue<String>;
+        /// As `IpIntelligenceDataBase::wkt_string_at`.
+        fn wkt_string_at(&self, slot: usize, name: &str) -> AspectPropertyValue<WktString>;
+        /// As `IpIntelligenceDataBase::float_at`.
+        fn float_at(&self, slot: usize, name: &str) -> AspectPropertyValue<f32>;
+        /// As `IpIntelligenceDataBase::integer_at`.
+        fn integer_at(&self, slot: usize, name: &str) -> AspectPropertyValue<i32>;
+        /// As `IpIntelligenceDataBase::boolean_at`.
+        fn boolean_at(&self, slot: usize, name: &str) -> AspectPropertyValue<bool>;
+        /// As `IpIntelligenceDataBase::weighted_string_at`.
+        fn weighted_string_at(
+            &self,
+            slot: usize,
+            name: &str,
+        ) -> AspectPropertyValue<Vec<WeightedValue<String>>>;
+    }
+}
+
+/// The methods [`IpIntelligenceDataBase`] and [`IpIntelligenceDataCloud`]
+/// share, for a type that holds its values in a `held` field and gives the
+/// values of its reader, if it has one, from a `deferred` method.
+macro_rules! shared_ip_intelligence_data {
+    ($name:ident) => {
+        impl $name {
+            /// Borrow the embedded [`AspectDataBase`], which holds the values
+            /// set on this data directly. Values a reader supplies are not in
+            /// it, so read through [`ElementData`] or the typed getters to see
+            /// every value.
+            pub fn base(&self) -> &AspectDataBase {
+                &self.held.base
+            }
+
+            /// Mutably borrow the embedded [`AspectDataBase`].
+            pub fn base_mut(&mut self) -> &mut AspectDataBase {
+                &mut self.held.base
+            }
+
+            /// Mark this data as having been served from a cache hit.
+            pub fn set_cache_hit(&mut self) {
+                self.held.base.set_cache_hit();
+            }
+
+            /// Record that another engine (by data key) also contributed to
+            /// this data.
+            pub fn add_engine_key(&mut self, engine_key: impl Into<String>) {
+                self.held.base.add_engine_key(engine_key);
+            }
+
+            // -- plain setters ----------------------------------------------
+
+            /// Store a plain string-valued property and its dynamic-bag
+            /// mirror.
+            ///
+            /// This is the entry point a wrapper calls for the
+            /// registered-range and textual location properties (including
+            /// the IP range bounds). The property name is matched
+            /// case-insensitively by the accessors and the dynamic bag.
+            pub fn set_string(&mut self, name: impl AsRef<str>, value: impl Into<String>) {
+                self.held.set_string(name.as_ref(), value.into());
+            }
+
+            /// Store a plain WKT property (`Areas`) and its dynamic-bag
+            /// mirror, which is a [`PropertyValue::WktString`].
+            pub fn set_wkt_string(&mut self, name: impl AsRef<str>, value: impl Into<WktString>) {
+                self.held.set_wkt_string(name.as_ref(), value.into());
+            }
+
+            /// Store a plain single-precision float property (`Latitude`,
+            /// `Longitude`) and its dynamic-bag mirror, which is a
+            /// [`PropertyValue::Float`] so the value is written with a 32-bit
+            /// float's own digits.
+            pub fn set_float(&mut self, name: impl AsRef<str>, value: f32) {
+                self.held.set_float(name.as_ref(), value);
+            }
+
+            /// Store a plain integer property (`TimeZoneOffset`,
+            /// `AccuracyRadiusMin`, the diversity scores) and its dynamic-bag
+            /// mirror.
+            pub fn set_integer(&mut self, name: impl AsRef<str>, value: i32) {
+                self.held.set_integer(name.as_ref(), value);
+            }
+
+            /// Store a plain boolean property (`IsBroadband`, `IsVPN`, `IsEu`,
+            /// and the rest of the network flags) and its dynamic-bag mirror.
+            pub fn set_boolean(&mut self, name: impl AsRef<str>, value: bool) {
+                self.held.set_boolean(name.as_ref(), value);
+            }
+
+            /// Store a weighted string property (`CountryCodesGeographical`,
+            /// `CountryCodesPopulation`, `Mcc` or
+            /// `StateGeoNameIdsGeographical`) and its dynamic-bag mirror.
+            ///
+            /// The list is sorted high weighting first and mirrored into the
+            /// dynamic bag as a [`PropertyValue::KeyValueList`] of
+            /// `rawweighting`/`value` records.
+            pub fn set_weighted_string(
+                &mut self,
+                name: impl AsRef<str>,
+                values: Vec<WeightedValue<String>>,
+            ) {
+                self.held.set_weighted_string(name.as_ref(), values);
+            }
+
+            /// Record that a string-valued property had no value, with an
+            /// explanatory message. The matching accessor then returns a
+            /// no-value carrying it, and [`ElementData::keys`] lists the
+            /// property.
+            pub fn set_string_no_value(
+                &mut self,
+                name: impl AsRef<str>,
+                message: impl Into<String>,
+            ) {
+                let key = self.held.no_value_key(name.as_ref());
+                self.held.strings.insert(
+                    key,
+                    ValueStore::NoValue {
+                        message: message.into(),
+                    },
+                );
+            }
+
+            /// Record that a WKT property had no value, with a message.
+            pub fn set_wkt_string_no_value(
+                &mut self,
+                name: impl AsRef<str>,
+                message: impl Into<String>,
+            ) {
+                let key = self.held.no_value_key(name.as_ref());
+                self.held.wkt_strings.insert(
+                    key,
+                    ValueStore::NoValue {
+                        message: message.into(),
+                    },
+                );
+            }
+
+            /// Record that a float-valued property had no value, with a
+            /// message.
+            pub fn set_float_no_value(
+                &mut self,
+                name: impl AsRef<str>,
+                message: impl Into<String>,
+            ) {
+                let key = self.held.no_value_key(name.as_ref());
+                self.held.floats.insert(
+                    key,
+                    ValueStore::NoValue {
+                        message: message.into(),
+                    },
+                );
+            }
+
+            /// Record that an integer property had no value, with a message.
+            pub fn set_integer_no_value(
+                &mut self,
+                name: impl AsRef<str>,
+                message: impl Into<String>,
+            ) {
+                let key = self.held.no_value_key(name.as_ref());
+                self.held.integers.insert(
+                    key,
+                    ValueStore::NoValue {
+                        message: message.into(),
+                    },
+                );
+            }
+
+            /// Record that a boolean property had no value, with a message.
+            pub fn set_boolean_no_value(
+                &mut self,
+                name: impl AsRef<str>,
+                message: impl Into<String>,
+            ) {
+                let key = self.held.no_value_key(name.as_ref());
+                self.held.booleans.insert(
+                    key,
+                    ValueStore::NoValue {
+                        message: message.into(),
+                    },
+                );
+            }
+
+            /// Record that a weighted string property had no value, with a
+            /// message.
+            pub fn set_weighted_string_no_value(
+                &mut self,
+                name: impl AsRef<str>,
+                message: impl Into<String>,
+            ) {
+                let key = self.held.no_value_key(name.as_ref());
+                self.held
+                    .weighted_strings
+                    .insert(key, WeightedStore::no_value(message));
+            }
+
+            // -- plain getters ----------------------------------------------
+
+            /// Read a plain string property by name, as the generated string
+            /// accessors do. A WKT property reads as its text.
+            pub fn string(&self, name: &str) -> AspectPropertyValue<String> {
+                self.held.string(name, self.deferred())
+            }
+
+            /// Read a plain WKT property by name, as the generated WKT
+            /// accessors do. A property set as a string reads as WKT holding
+            /// that text.
+            pub fn wkt_string(&self, name: &str) -> AspectPropertyValue<WktString> {
+                self.held.wkt_string(name, self.deferred())
+            }
+
+            /// Read a plain float property by name.
+            pub fn float(&self, name: &str) -> AspectPropertyValue<f32> {
+                self.held.float(name, self.deferred())
+            }
+
+            /// Read a plain integer property by name.
+            pub fn integer(&self, name: &str) -> AspectPropertyValue<i32> {
+                self.held.integer(name, self.deferred())
+            }
+
+            /// Read a plain boolean property by name.
+            pub fn boolean(&self, name: &str) -> AspectPropertyValue<bool> {
+                self.held.boolean(name, self.deferred())
+            }
+
+            /// Read a property by name as a weighted list of strings.
+            ///
+            /// Returns [`AspectPropertyValue::NoValue`] when the property is
+            /// absent or was recorded as a no-value. The list is ordered high
+            /// weighting first. This is how the weighted properties
+            /// (`CountryCodesGeographical`, `CountryCodesPopulation`, `Mcc`
+            /// and `StateGeoNameIdsGeographical`) are read. Every other
+            /// property is also exposed as a weighted value, as the IP
+            /// Intelligence data model requires, being its value as text with
+            /// the full weighting. A float or an integer is written as Rust
+            /// writes it, which for a float is the shortest text that reads
+            /// back as the same `f32` and need not be the text the data file
+            /// holds.
+            pub fn weighted_string(
+                &self,
+                name: &str,
+            ) -> AspectPropertyValue<Vec<WeightedValue<String>>> {
+                self.held.weighted_string(name, self.deferred())
+            }
+
+            // -- getters at a typed accessor's slot -------------------------
+
+            /// Read a plain string property through the slot of its typed
+            /// accessor in [`TYPED_PROPERTY_NAMES`](crate::TYPED_PROPERTY_NAMES),
+            /// as [`Self::string`] reads it by `name`. The generated
+            /// [`IpIntelligenceData`](crate::IpIntelligenceData) accessors
+            /// call this and its siblings, and each falls back to the read by
+            /// name when the reader resolved no position for the slot.
+            pub fn string_at(&self, slot: usize, name: &str) -> AspectPropertyValue<String> {
+                self.held
+                    .at(slot, self.deferred(), StoredValue::string)
+                    .unwrap_or_else(|| self.string(name))
+            }
+
+            /// Read a plain WKT property through its typed accessor's slot.
+            pub fn wkt_string_at(&self, slot: usize, name: &str) -> AspectPropertyValue<WktString> {
+                self.held
+                    .at(slot, self.deferred(), StoredValue::wkt_string)
+                    .unwrap_or_else(|| self.wkt_string(name))
+            }
+
+            /// Read a plain float property through its typed accessor's slot.
+            pub fn float_at(&self, slot: usize, name: &str) -> AspectPropertyValue<f32> {
+                self.held
+                    .at(slot, self.deferred(), StoredValue::float)
+                    .unwrap_or_else(|| self.float(name))
+            }
+
+            /// Read a plain integer property through its typed accessor's
+            /// slot.
+            pub fn integer_at(&self, slot: usize, name: &str) -> AspectPropertyValue<i32> {
+                self.held
+                    .at(slot, self.deferred(), StoredValue::integer)
+                    .unwrap_or_else(|| self.integer(name))
+            }
+
+            /// Read a plain boolean property through its typed accessor's
+            /// slot.
+            pub fn boolean_at(&self, slot: usize, name: &str) -> AspectPropertyValue<bool> {
+                self.held
+                    .at(slot, self.deferred(), StoredValue::boolean)
+                    .unwrap_or_else(|| self.boolean(name))
+            }
+
+            /// Read a weighted string property through its typed accessor's
+            /// slot.
+            pub fn weighted_string_at(
+                &self,
+                slot: usize,
+                name: &str,
+            ) -> AspectPropertyValue<Vec<WeightedValue<String>>> {
+                self.held
+                    .at(slot, self.deferred(), StoredValue::weighted_string)
+                    .unwrap_or_else(|| self.weighted_string(name))
+            }
+        }
+
+        impl sealed::AccessorReads for $name {
+            fn string_at(&self, slot: usize, name: &str) -> AspectPropertyValue<String> {
+                $name::string_at(self, slot, name)
+            }
+
+            fn wkt_string_at(&self, slot: usize, name: &str) -> AspectPropertyValue<WktString> {
+                $name::wkt_string_at(self, slot, name)
+            }
+
+            fn float_at(&self, slot: usize, name: &str) -> AspectPropertyValue<f32> {
+                $name::float_at(self, slot, name)
+            }
+
+            fn integer_at(&self, slot: usize, name: &str) -> AspectPropertyValue<i32> {
+                $name::integer_at(self, slot, name)
+            }
+
+            fn boolean_at(&self, slot: usize, name: &str) -> AspectPropertyValue<bool> {
+                $name::boolean_at(self, slot, name)
+            }
+
+            fn weighted_string_at(
+                &self,
+                slot: usize,
+                name: &str,
+            ) -> AspectPropertyValue<Vec<WeightedValue<String>>> {
+                $name::weighted_string_at(self, slot, name)
+            }
+        }
+
+        impl AspectData for $name {
+            fn engine_keys(&self) -> &[String] {
+                self.held.base.engine_keys()
+            }
+
+            fn cache_hit(&self) -> bool {
+                self.held.base.cache_hit()
+            }
+        }
+    };
+}
+
+/// The IP Intelligence element data an on-premise engine gives, which reads
+/// its values from the native results when they are requested.
+///
+/// Embeds an [`AspectDataBase`] for the standard aspect plumbing (the dynamic
+/// property bag, the engine keys and the cache-hit flag) and keeps the typed
+/// values in dedicated stores next to it: one plain store per value type, plus a
+/// weighted store for the genuinely weighted properties. The generated
+/// [`IpIntelligenceData`](crate::IpIntelligenceData) accessors read these stores
+/// by name; the dynamic [`ElementData`] bag holds a mirror so string-keyed
+/// lookups also work. A caller reads it through [`IP_DATA_KEY`], which gives
+/// it as `&dyn IpIntelligenceData`, as it gives the
+/// [`IpIntelligenceDataCloud`] a cloud engine builds, so the same code reads
+/// the result of either engine.
+///
+/// An on-premise engine also attaches an [`IpIntelligencePropertyReader`]
+/// through [`IpIntelligenceDataBase::with_reader`], and a property not set on
+/// the data directly is then read from the native results the first time it is
+/// requested. The reads take no lock, so the type is not `Sync`, and a member
+/// of a parallel group reads it, when it was added before the group, only
+/// through the `unsafe` reads of [`FlowData`](fiftyone_pipeline_core::FlowData).
+///
+/// A property set through the `set_*_no_value` setters is held with no value
+/// and the message given with it, and listed among the keys.
+///
+/// A property neither set directly nor one the reader can read is missing.
+/// When the engine added a
+/// [`MissingPropertySource`](fiftyone_pipeline_engines::MissingPropertySource)
+/// to the embedded [`AspectDataBase`], its no-value carries the reason, as
+/// .NET's `PropertyMissingException` does, and each read of the property logs
+/// a warning, as .NET's aspect data does.
+#[derive(Debug, Clone)]
+pub struct IpIntelligenceDataBase {
+    held: HeldValues,
     /// The values read on request, when an engine attached a reader.
     deferred: Option<Box<DeferredValues>>,
 }
@@ -602,14 +1345,7 @@ impl IpIntelligenceDataBase {
     /// preserving its bag, engine keys and cache-hit flag.
     pub fn from_base(base: AspectDataBase) -> Self {
         IpIntelligenceDataBase {
-            base,
-            strings: BTreeMap::new(),
-            wkt_strings: BTreeMap::new(),
-            floats: BTreeMap::new(),
-            integers: BTreeMap::new(),
-            booleans: BTreeMap::new(),
-            weighted_strings: BTreeMap::new(),
-            no_value_places: Vec::new(),
+            held: HeldValues::new(base, "IpIntelligenceDataBase"),
             deferred: None,
         }
     }
@@ -636,431 +1372,156 @@ impl IpIntelligenceDataBase {
         self
     }
 
-    /// The reader, and the position of `name` in its names, when there is a
-    /// reader that can read the property.
-    fn readable(&self, name: &str) -> Option<(&DeferredValues, usize)> {
-        let deferred = self.deferred.as_deref()?;
-        Some((deferred, deferred.position(name)?))
+    /// The values the reader has read, when there is a reader.
+    fn deferred(&self) -> Option<&DeferredValues> {
+        self.deferred.as_deref()
+    }
+}
+
+shared_ip_intelligence_data!(IpIntelligenceDataBase);
+
+/// The IP Intelligence element data a cloud engine gives, which holds every
+/// value the cloud response gave and reads nothing on request.
+///
+/// It has the methods of [`IpIntelligenceDataBase`] that build and read the
+/// values, and implements [`IpIntelligenceData`](crate::IpIntelligenceData)
+/// in the same way, but takes no reader. So the type is `Sync`, and a member
+/// of a parallel group reads it, when it was added before the group, with
+/// [`FlowData::get`](fiftyone_pipeline_core::FlowData::get) and the other
+/// reads that need no `unsafe`, as it reads any other data.
+///
+/// [`IP_DATA_KEY`] reads it as `&dyn IpIntelligenceData`, as it reads an
+/// [`IpIntelligenceDataBase`].
+///
+/// ```
+/// use fiftyone_ip_intelligence_shared::{
+///     IpIntelligenceData, IpIntelligenceDataCloud, IP_DATA_KEY_NAME,
+/// };
+/// use fiftyone_pipeline_core::ElementData;
+///
+/// let mut ip = IpIntelligenceDataCloud::new(IP_DATA_KEY_NAME);
+/// ip.set_string("Country", "United Kingdom");
+/// assert_eq!(ip.country().value().unwrap(), "United Kingdom");
+/// assert!(ip.as_sync().is_some());
+/// ```
+#[derive(Debug, Clone)]
+pub struct IpIntelligenceDataCloud {
+    held: HeldValues,
+}
+
+impl IpIntelligenceDataCloud {
+    /// Create empty IP-intelligence data attributed to the engine with the given
+    /// data key (typically [`IP_DATA_KEY_NAME`]).
+    pub fn new(engine_key: impl Into<String>) -> Self {
+        Self::from_base(AspectDataBase::new(engine_key))
     }
 
-    /// A typed value read through the reader, found by looking `name` up in
-    /// the reader's table of names to positions and reading at the position
-    /// it gives, or the no-value for a missing property when the reader
-    /// cannot read it.
-    fn deferred_value<T>(
-        &self,
-        name: &str,
-        convert: impl FnOnce(&StoredValue) -> AspectPropertyValue<T>,
-    ) -> AspectPropertyValue<T> {
-        match self.readable(name) {
-            Some((deferred, position)) => deferred
-                .with(position, |stored, _| convert(stored))
-                .unwrap_or_else(|message| AspectPropertyValue::no_value(message)),
-            None => self.missing(name),
+    /// Create IP-intelligence data wrapping an existing [`AspectDataBase`],
+    /// preserving its bag, engine keys and cache-hit flag.
+    pub fn from_base(base: AspectDataBase) -> Self {
+        IpIntelligenceDataCloud {
+            held: HeldValues::new(base, "IpIntelligenceDataCloud"),
         }
     }
 
-    /// A typed value read at the position the reader resolved for the typed
-    /// accessor's `slot`, so no name is looked up, or [`None`] when
-    /// something is set on this data directly, there is no reader, or the
-    /// reader resolved no position for the slot. The caller then reads by
-    /// name.
-    fn at<T>(
-        &self,
-        slot: usize,
-        convert: impl FnOnce(&StoredValue) -> AspectPropertyValue<T>,
-    ) -> Option<AspectPropertyValue<T>> {
-        if !self.holds_nothing_directly() {
-            return None;
-        }
-        let deferred = self.deferred.as_deref()?;
-        let position = (*deferred.reader.typed_positions()?.get(slot)?)?;
-        if position >= deferred.reader.property_names().len() {
-            return None;
-        }
-        Some(
-            deferred
-                .with(position, |stored, _| convert(stored))
-                .unwrap_or_else(|message| AspectPropertyValue::no_value(message)),
-        )
+    /// Cloud data has no reader, so every read is of the values it holds.
+    fn deferred(&self) -> Option<&DeferredValues> {
+        None
     }
+}
 
-    /// Whether nothing is set on this data directly, so every value comes
-    /// from the reader. A value set directly takes precedence and is found
-    /// by name, so a read at a position is only right when there is none.
-    fn holds_nothing_directly(&self) -> bool {
-        self.base.values().is_empty()
-            && self.strings.is_empty()
-            && self.wkt_strings.is_empty()
-            && self.floats.is_empty()
-            && self.integers.is_empty()
-            && self.booleans.is_empty()
-            && self.weighted_strings.is_empty()
-    }
+shared_ip_intelligence_data!(IpIntelligenceDataCloud);
 
-    /// The no-value for a property this data does not hold, carrying the
-    /// reason it is missing when the engine gave a source for one, and the
-    /// default no-value otherwise. A reason also logs a warning, unless the
-    /// resource key lacks the product.
-    fn missing<T>(&self, name: &str) -> AspectPropertyValue<T> {
-        match self.base.missing_property(name, DATA_TYPE_NAME) {
-            Some(missing) => AspectPropertyValue::no_value(missing.description),
-            None => AspectPropertyValue::empty(),
+/// The IP Intelligence data types of this crate that a
+/// `&dyn IpIntelligenceData` can be.
+enum Shipped<'a> {
+    OnPremise(&'a IpIntelligenceDataBase),
+    Cloud(&'a IpIntelligenceDataCloud),
+    Other,
+}
+
+/// The reads by name of [`IpIntelligenceDataBase`] and
+/// [`IpIntelligenceDataCloud`], for the `&dyn IpIntelligenceData` that
+/// [`IP_DATA_KEY`] gives, so a caller reads by name whichever engine gave the
+/// data.
+///
+/// For data of another type that implements
+/// [`IpIntelligenceData`](crate::IpIntelligenceData), each read gives no
+/// value, with the reason its accessors give by default.
+impl dyn IpIntelligenceData {
+    /// The data as one of the types of this crate.
+    fn shipped(&self) -> Shipped<'_> {
+        let data = self.as_any();
+        if let Some(cloud) = data.downcast_ref::<IpIntelligenceDataCloud>() {
+            return Shipped::Cloud(cloud);
+        }
+        match data.downcast_ref::<IpIntelligenceDataBase>() {
+            Some(on_premise) => Shipped::OnPremise(on_premise),
+            None => Shipped::Other,
         }
     }
 
-    /// Whether [`ElementData::keys`] lists the property with the lowercase
-    /// name `key` among those set on this data directly, with a value or with
-    /// none.
-    fn lists(&self, key: &str) -> bool {
-        self.base.values().get_value(key).is_some()
-            || self.no_value_places.iter().any(|(placed, _)| placed == key)
-    }
-
-    /// Whether the property is set on this data directly, with or without a
-    /// value, or the reader can read it.
-    fn holds(&self, name: &str) -> bool {
-        let key = key(name);
-        self.base.values().get_value(name).is_some()
-            || self.strings.contains_key(&key)
-            || self.wkt_strings.contains_key(&key)
-            || self.floats.contains_key(&key)
-            || self.integers.contains_key(&key)
-            || self.booleans.contains_key(&key)
-            || self.weighted_strings.contains_key(&key)
-            || self.readable(name).is_some()
-    }
-
-    /// The message of a property recorded through one of the
-    /// `set_*_no_value` setters.
-    fn stored_no_value(&self, name: &str) -> Option<&str> {
-        let key = if needs_lowercase(name) {
-            Cow::Owned(key(name))
-        } else {
-            Cow::Borrowed(name)
-        };
-        let key = key.as_ref();
-        no_value_message(self.strings.get(key))
-            .or_else(|| no_value_message(self.wkt_strings.get(key)))
-            .or_else(|| no_value_message(self.floats.get(key)))
-            .or_else(|| no_value_message(self.integers.get(key)))
-            .or_else(|| no_value_message(self.booleans.get(key)))
-            .or_else(|| match self.weighted_strings.get(key) {
-                Some(WeightedStore::NoValue { message }) => Some(message.as_str()),
-                _ => None,
-            })
-    }
-
-    /// Borrow the embedded [`AspectDataBase`], which holds the values set on
-    /// this data directly. Values a reader supplies are not in it, so read
-    /// through [`ElementData`] or the typed getters to see every value.
-    pub fn base(&self) -> &AspectDataBase {
-        &self.base
-    }
-
-    /// Mutably borrow the embedded [`AspectDataBase`].
-    pub fn base_mut(&mut self) -> &mut AspectDataBase {
-        &mut self.base
-    }
-
-    /// Mark this data as having been served from a cache hit.
-    pub fn set_cache_hit(&mut self) {
-        self.base.set_cache_hit();
-    }
-
-    /// Record that another engine (by data key) also contributed to this data.
-    pub fn add_engine_key(&mut self, engine_key: impl Into<String>) {
-        self.base.add_engine_key(engine_key);
-    }
-
-    // -- plain setters ------------------------------------------------------
-
-    /// Store a plain string-valued property and its dynamic-bag mirror.
-    ///
-    /// This is the entry point a wrapper calls for the registered-range and
-    /// textual location properties (including the IP range bounds). The property
-    /// name is matched case-insensitively by the accessors and the dynamic bag.
-    pub fn set_string(&mut self, name: impl AsRef<str>, value: impl Into<String>) {
-        let value = value.into();
-        self.base
-            .insert(name.as_ref(), PropertyValue::String(value.clone()));
-        self.strings
-            .insert(key(name.as_ref()), ValueStore::Value(value));
-    }
-
-    /// Store a plain WKT property (`Areas`) and its dynamic-bag mirror, which
-    /// is a [`PropertyValue::WktString`].
-    pub fn set_wkt_string(&mut self, name: impl AsRef<str>, value: impl Into<WktString>) {
-        let value = value.into();
-        self.base
-            .insert(name.as_ref(), PropertyValue::WktString(value.clone()));
-        self.wkt_strings
-            .insert(key(name.as_ref()), ValueStore::Value(value));
-    }
-
-    /// Store a plain single-precision float property (`Latitude`, `Longitude`)
-    /// and its dynamic-bag mirror, which is a [`PropertyValue::Float`] so the
-    /// value is written with a 32-bit float's own digits.
-    pub fn set_float(&mut self, name: impl AsRef<str>, value: f32) {
-        self.base.insert(name.as_ref(), PropertyValue::Float(value));
-        self.floats
-            .insert(key(name.as_ref()), ValueStore::Value(value));
-    }
-
-    /// Store a plain integer property (`TimeZoneOffset`, `AccuracyRadiusMin`,
-    /// the diversity scores) and its dynamic-bag mirror.
-    pub fn set_integer(&mut self, name: impl AsRef<str>, value: i32) {
-        self.base
-            .insert(name.as_ref(), PropertyValue::Integer(i64::from(value)));
-        self.integers
-            .insert(key(name.as_ref()), ValueStore::Value(value));
-    }
-
-    /// Store a plain boolean property (`IsBroadband`, `IsVPN`, `IsEu`, and the
-    /// rest of the network flags) and its dynamic-bag mirror.
-    pub fn set_boolean(&mut self, name: impl AsRef<str>, value: bool) {
-        self.base.insert(name.as_ref(), PropertyValue::Bool(value));
-        self.booleans
-            .insert(key(name.as_ref()), ValueStore::Value(value));
-    }
-
-    /// Store a weighted string property (`CountryCodesGeographical`,
-    /// `CountryCodesPopulation`, `Mcc` or `StateGeoNameIdsGeographical`) and
-    /// its dynamic-bag mirror.
-    ///
-    /// The list is sorted high weighting first and mirrored into the dynamic bag
-    /// as a [`PropertyValue::KeyValueList`] of `rawweighting`/`value` records.
-    pub fn set_weighted_string(
-        &mut self,
-        name: impl AsRef<str>,
-        values: Vec<WeightedValue<String>>,
-    ) {
-        let store = WeightedStore::values(values);
-        let WeightedStore::Values(list) = &store else {
-            unreachable!("WeightedStore::values always returns Values");
-        };
-        self.base.insert(
-            name.as_ref(),
-            weighted_mirror(list, |s| PropertyValue::String(s.clone())),
-        );
-        self.weighted_strings.insert(key(name.as_ref()), store);
-    }
-
-    /// Record that a string-valued property had no value, with an explanatory
-    /// message. The matching accessor then returns a no-value carrying it,
-    /// and [`ElementData::keys`] lists the property.
-    pub fn set_string_no_value(&mut self, name: impl AsRef<str>, message: impl Into<String>) {
-        let key = self.no_value_key(name.as_ref());
-        self.strings.insert(
-            key,
-            ValueStore::NoValue {
-                message: message.into(),
-            },
-        );
-    }
-
-    /// Record that a WKT property had no value, with a message.
-    pub fn set_wkt_string_no_value(&mut self, name: impl AsRef<str>, message: impl Into<String>) {
-        let key = self.no_value_key(name.as_ref());
-        self.wkt_strings.insert(
-            key,
-            ValueStore::NoValue {
-                message: message.into(),
-            },
-        );
-    }
-
-    /// Record that a float-valued property had no value, with a message.
-    pub fn set_float_no_value(&mut self, name: impl AsRef<str>, message: impl Into<String>) {
-        let key = self.no_value_key(name.as_ref());
-        self.floats.insert(
-            key,
-            ValueStore::NoValue {
-                message: message.into(),
-            },
-        );
-    }
-
-    /// Record that an integer property had no value, with a message.
-    pub fn set_integer_no_value(&mut self, name: impl AsRef<str>, message: impl Into<String>) {
-        let key = self.no_value_key(name.as_ref());
-        self.integers.insert(
-            key,
-            ValueStore::NoValue {
-                message: message.into(),
-            },
-        );
-    }
-
-    /// Record that a boolean property had no value, with a message.
-    pub fn set_boolean_no_value(&mut self, name: impl AsRef<str>, message: impl Into<String>) {
-        let key = self.no_value_key(name.as_ref());
-        self.booleans.insert(
-            key,
-            ValueStore::NoValue {
-                message: message.into(),
-            },
-        );
-    }
-
-    /// Record that a weighted string property had no value, with a message.
-    pub fn set_weighted_string_no_value(
-        &mut self,
-        name: impl AsRef<str>,
-        message: impl Into<String>,
-    ) {
-        let key = self.no_value_key(name.as_ref());
-        self.weighted_strings
-            .insert(key, WeightedStore::no_value(message));
-    }
-
-    /// The store key for a property being set with no value, noting where
-    /// [`ElementData::keys`] lists the property the first time it is set.
-    fn no_value_key(&mut self, name: &str) -> String {
-        let key = key(name);
-        if !self
-            .no_value_places
-            .iter()
-            .any(|(placed, _)| *placed == key)
-        {
-            self.no_value_places
-                .push((key.clone(), self.base.values().len()));
-        }
-        key
-    }
-
-    // -- plain getters ------------------------------------------------------
-
-    /// Read a plain string property by name, as the generated string accessors
-    /// do. A WKT property reads as its text.
+    /// As [`IpIntelligenceDataBase::string`].
     pub fn string(&self, name: &str) -> AspectPropertyValue<String> {
-        let key = key(name);
-        if let Some(store) = self.strings.get(&key) {
-            return value_store_to_aspect(Some(store));
-        }
-        match self.wkt_strings.get(&key) {
-            Some(store) => value_store_converted(store),
-            None => self.deferred_value(name, StoredValue::string),
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.string(name),
+            Shipped::Cloud(data) => data.string(name),
+            Shipped::Other => not_provided(name),
         }
     }
 
-    /// Read a plain WKT property by name, as the generated WKT accessors do. A
-    /// property set as a string reads as WKT holding that text.
+    /// As [`IpIntelligenceDataBase::wkt_string`].
     pub fn wkt_string(&self, name: &str) -> AspectPropertyValue<WktString> {
-        let key = key(name);
-        if let Some(store) = self.wkt_strings.get(&key) {
-            return value_store_to_aspect(Some(store));
-        }
-        match self.strings.get(&key) {
-            Some(store) => value_store_converted(store),
-            None => self.deferred_value(name, StoredValue::wkt_string),
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.wkt_string(name),
+            Shipped::Cloud(data) => data.wkt_string(name),
+            Shipped::Other => not_provided(name),
         }
     }
 
-    /// Read a plain float property by name.
+    /// As [`IpIntelligenceDataBase::float`].
     pub fn float(&self, name: &str) -> AspectPropertyValue<f32> {
-        match self.floats.get(&key(name)) {
-            Some(store) => value_store_to_aspect(Some(store)),
-            None => self.deferred_value(name, StoredValue::float),
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.float(name),
+            Shipped::Cloud(data) => data.float(name),
+            Shipped::Other => not_provided(name),
         }
     }
 
-    /// Read a plain integer property by name.
+    /// As [`IpIntelligenceDataBase::integer`].
     pub fn integer(&self, name: &str) -> AspectPropertyValue<i32> {
-        match self.integers.get(&key(name)) {
-            Some(store) => value_store_to_aspect(Some(store)),
-            None => self.deferred_value(name, StoredValue::integer),
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.integer(name),
+            Shipped::Cloud(data) => data.integer(name),
+            Shipped::Other => not_provided(name),
         }
     }
 
-    /// Read a plain boolean property by name.
+    /// As [`IpIntelligenceDataBase::boolean`].
     pub fn boolean(&self, name: &str) -> AspectPropertyValue<bool> {
-        match self.booleans.get(&key(name)) {
-            Some(store) => value_store_to_aspect(Some(store)),
-            None => self.deferred_value(name, StoredValue::boolean),
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.boolean(name),
+            Shipped::Cloud(data) => data.boolean(name),
+            Shipped::Other => not_provided(name),
         }
     }
 
-    /// Read a property by name as a weighted list of strings.
-    ///
-    /// Returns [`AspectPropertyValue::NoValue`] when the property is absent or
-    /// was recorded as a no-value. The list is ordered high weighting first.
-    /// This is how the weighted properties (`CountryCodesGeographical`,
-    /// `CountryCodesPopulation`, `Mcc` and `StateGeoNameIdsGeographical`) are
-    /// read. Every other property is also exposed as a weighted value, as
-    /// the IP Intelligence data model requires, being its value as text with
-    /// the full weighting. A float or an integer is written as Rust writes
-    /// it, which for a float is the shortest text that reads back as the same
-    /// `f32` and need not be the text the data file holds.
+    /// As [`IpIntelligenceDataBase::weighted_string`].
     pub fn weighted_string(&self, name: &str) -> AspectPropertyValue<Vec<WeightedValue<String>>> {
-        let key = key(name);
-        if let Some(store) = self.weighted_strings.get(&key) {
-            return StoredValue::WeightedString(store.clone()).weighted_string();
+        match self.shipped() {
+            Shipped::OnPremise(data) => data.weighted_string(name),
+            Shipped::Cloud(data) => data.weighted_string(name),
+            Shipped::Other => not_provided(name),
         }
-        if let Some(store) = self.strings.get(&key) {
-            return value_store_weighted(store, String::clone);
-        }
-        if let Some(store) = self.wkt_strings.get(&key) {
-            return value_store_weighted(store, |value| value.to_string());
-        }
-        if let Some(store) = self.floats.get(&key) {
-            return value_store_weighted(store, f32::to_string);
-        }
-        if let Some(store) = self.integers.get(&key) {
-            return value_store_weighted(store, i32::to_string);
-        }
-        if let Some(store) = self.booleans.get(&key) {
-            return value_store_weighted(store, render_bool);
-        }
-        self.deferred_value(name, StoredValue::weighted_string)
     }
+}
 
-    // -- getters at a typed accessor's slot ---------------------------------
-
-    /// Read a plain string property through the slot of its typed accessor
-    /// in [`TYPED_PROPERTY_NAMES`](crate::TYPED_PROPERTY_NAMES), as
-    /// [`Self::string`] reads it by `name`. The generated
-    /// [`IpIntelligenceData`](crate::IpIntelligenceData) accessors call this
-    /// and its siblings, and each falls back to the read by name when the
-    /// reader resolved no position for the slot.
-    pub fn string_at(&self, slot: usize, name: &str) -> AspectPropertyValue<String> {
-        self.at(slot, StoredValue::string)
-            .unwrap_or_else(|| self.string(name))
-    }
-
-    /// Read a plain WKT property through its typed accessor's slot.
-    pub fn wkt_string_at(&self, slot: usize, name: &str) -> AspectPropertyValue<WktString> {
-        self.at(slot, StoredValue::wkt_string)
-            .unwrap_or_else(|| self.wkt_string(name))
-    }
-
-    /// Read a plain float property through its typed accessor's slot.
-    pub fn float_at(&self, slot: usize, name: &str) -> AspectPropertyValue<f32> {
-        self.at(slot, StoredValue::float)
-            .unwrap_or_else(|| self.float(name))
-    }
-
-    /// Read a plain integer property through its typed accessor's slot.
-    pub fn integer_at(&self, slot: usize, name: &str) -> AspectPropertyValue<i32> {
-        self.at(slot, StoredValue::integer)
-            .unwrap_or_else(|| self.integer(name))
-    }
-
-    /// Read a plain boolean property through its typed accessor's slot.
-    pub fn boolean_at(&self, slot: usize, name: &str) -> AspectPropertyValue<bool> {
-        self.at(slot, StoredValue::boolean)
-            .unwrap_or_else(|| self.boolean(name))
-    }
-
-    /// Read a weighted string property through its typed accessor's slot.
-    pub fn weighted_string_at(
-        &self,
-        slot: usize,
-        name: &str,
-    ) -> AspectPropertyValue<Vec<WeightedValue<String>>> {
-        self.at(slot, StoredValue::weighted_string)
-            .unwrap_or_else(|| self.weighted_string(name))
-    }
+/// The no-value a read by name gives for IP Intelligence data of a type this
+/// crate does not know, as the accessors of such a type give by default.
+fn not_provided<T>(name: &str) -> AspectPropertyValue<T> {
+    AspectPropertyValue::no_value(format!(
+        "Property '{name}' is not provided by this implementation of IpIntelligenceData."
+    ))
 }
 
 /// Normalize a property name to the lowercase form used as the store key, so
@@ -1121,31 +1582,7 @@ fn no_value_message<T>(store: Option<&ValueStore<T>>) -> Option<&str> {
 
 impl ElementData for IpIntelligenceDataBase {
     fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
-        if let Some(value) = self.base.values().get_value(name) {
-            return Ok(value.clone());
-        }
-        // A no-value set directly is held, so it is not missing, and it takes
-        // precedence over the reader, as it does in the typed getters.
-        if let Some(message) = self.stored_no_value(name) {
-            return Err(NoValueError::new(message));
-        }
-        match self.readable(name) {
-            // The value stored at the property's position holds the reason a
-            // property read with no value has none, and the dynamic-bag
-            // mirror holds the value of one that has.
-            Some((deferred, position)) => deferred
-                .with(position, |stored, values| match stored.no_value_message() {
-                    Some(message) => Err(NoValueError::new(message.to_owned())),
-                    None => values.get(name),
-                })
-                .unwrap_or_else(|message| Err(NoValueError::new(message))),
-            // The property is missing, and the embedded base gives the reason.
-            None => self.base.values().get(name).map_err(|absent| {
-                self.base
-                    .missing_property(name, DATA_TYPE_NAME)
-                    .map_or(absent, |missing| NoValueError::new(missing.description))
-            }),
-        }
+        self.held.get(name, self.deferred())
     }
 
     /// Whether the property is set on this data or the reader can read it.
@@ -1155,7 +1592,7 @@ impl ElementData for IpIntelligenceDataBase {
     /// or a failed cloud request, it answers `true`, as the [`AspectDataBase`]
     /// does.
     fn has_property(&self, name: &str) -> bool {
-        !self.base.knows_missing_properties() || self.holds(name)
+        self.held.has_property(name, self.deferred())
     }
 
     /// The names of the properties set on this data, with a value or with
@@ -1166,32 +1603,7 @@ impl ElementData for IpIntelligenceDataBase {
     /// reads every property not yet read, because whether a property has a
     /// value is only known once it is read.
     fn keys(&self) -> Vec<String> {
-        let bag = self.base.keys();
-        let mut keys = Vec::with_capacity(bag.len() + self.no_value_places.len());
-        let mut listed = 0;
-        for (name, place) in &self.no_value_places {
-            // The bag only grows, so each place is at least the one before
-            // and at most the bag's length.
-            let place = (*place).clamp(listed, bag.len());
-            keys.extend_from_slice(&bag[listed..place]);
-            listed = place;
-            // A value set for the same name is listed in the bag's place.
-            if self.base.values().get_value(name).is_none() {
-                keys.push(name.clone());
-            }
-        }
-        keys.extend_from_slice(&bag[listed..]);
-        if let Some(deferred) = &self.deferred {
-            // The reader's names are distinct, so only the names set directly
-            // can repeat one of them.
-            let set_directly = keys.len();
-            for name in deferred.keys() {
-                if !keys[..set_directly].contains(&name) {
-                    keys.push(name);
-                }
-            }
-        }
-        keys
+        self.held.keys(self.deferred())
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -1203,13 +1615,34 @@ impl ElementData for IpIntelligenceDataBase {
     }
 }
 
-impl AspectData for IpIntelligenceDataBase {
-    fn engine_keys(&self) -> &[String] {
-        self.base.engine_keys()
+impl ElementData for IpIntelligenceDataCloud {
+    fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
+        self.held.get(name, None)
     }
 
-    fn cache_hit(&self) -> bool {
-        self.base.cache_hit()
+    /// Whether the property is set on this data, answered as
+    /// [`IpIntelligenceDataBase`] answers it.
+    fn has_property(&self, name: &str) -> bool {
+        self.held.has_property(name, None)
+    }
+
+    /// The names of the properties set on this data, with a value or with
+    /// none, in the order they were first set, as [`IpIntelligenceDataBase`]
+    /// lists them.
+    fn keys(&self) -> Vec<String> {
+        self.held.keys(None)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        Some(self)
     }
 }
 
@@ -2415,5 +2848,101 @@ mod tests {
             data.weighted_string("AsnName").no_value_message(),
             Some("no name for this range")
         );
+    }
+
+    fn assert_sync<T: Sync>() {}
+
+    /// Cloud IP Intelligence data holds its values and reads nothing on
+    /// request, so it is `Sync` and says so, where data that can read a
+    /// results instance does not.
+    #[test]
+    fn cloud_data_is_sync_and_says_so() {
+        assert_sync::<IpIntelligenceDataCloud>();
+        assert_send::<IpIntelligenceDataCloud>();
+        assert!(IpIntelligenceDataCloud::new(IP_DATA_KEY_NAME)
+            .as_sync()
+            .is_some());
+        assert!(IpIntelligenceDataBase::new(IP_DATA_KEY_NAME)
+            .as_sync()
+            .is_none());
+    }
+
+    /// Cloud data set the way the cloud engine sets it reads as data with no
+    /// reader set the same way does.
+    #[test]
+    fn cloud_data_reads_as_data_with_no_reader_does() {
+        let mut cloud = IpIntelligenceDataCloud::new(IP_DATA_KEY_NAME);
+        let mut base = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME);
+        cloud.set_string("Country", "United Kingdom");
+        base.set_string("Country", "United Kingdom");
+        cloud.set_weighted_string("CountryCodesGeographical", sample_countries());
+        base.set_weighted_string("CountryCodesGeographical", sample_countries());
+        cloud.set_float("Latitude", 51.5);
+        base.set_float("Latitude", 51.5);
+        cloud.set_string_no_value("RegisteredName", "No registration for this range.");
+        base.set_string_no_value("RegisteredName", "No registration for this range.");
+
+        assert_eq!(cloud.keys(), base.keys());
+        for name in [
+            "Country",
+            "CountryCodesGeographical",
+            "Latitude",
+            "RegisteredName",
+            "Absent",
+        ] {
+            assert_eq!(
+                format!("{:?}", cloud.get(name)),
+                format!("{:?}", base.get(name)),
+                "{name}"
+            );
+            assert_eq!(
+                format!("{:?}", cloud.weighted_string(name)),
+                format!("{:?}", base.weighted_string(name)),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            format!("{:?}", cloud.country_codes_geographical()),
+            format!("{:?}", base.country_codes_geographical())
+        );
+        assert_eq!(
+            cloud.registered_name().no_value_message(),
+            Some("No registration for this range.")
+        );
+    }
+
+    /// The shared key reads IP Intelligence data of either type as the trait
+    /// both implement, and nothing of another type, and the reads by name of
+    /// either are reached through the trait object it gives.
+    #[test]
+    fn the_shared_key_reads_either_type_and_by_name() {
+        let mut base = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME);
+        base.set_string("Country", "Ireland");
+        let mut cloud = IpIntelligenceDataCloud::new(IP_DATA_KEY_NAME);
+        cloud.set_string("Country", "United Kingdom");
+        cloud.set_integer("TimeZoneOffset", 60);
+        cloud.set_boolean("IsVPN", false);
+        cloud.set_wkt_string("Areas", "POINT(0 51)");
+
+        let base = IP_DATA_KEY.read(&base).expect("the key reads it");
+        let cloud = IP_DATA_KEY.read(&cloud).expect("the key reads it");
+        assert_eq!(base.country().value().unwrap(), "Ireland");
+        assert_eq!(cloud.country().value().unwrap(), "United Kingdom");
+        assert_eq!(base.string("Country").value().unwrap(), "Ireland");
+        assert_eq!(cloud.string("Country").value().unwrap(), "United Kingdom");
+        assert_eq!(cloud.integer("TimeZoneOffset").value().ok(), Some(&60));
+        assert_eq!(cloud.boolean("IsVPN").value().ok(), Some(&false));
+        assert_eq!(
+            cloud.wkt_string("Areas").value().unwrap().to_string(),
+            "POINT(0 51)"
+        );
+        assert!(!cloud.float("Latitude").has_value());
+        assert_eq!(
+            cloud.weighted_string("Country").value().unwrap()[0].value,
+            "United Kingdom"
+        );
+        assert!(IP_DATA_KEY
+            .read(&fiftyone_pipeline_core::MapElementData::new())
+            .is_none());
     }
 }

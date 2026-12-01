@@ -591,7 +591,7 @@ fn lookup(
     let mut data =
         pipeline.create_flow_data_with(Evidence::builder().add("query.client-ip", ip).build());
     data.process().expect("processing succeeds");
-    data.get(IP_DATA_KEY)
+    data.get(IpIntelligenceOnPremiseEngine::DATA_KEY)
         .expect("ip intelligence data was produced")
         .clone()
 }

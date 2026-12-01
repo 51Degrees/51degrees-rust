@@ -597,23 +597,24 @@ impl FlowData {
         self.lookup(data_key)
     }
 
-    /// Get the element data for a [`TypedKey`], downcast to its concrete type.
+    /// Get the element data for a [`TypedKey`], as the type the key reads.
     ///
     /// This is mechanism 2 of the
     /// [access-to-results specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/access-to-results.md#accessing-results)
     /// (get element data by type). The compile-time type travels in the typed
     /// key, and the value is recovered with an [`std::any::Any`] downcast, so no
-    /// reflection is used. Returns `None` if there is no data under the key, or
-    /// the stored data is not of type `T`.
+    /// reflection is used. A key made with [`TypedKey::with_read`] gives data
+    /// of any type it reads as the `T` they share, such as a trait. Returns
+    /// `None` if there is no data under the key, or the key does not read
+    /// the stored data's type.
     ///
     /// In an element of a parallel group, element data added before the
     /// group is returned only when its type is `Sync`, as
     /// [`ElementData::as_sync`] shows, because the other elements of the
     /// group may read it at the same time. [`FlowData::get_unchecked`]
     /// returns the rest.
-    pub fn get<T: ElementData>(&self, key: TypedKey<T>) -> Option<&T> {
-        self.lookup(key.name())
-            .and_then(|data| data.as_any().downcast_ref::<T>())
+    pub fn get<T: ?Sized + 'static>(&self, key: TypedKey<T>) -> Option<&T> {
+        self.lookup(key.name()).and_then(|data| key.read(data))
     }
 
     /// [`FlowData::get`], which in an element of a parallel group also
@@ -638,12 +639,14 @@ impl FlowData {
     /// of the group that reads it shares. Element data that reads from a
     /// results instance, such as on-premise Device Detection and IP
     /// Intelligence data, writes into the results each time a value is
-    /// read, so two reads at once are a data race.
-    pub unsafe fn get_unchecked<T: ElementData>(&self, key: TypedKey<T>) -> Option<&T> {
+    /// read, so two reads at once are a data race. The Device Detection and
+    /// IP Intelligence data a cloud engine gives reads from no results
+    /// instance, so its type is `Sync` and the reads that need no `unsafe`
+    /// give it.
+    pub unsafe fn get_unchecked<T: ?Sized + 'static>(&self, key: TypedKey<T>) -> Option<&T> {
         // SAFETY: the caller keeps the promise this method's safety section
         // asks for.
-        unsafe { self.lookup_unchecked(key.name()) }
-            .and_then(|data| data.as_any().downcast_ref::<T>())
+        unsafe { self.lookup_unchecked(key.name()) }.and_then(|data| key.read(data))
     }
 
     /// [`FlowData::get_str`], which in an element of a parallel group also
@@ -677,7 +680,10 @@ impl FlowData {
     /// of the group that reads it shares. Element data that reads from a
     /// results instance, such as on-premise Device Detection and IP
     /// Intelligence data, writes into the results each time a value is
-    /// read, so two reads at once are a data race.
+    /// read, so two reads at once are a data race. The Device Detection and
+    /// IP Intelligence data a cloud engine gives reads from no results
+    /// instance, so its type is `Sync` and the reads that need no `unsafe`
+    /// give it.
     pub unsafe fn get_str_unchecked(&self, data_key: &str) -> Option<&dyn ElementData> {
         // SAFETY: the caller keeps the promise this method's safety section
         // asks for.
@@ -1174,6 +1180,56 @@ mod tests {
             "pipeline configuration error: Multiple element data instances \
              contain a property named 'reads'; the value is ambiguous."
         );
+    }
+
+    /// Read by both a type that is `Sync` and one that is not, as a trait
+    /// that the data of a cloud engine and of an on-premise engine share is.
+    trait Shared: ElementData {}
+    impl Shared for crate::MapElementData {}
+    impl Shared for Counted {}
+
+    /// `data` as [`Shared`], when its type implements it.
+    fn shared(data: &dyn ElementData) -> Option<&dyn Shared> {
+        let data = data.as_any();
+        match data.downcast_ref::<crate::MapElementData>() {
+            Some(sync) => Some(sync),
+            None => data
+                .downcast_ref::<Counted>()
+                .map(|counted| counted as &dyn Shared),
+        }
+    }
+
+    /// A key that reads several types as one trait gives a member of a group
+    /// the data from before the group only when its type is `Sync`, as a key
+    /// for one type does, and the `unsafe` reads give the rest. A key gives
+    /// nothing for a type its function does not read.
+    #[test]
+    fn a_key_for_a_trait_gives_a_member_only_sync_data_from_before_the_group() {
+        let pipeline = idle_pipeline();
+        let mut data = data_of_each_kind(&pipeline);
+        let sync = TypedKey::<dyn Shared>::with_read("sync", shared);
+        let counted = TypedKey::<dyn Shared>::with_read("counted", shared);
+        let pretends = TypedKey::<dyn Shared>::with_read("pretends", shared);
+        assert!(data.get(sync).is_some());
+        assert!(data.get(counted).is_some());
+        assert!(data.get(pretends).is_none());
+
+        let before = data.begin_group();
+        let member = FlowData::group_member(&before);
+        assert_eq!(
+            member.get(sync).unwrap().get("value").unwrap(),
+            PropertyValue::String("before".to_owned())
+        );
+        assert!(member.get(counted).is_none());
+        // SAFETY: this test is the only reader of the data from before the
+        // group, on one thread.
+        unsafe {
+            assert!(member.get_unchecked(sync).is_some());
+            assert!(member.get_unchecked(counted).is_some());
+            assert!(member.get_unchecked(pretends).is_none());
+        }
+        drop(member);
+        data.end_group(before);
     }
 
     /// Outside a group, and for its own data, a flow data gives the same

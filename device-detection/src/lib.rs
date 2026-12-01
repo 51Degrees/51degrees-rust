@@ -31,9 +31,11 @@
 //!
 //! ## What this crate gathers up
 //!
-//! Device detection has two deployments behind one result contract. Both write
-//! a [`DeviceDataBase`] under [`DEVICE_DATA_KEY`], so application code that
-//! reads the result is identical whichever deployment produced it.
+//! Device detection has two deployments behind one result contract. The
+//! on-premise engine writes a [`DeviceDataBase`] and the cloud engine a
+//! [`DeviceDataCloud`], and [`DEVICE_DATA_KEY`] reads either as
+//! `&dyn DeviceData`, so application code that reads the result is identical
+//! whichever deployment produced it.
 //!
 //! - On-premise: the native Hash engine in
 //!   [`fiftyone_device_detection_onpremise`], re-exported here as
@@ -41,9 +43,9 @@
 //! - Cloud: the cloud engine in [`fiftyone_device_detection_cloud`] fed by a
 //!   [`CloudRequestEngine`], re-exported here as [`DeviceDetectionCloudEngine`]
 //!   and [`DeviceDetectionCloudEngineBuilder`] (behind the `cloud` feature).
-//! - The shared model: [`DeviceData`], [`DeviceDataBase`], [`DEVICE_DATA_KEY`]
-//!   and [`AspectPropertyValue`], and the deprecated UA-CH high-entropy
-//!   decoder [`UachJsConversionElement`], which no engine needs.
+//! - The shared model: [`DeviceData`], [`DeviceDataBase`], [`DeviceDataCloud`],
+//!   [`DEVICE_DATA_KEY`] and [`AspectPropertyValue`], and the deprecated UA-CH
+//!   high-entropy decoder [`UachJsConversionElement`], which no engine needs.
 //! - The core types a caller needs to drive a pipeline: [`Pipeline`],
 //!   [`FlowData`], [`Evidence`] and friends.
 //!
@@ -123,8 +125,9 @@
 #[allow(deprecated)]
 pub use fiftyone_device_detection_shared::UachJsConversionElement;
 pub use fiftyone_device_detection_shared::{
-    DeviceData, DeviceDataBase, MultiDeviceData, DEVICE_DATA_KEY, DEVICE_ELEMENT_DATA_KEY,
-    HARDWARE_DATA_KEY, HARDWARE_ELEMENT_DATA_KEY,
+    DeviceData, DeviceDataBase, DeviceDataCloud, MultiDeviceData, MultiDeviceDataCloud,
+    MultiProfileData, DEVICE_DATA_KEY, DEVICE_ELEMENT_DATA_KEY, HARDWARE_DATA_KEY,
+    HARDWARE_ELEMENT_DATA_KEY,
 };
 
 // The typed result wrapper a `DeviceData` accessor returns. Re-exported so a
@@ -216,7 +219,7 @@ impl DeviceDetectionPipelineBuilder {
     ///
     /// ```no_run
     /// use fiftyone_device_detection::{
-    ///     DeviceData, DeviceDetectionPipelineBuilder, PerformanceProfile, DEVICE_DATA_KEY,
+    ///     DeviceDetectionPipelineBuilder, PerformanceProfile, DEVICE_DATA_KEY,
     /// };
     /// use fiftyone_pipeline_core::Evidence;
     ///
@@ -917,9 +920,7 @@ mod tests {
     #[cfg(feature = "on-premise")]
     #[test]
     fn on_premise_detects_mobile_user_agent() {
-        use super::{
-            DeviceData, DeviceDetectionPipelineBuilder, PerformanceProfile, DEVICE_DATA_KEY,
-        };
+        use super::{DeviceDetectionPipelineBuilder, PerformanceProfile, DEVICE_DATA_KEY};
         use fiftyone_pipeline_core::Evidence;
 
         // Resolve the Lite Hash data file. Honour an explicit override first,

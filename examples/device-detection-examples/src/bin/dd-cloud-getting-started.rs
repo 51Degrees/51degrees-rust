@@ -33,7 +33,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionPipelineBuilder, Evidence, Pipeline, DEVICE_DATA_KEY,
+    DeviceDetectionPipelineBuilder, Evidence, Pipeline, DEVICE_DATA_KEY,
 };
 use fiftyone_pipeline_engines::AspectPropertyValue;
 

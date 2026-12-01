@@ -195,7 +195,7 @@ fn readme_configuration(file_name: &str, path: &str) -> PipelineOptions {
 #[test]
 fn the_readme_configuration_makes_the_pipeline_it_describes() {
     use fiftyone_ip_intelligence::{
-        IpIntelligenceData, IpIntelligenceOnPremiseEngine, PerformanceProfile, IP_DATA_KEY,
+        IpIntelligenceOnPremiseEngine, PerformanceProfile, IP_DATA_KEY,
     };
     use fiftyone_pipeline_core::Evidence;
 

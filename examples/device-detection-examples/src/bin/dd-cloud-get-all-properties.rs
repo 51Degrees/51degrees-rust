@@ -32,7 +32,6 @@ use anyhow::{Context, Result};
 use fiftyone_device_detection::{DeviceDetectionPipelineBuilder, Evidence, DEVICE_DATA_KEY};
 // ElementData (which provides `keys()` and `get()` on the result bag) is not
 // re-exported by the facade, so it is brought in from the core crate directly.
-use fiftyone_pipeline_core::ElementData;
 
 /// The links the example's output ends with.
 const FIND_OUT_MORE: &[(&str, &str)] = &[

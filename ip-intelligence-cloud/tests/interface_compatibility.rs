@@ -20,20 +20,21 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! The IP Intelligence cloud engine's element data is the on-premise
-//! engine's.
+//! The IP Intelligence cloud engine's element data offers the on-premise
+//! engine's interface.
 //!
 //! cloud-aspect-engine.md line 24: "The key requirement is that the Element
 //! Data for a Cloud Aspect Engine MUST be interface compatible with the
 //! Element Data for the equivalent on-premise Engine."
 //!
-//! The on-premise engine stores an `IpIntelligenceDataBase` under the shared
-//! crate's `IP_DATA_KEY`. The checks below are made by the compiler: the key
-//! the cloud engine exports is that same key, and its data type reads through
-//! the `IpIntelligenceData` trait that code written against the on-premise
-//! engine uses.
+//! The on-premise engine stores an `IpIntelligenceDataBase` and the cloud
+//! engine an `IpIntelligenceDataCloud`, under the same data key. The checks
+//! below are made by the compiler and at run time: the key the cloud engine
+//! exports is the shared crate's `IP_DATA_KEY`, which reads both types as the
+//! `IpIntelligenceData` trait that code written against the on-premise engine
+//! uses.
 
-use fiftyone_ip_intelligence_cloud::{IpIntelligenceData, IP_DATA_KEY};
+use fiftyone_ip_intelligence_cloud::{IpIntelligenceData, IpIntelligenceDataCloud, IP_DATA_KEY};
 use fiftyone_ip_intelligence_shared::IpIntelligenceDataBase;
 use fiftyone_pipeline_core::TypedKey;
 
@@ -42,8 +43,24 @@ fn reads_through_the_interface<D: IpIntelligenceData + ?Sized>(_data: &D) {}
 
 #[test]
 fn the_cloud_key_is_the_on_premise_key_and_its_data_offers_the_interface() {
-    let cloud: TypedKey<IpIntelligenceDataBase> = IP_DATA_KEY;
-    let on_premise: TypedKey<IpIntelligenceDataBase> = fiftyone_ip_intelligence_shared::IP_DATA_KEY;
+    let cloud: TypedKey<dyn IpIntelligenceData> = IP_DATA_KEY;
+    let on_premise: TypedKey<dyn IpIntelligenceData> = fiftyone_ip_intelligence_shared::IP_DATA_KEY;
     assert_eq!(cloud.name(), on_premise.name());
+    reads_through_the_interface(&IpIntelligenceDataCloud::new(cloud.name()));
     reads_through_the_interface(&IpIntelligenceDataBase::new(cloud.name()));
+
+    let mut cloud_data = IpIntelligenceDataCloud::new(cloud.name());
+    cloud_data.set_string("Country", "United Kingdom");
+    let read = cloud
+        .read(&cloud_data)
+        .expect("the key reads the cloud data");
+    reads_through_the_interface(read);
+    assert_eq!(read.country().value().unwrap(), "United Kingdom");
+
+    let mut on_premise_data = IpIntelligenceDataBase::new(cloud.name());
+    on_premise_data.set_string("Country", "United Kingdom");
+    let read = on_premise
+        .read(&on_premise_data)
+        .expect("the key reads the on-premise data");
+    assert_eq!(read.country().value().unwrap(), "United Kingdom");
 }

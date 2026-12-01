@@ -32,8 +32,7 @@ use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
 };
 use fiftyone_device_detection_cloud::{
-    DeviceData, DeviceDetectionCloudEngine, HardwareProfileCloudEngine, DEVICE_DATA_KEY,
-    HARDWARE_DATA_KEY,
+    DeviceData, DeviceDetectionCloudEngine, HardwareProfileCloudEngine,
 };
 use fiftyone_pipeline_core::{
     ElementData, Error, Evidence, FlowData, FlowElement, MissingPropertyReason, Pipeline,
@@ -56,7 +55,7 @@ const IS_MOBILE_FAILED: &str = "Property 'IsMobile' not found in data for elemen
 
 /// The record of each read of a property of data from a failed cloud request.
 const IS_MOBILE_READ: &str = "INFO Property 'IsMobile' missing from aspect data \
-     'DeviceDataBase' because the upstream cloud request failed for this request \
+     'DeviceDataCloud' because the upstream cloud request failed for this request \
      (CloudRequestFailed). See FlowData::errors for details.";
 
 /// Records at info level or above from the cloud crates and the aspect data,
@@ -278,7 +277,9 @@ fn a_failed_request_gives_device_data_that_says_why() {
         "{logged:?}"
     );
 
-    let device = data.get(DEVICE_DATA_KEY).expect("the device data is there");
+    let device = data
+        .get(DeviceDetectionCloudEngine::DATA_KEY)
+        .expect("the device data is there");
     assert!(device.base().cloud_request_failed());
     assert!(!device.has_property("IsMobile"));
     assert!(device.keys().is_empty());
@@ -326,7 +327,7 @@ fn a_failed_request_gives_no_hardware_profiles() {
         "{logged:?}"
     );
     let hardware = data
-        .get(HARDWARE_DATA_KEY)
+        .get(HardwareProfileCloudEngine::DATA_KEY)
         .expect("the hardware data is there");
     assert!(hardware.is_empty());
 }
@@ -347,7 +348,7 @@ fn a_failed_request_fails_nothing_more_when_errors_are_suppressed() {
         "{logged:?}"
     );
     assert!(data
-        .get(DEVICE_DATA_KEY)
+        .get(DeviceDetectionCloudEngine::DATA_KEY)
         .unwrap()
         .base()
         .cloud_request_failed());
@@ -370,7 +371,7 @@ fn a_successful_request_is_unchanged() {
     let (data, error) = process(&pipeline, "header.user-agent", "A");
     assert!(error.is_none(), "{error:?}");
     assert!(data.errors().is_empty());
-    let device = data.get(DEVICE_DATA_KEY).unwrap();
+    let device = data.get(DeviceDetectionCloudEngine::DATA_KEY).unwrap();
     assert!(!device.base().cloud_request_failed());
     assert_eq!(device.is_mobile().value().ok(), Some(&true));
     // A property the cloud returned as null is held, with its reason, and

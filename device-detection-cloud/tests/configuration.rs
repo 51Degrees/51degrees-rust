@@ -34,12 +34,12 @@ use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine, HttpMethod,
 };
 use fiftyone_device_detection_cloud::{
-    configuration, DeviceData, DeviceDetectionCloudEngine, HardwareProfileCloudEngine,
-    DEVICE_DATA_KEY, HARDWARE_DATA_KEY,
+    configuration, DeviceDetectionCloudEngine, HardwareProfileCloudEngine, DEVICE_DATA_KEY,
+    HARDWARE_DATA_KEY,
 };
 use fiftyone_pipeline_core::configuration::{BuilderRegistry, ElementOptions, PipelineOptions};
 use fiftyone_pipeline_core::{Error, Evidence, FlowData, Pipeline, PipelineBuilder, Result};
-use fiftyone_pipeline_engines::{AspectData, AspectEngine};
+use fiftyone_pipeline_engines::AspectEngine;
 
 const REQUEST_ENGINE: &str = "CloudRequestEngineBuilder";
 const RESOURCE_KEY: &str = "AQkey";

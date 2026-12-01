@@ -29,7 +29,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use fiftyone_device_detection_onpremise::DeviceDetectionOnPremiseEngineBuilder;
+use fiftyone_device_detection_onpremise::{
+    DeviceDetectionOnPremiseEngine, DeviceDetectionOnPremiseEngineBuilder,
+};
 use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY, GENERATED_PROPERTY_TYPES};
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{
@@ -63,7 +65,7 @@ const NO_PROFILE_REASON_START: &str =
     "No matching profiles could be found for the supplied evidence.";
 
 /// The reason a property has no value, or `None` when it has one.
-fn no_value_reason(device: &impl ElementData, name: &str) -> Option<String> {
+fn no_value_reason(device: &dyn ElementData, name: &str) -> Option<String> {
     device.get(name).err().map(|error| error.message)
 }
 
@@ -156,7 +158,7 @@ fn detect(
             .build(),
     );
     data.process().expect("processing succeeds");
-    data.get(DEVICE_DATA_KEY)
+    data.get(DeviceDetectionOnPremiseEngine::DATA_KEY)
         .expect("device data was produced")
         .clone()
 }
@@ -696,7 +698,9 @@ fn every_present_property_unpacks_as_its_declared_type() {
         let mut data = pipeline
             .create_flow_data_with(Evidence::builder().add("header.user-agent", ua).build());
         data.process().expect("processing succeeds");
-        let device = data.get(DEVICE_DATA_KEY).expect("device data present");
+        let device = data
+            .get(DeviceDetectionOnPremiseEngine::DATA_KEY)
+            .expect("device data present");
 
         for (name, declared) in GENERATED_PROPERTY_TYPES {
             // Only properties that resolved to a value in this lookup are checked.
@@ -934,7 +938,7 @@ fn its_element_data_is_read_only_once_processed() {
         "no data under '{}'",
         DEVICE_DATA_KEY.name()
     );
-    match data.get_or_add(DEVICE_DATA_KEY, || {
+    match data.get_or_add(DeviceDetectionOnPremiseEngine::DATA_KEY, || {
         unreachable!("the element added its data")
     }) {
         Err(fiftyone_pipeline_core::Error::PipelineConfiguration { message }) => {

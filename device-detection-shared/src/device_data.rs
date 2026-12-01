@@ -30,13 +30,15 @@
 //! This file is produced by the 51Degrees PropertyGenerator tool from the
 //! common metadata. It defines the [`DeviceData`] trait, one accessor per
 //! documented property, and implements it for the hand-written
-//! [`DeviceDataBase`] by delegating to its getters, each given the slot of
-//! the accessor's property in [`TYPED_PROPERTY_NAMES`] so that it reads
-//! by the position its reader resolved rather than by name.
+//! [`DeviceDataBase`](crate::DeviceDataBase) and
+//! [`DeviceDataCloud`](crate::DeviceDataCloud) by delegating to their
+//! getters, each given the slot of the accessor's property in
+//! [`TYPED_PROPERTY_NAMES`] so that it reads by the position its reader
+//! resolved rather than by name.
 //! Each property resolves to a single typed value (or a list for the
 //! list-valued properties).
 
-use crate::data::DeviceDataBase;
+use crate::data::sealed::AccessorReads;
 use fiftyone_pipeline_core::PropertyValueType;
 use fiftyone_pipeline_engines::{AspectData, AspectPropertyValue};
 
@@ -902,7 +904,7 @@ pub trait DeviceData: AspectData {
     fn xhr2(&self) -> AspectPropertyValue<bool>;
 }
 
-impl DeviceData for DeviceDataBase {
+impl<T: AccessorReads> DeviceData for T {
     fn ajax_request_type(&self) -> AspectPropertyValue<String> {
         self.string_property_at(0, "AjaxRequestType")
     }

@@ -32,12 +32,10 @@ use std::thread::{self, ThreadId};
 use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine, HttpMethod,
 };
-use fiftyone_ip_intelligence_cloud::{
-    configuration, IpIntelligenceCloudEngine, IpIntelligenceData, IP_DATA_KEY,
-};
+use fiftyone_ip_intelligence_cloud::{configuration, IpIntelligenceCloudEngine, IP_DATA_KEY};
 use fiftyone_pipeline_core::configuration::{BuilderRegistry, ElementOptions, PipelineOptions};
 use fiftyone_pipeline_core::{Error, Evidence, FlowData, Pipeline, PipelineBuilder, Result};
-use fiftyone_pipeline_engines::{AspectData, AspectEngine};
+use fiftyone_pipeline_engines::AspectEngine;
 
 const REQUEST_ENGINE: &str = "CloudRequestEngineBuilder";
 const RESOURCE_KEY: &str = "AQkey";

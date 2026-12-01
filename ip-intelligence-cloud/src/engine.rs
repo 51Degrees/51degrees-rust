@@ -32,12 +32,12 @@ use fiftyone_cloud_request_engine::aspect::aspect_portion;
 use fiftyone_cloud_request_engine::aspect::{aspect_response, AspectResponse};
 use fiftyone_cloud_request_engine::{CloudRequestEngine, LicensedProducts};
 use fiftyone_ip_intelligence_shared::{
-    default_aspect_property_metadata, default_property_metadata, IpIntelligenceDataBase,
-    IP_DATA_KEY, IP_DATA_KEY_NAME, WEIGHTED_PROPERTY_VALUE_TYPE,
+    default_aspect_property_metadata, default_property_metadata, IpIntelligenceDataCloud,
+    IP_DATA_KEY_NAME, WEIGHTED_PROPERTY_VALUE_TYPE,
 };
 use fiftyone_pipeline_core::{
     Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, PropertyMetaData,
-    PropertyValueType, Result,
+    PropertyValueType, Result, TypedKey,
 };
 use fiftyone_pipeline_engines::{
     default_missing_property_reason, AspectEngine, AspectPropertyMetaData, EngineDeployment,
@@ -66,10 +66,18 @@ struct DerivedMetadata {
 ///
 /// The engine consumes the JSON response stored by a
 /// [`CloudRequestEngine`] earlier in the same pipeline, slices out the `ip`
-/// member it owns and deserializes it into an [`IpIntelligenceDataBase`], which
-/// it stores under [`IP_DATA_KEY`]. That is the same element-data type and key
-/// the on-premise engine produces, so the two are interchangeable to a
-/// consumer.
+/// member it owns and deserializes it into an [`IpIntelligenceDataCloud`],
+/// which it stores under [`IP_DATA_KEY_NAME`]. That data implements the same
+/// [`IpIntelligenceData`](fiftyone_ip_intelligence_shared::IpIntelligenceData)
+/// accessors as the on-premise engine's, and
+/// [`IP_DATA_KEY`](fiftyone_ip_intelligence_shared::IP_DATA_KEY) reads either,
+/// so the two are interchangeable to a consumer.
+///
+/// The data holds the values the response gave and reads nothing on
+/// request, so its type is `Sync`, and a member of a parallel group that
+/// runs after this engine reads it with
+/// [`FlowData::get`](fiftyone_pipeline_core::FlowData::get) and the other
+/// reads that need no `unsafe`.
 ///
 /// # Evidence
 ///
@@ -130,7 +138,6 @@ struct DerivedMetadata {
 /// );
 /// data.process().unwrap();
 /// if let Some(ip) = data.get(IP_DATA_KEY) {
-///     use fiftyone_ip_intelligence_cloud::IpIntelligenceData;
 ///     // CountryCode is a plain string property, read through its typed accessor.
 ///     if let Ok(country_code) = ip.country_code().value() {
 ///         println!("country code: {country_code}");
@@ -165,6 +172,13 @@ pub struct IpIntelligenceCloudEngine {
 }
 
 impl IpIntelligenceCloudEngine {
+    /// The typed key under which this engine's [`IpIntelligenceDataCloud`] is
+    /// stored in a flow data.
+    /// [`IP_DATA_KEY`](fiftyone_ip_intelligence_shared::IP_DATA_KEY) reads
+    /// the same data as `&dyn IpIntelligenceData`, as it reads the
+    /// on-premise engine's, and this key reads it as the concrete type.
+    pub const DATA_KEY: TypedKey<IpIntelligenceDataCloud> = TypedKey::new(IP_DATA_KEY_NAME);
+
     /// Start building a cloud IP-intelligence engine.
     pub fn builder() -> IpIntelligenceCloudEngineBuilder {
         IpIntelligenceCloudEngineBuilder::new()
@@ -306,7 +320,7 @@ impl IpIntelligenceCloudEngine {
     /// [`CloudRequestEngine`] ran before this engine. A request engine that
     /// ran and failed has already recorded its own error and left no
     /// response, which gives `None`.
-    fn build_data(&self, data: &FlowData) -> Result<Option<IpIntelligenceDataBase>> {
+    fn build_data(&self, data: &FlowData) -> Result<Option<IpIntelligenceDataCloud>> {
         Ok(
             match aspect_response(data, IP_DATA_KEY_NAME, ENGINE_NAME)? {
                 AspectResponse::Portion(portion) => Some(self.data_from_portion(&portion)),
@@ -319,14 +333,14 @@ impl IpIntelligenceCloudEngine {
     /// [`IpIntelligenceCloudEngine::build_data`] does from the request
     /// engine's, so it can be unit tested without a live pipeline.
     #[cfg(test)]
-    fn parse_json(&self, json: &str) -> Result<IpIntelligenceDataBase> {
+    fn parse_json(&self, json: &str) -> Result<IpIntelligenceDataCloud> {
         aspect_portion(json, IP_DATA_KEY_NAME).map(|portion| self.data_from_portion(&portion))
     }
 
     /// The element data for the `ip` portion of a response, which is empty
     /// when the response has none.
-    fn data_from_portion(&self, portion: &Map<String, Value>) -> IpIntelligenceDataBase {
-        let mut element = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME);
+    fn data_from_portion(&self, portion: &Map<String, Value>) -> IpIntelligenceDataCloud {
+        let mut element = IpIntelligenceDataCloud::new(IP_DATA_KEY_NAME);
         if !portion.is_empty() {
             let kinds = self.value_kinds();
             parse::populate_from_aspect(&mut element, portion, &kinds);
@@ -364,14 +378,15 @@ impl FlowElement for IpIntelligenceCloudEngine {
                     IP_DATA_KEY_NAME,
                     module_path!(),
                 );
-                let mut element = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME);
+                let mut element = IpIntelligenceDataCloud::new(IP_DATA_KEY_NAME);
                 element.base_mut().mark_cloud_request_failed();
                 element
             }
         };
-        // The on-premise and cloud engines store identical types under the same
-        // key, so a consumer can swap one for the other unchanged.
-        data.get_or_add(IP_DATA_KEY, || element)?;
+        // The on-premise and cloud engines store their data under the same
+        // key, which `IP_DATA_KEY` reads, so a consumer can swap one for the
+        // other unchanged.
+        data.get_or_add(Self::DATA_KEY, || element)?;
         Ok(())
     }
 
@@ -691,6 +706,7 @@ mod tests {
     #[test]
     #[ignore = "requires network and a resource key (_51DEGREES_RESOURCE_KEY_BESPOKE)"]
     fn live_cloud_returns_country_code() {
+        use fiftyone_ip_intelligence_shared::IP_DATA_KEY;
         use fiftyone_pipeline_core::{Evidence, Pipeline};
 
         let Some(resource_key) = live_resource_key() else {
@@ -746,7 +762,7 @@ mod tests {
         // calling the strongly-typed accessor never gets a wrong-type no-value
         // for a value that is present.
         use fiftyone_ip_intelligence_shared::GENERATED_PROPERTY_TYPES;
-        use fiftyone_pipeline_core::{ElementData, PropertyValueType};
+        use fiftyone_pipeline_core::PropertyValueType;
         let mut offenders: Vec<String> = Vec::new();
         for (name, declared) in GENERATED_PROPERTY_TYPES {
             if ip.get(name).is_err() {

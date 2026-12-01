@@ -37,8 +37,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionPipelineBuilder, Evidence, PerformanceProfile, Pipeline,
-    DEVICE_DATA_KEY,
+    DeviceDetectionPipelineBuilder, Evidence, PerformanceProfile, Pipeline, DEVICE_DATA_KEY,
 };
 use fiftyone_pipeline_engines::AspectPropertyValue;
 
@@ -160,9 +159,10 @@ fn analyse_evidence(
     data.process()
         .context("on-premise pipeline processing failed")?;
 
-    // Read the device result back through the shared key. Both the on-premise
-    // and cloud engines write a `DeviceDataBase` under `DEVICE_DATA_KEY`, so this
-    // code is identical whichever deployment produced the result.
+    // Read the device result back through the shared key. `DEVICE_DATA_KEY`
+    // reads the device data of the on-premise and cloud engines alike, through
+    // the `DeviceData` accessors, so this code is identical whichever
+    // deployment produced the result.
     let mut message = String::new();
     let _ = writeln!(message, "Results:");
     let device = data

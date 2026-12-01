@@ -33,7 +33,7 @@ use std::sync::{Arc, OnceLock};
 
 use fiftyone_cloud_request_engine::CloudPropertyMetaData;
 use fiftyone_cloud_request_engine::CloudRequestEngine;
-use fiftyone_device_detection_shared::DeviceDataBase;
+use fiftyone_device_detection_shared::DeviceDataCloud;
 use fiftyone_pipeline_core::{PropertyMetaData, PropertyValueType, Result};
 use fiftyone_pipeline_engines::{AspectPropertyMetaData, EngineDeployment, MissingPropertySource};
 
@@ -59,7 +59,7 @@ impl DiscoveredMetadata {
     /// reason. The read also logs a warning, as .NET's cloud data does,
     /// unless logging is stopped, as it is for a hardware profile, or the
     /// resource key lacks the product, which the engine has logged once.
-    pub(crate) fn add_missing_property_source(&self, device: &mut DeviceDataBase) {
+    pub(crate) fn add_missing_property_source(&self, device: &mut DeviceDataCloud) {
         if let Some(missing) = &self.missing {
             device
                 .base_mut()

@@ -32,9 +32,11 @@ detection. The engine keeps the ids of the profiles it finds and reads the
 profiles on the first call to `profiles()`, so a value held by many profiles
 costs only the lookup until they are read. As .NET's engines do, it writes
 none of them to the JSON, so the JSON builder writes `hardware.profiles`
-empty. The TAC and Native engines both write under `HARDWARE_DATA_KEY`, as
-the cloud's hardware lookup does, so when both are in one pipeline the
-profiles of the engine added first come first.
+empty. The TAC and Native engines both write under the data key `hardware`,
+as the cloud's hardware lookup does, so when both are in one pipeline the
+profiles of the engine added first come first. `HARDWARE_DATA_KEY` reads
+their `MultiDeviceData`, and the cloud lookup's `MultiDeviceDataCloud`, as
+`&dyn MultiProfileData`.
 
 ## Use
 
@@ -50,7 +52,7 @@ use std::sync::Arc;
 
 use fiftyone_device_detection_onpremise::DeviceDetectionOnPremiseEngineBuilder;
 use fiftyone_device_detection_property_keyed::{NativeEngineBuilder, TacEngineBuilder};
-use fiftyone_device_detection_shared::{DeviceData, HARDWARE_DATA_KEY};
+use fiftyone_device_detection_shared::HARDWARE_DATA_KEY;
 use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};
 
 let device = DeviceDetectionOnPremiseEngineBuilder::new("TAC-HashV41.hash")

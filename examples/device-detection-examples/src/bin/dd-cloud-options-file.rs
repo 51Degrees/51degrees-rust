@@ -37,7 +37,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 
 use fiftyone_device_detection::configuration::{self, PipelineOptions};
-use fiftyone_device_detection::{DeviceData, Evidence, Pipeline, PipelineBuilder, DEVICE_DATA_KEY};
+use fiftyone_device_detection::{Evidence, Pipeline, PipelineBuilder, DEVICE_DATA_KEY};
 use fiftyone_pipeline_core::configuration::ConfigValue;
 use fiftyone_pipeline_engines::AspectPropertyValue;
 

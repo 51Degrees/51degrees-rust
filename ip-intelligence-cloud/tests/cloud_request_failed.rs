@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
 };
-use fiftyone_ip_intelligence_cloud::{IpIntelligenceCloudEngine, IpIntelligenceData, IP_DATA_KEY};
+use fiftyone_ip_intelligence_cloud::{IpIntelligenceCloudEngine, IpIntelligenceData};
 use fiftyone_pipeline_core::{
     ElementData, Error, Evidence, FlowData, FlowElement, MissingPropertyReason, Pipeline,
 };
@@ -50,7 +50,7 @@ const REGISTERED_NAME_FAILED: &str = "Property 'RegisteredName' not found in dat
 
 /// The record of each read of a property of data from a failed cloud request.
 const REGISTERED_NAME_READ: &str = "INFO Property 'RegisteredName' missing from aspect data \
-     'IpIntelligenceDataBase' because the upstream cloud request failed for this request \
+     'IpIntelligenceDataCloud' because the upstream cloud request failed for this request \
      (CloudRequestFailed). See FlowData::errors for details.";
 
 /// The target of the info record below, the engine's own module, as .NET
@@ -254,7 +254,9 @@ fn a_failed_request_gives_ip_data_that_says_why() {
         "{logged:?}"
     );
 
-    let ip = data.get(IP_DATA_KEY).expect("the IP data is there");
+    let ip = data
+        .get(IpIntelligenceCloudEngine::DATA_KEY)
+        .expect("the IP data is there");
     assert!(ip.base().cloud_request_failed());
     assert!(!ip.has_property("RegisteredName"));
     assert_eq!(
@@ -296,7 +298,11 @@ fn a_failed_request_fails_nothing_more_when_errors_are_suppressed() {
         !logged.iter().any(|record| record.starts_with("ERROR ")),
         "{logged:?}"
     );
-    assert!(data.get(IP_DATA_KEY).unwrap().base().cloud_request_failed());
+    assert!(data
+        .get(IpIntelligenceCloudEngine::DATA_KEY)
+        .unwrap()
+        .base()
+        .cloud_request_failed());
 }
 
 #[test]
@@ -312,7 +318,7 @@ fn a_successful_request_is_unchanged() {
     let (data, error) = process(&pipeline);
     assert!(error.is_none(), "{error:?}");
     assert!(data.errors().is_empty());
-    let ip = data.get(IP_DATA_KEY).unwrap();
+    let ip = data.get(IpIntelligenceCloudEngine::DATA_KEY).unwrap();
     assert!(!ip.base().cloud_request_failed());
     // A property the cloud returned is held, and one it did not return is
     // not. Asking logs nothing.

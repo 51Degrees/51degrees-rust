@@ -36,8 +36,9 @@
 //!   [`OnPremiseAspectEngine`](fiftyone_pipeline_engines::OnPremiseAspectEngine)
 //!   that loads a Hash data file, runs detection on each request, and writes a
 //!   [`DeviceDataBase`](fiftyone_device_detection_shared::DeviceDataBase) into
-//!   the flow data under
-//!   [`DEVICE_DATA_KEY`](fiftyone_device_detection_shared::DEVICE_DATA_KEY).
+//!   the flow data, which
+//!   [`DEVICE_DATA_KEY`](fiftyone_device_detection_shared::DEVICE_DATA_KEY)
+//!   reads.
 //! - [`DeviceDetectionOnPremiseEngineBuilder`], a fluent builder that takes the
 //!   data file path, a [`PerformanceProfile`](fiftyone_native::PerformanceProfile),
 //!   an optional restricted property set and optional automatic-update settings.
@@ -46,14 +47,18 @@
 //!
 //! ## Interface compatibility with the cloud engine
 //!
-//! The engine populates the shared
-//! [`DeviceDataBase`](fiftyone_device_detection_shared::DeviceDataBase) under the
-//! shared
-//! [`DEVICE_DATA_KEY`](fiftyone_device_detection_shared::DEVICE_DATA_KEY), the
-//! same type and key the cloud engine uses. An application can swap an
-//! on-premise engine for a cloud one (or the reverse) without changing how it
-//! reads the result, the contract the
-//! [`fiftyone_device_detection_shared`] crate exists to keep.
+//! The engine populates a
+//! [`DeviceDataBase`](fiftyone_device_detection_shared::DeviceDataBase), and
+//! the cloud engine a
+//! [`DeviceDataCloud`](fiftyone_device_detection_shared::DeviceDataCloud),
+//! under the same data key. Both implement the same
+//! [`DeviceData`](fiftyone_device_detection_shared::DeviceData) accessors, and
+//! [`DEVICE_DATA_KEY`](fiftyone_device_detection_shared::DEVICE_DATA_KEY) reads
+//! either, so an application can swap an on-premise engine for a cloud one (or
+//! the reverse) without changing how it reads the result, the contract the
+//! [`fiftyone_device_detection_shared`] crate exists to keep. The engine's
+//! data reads the native results when a value is requested, so its type is not
+//! `Sync`.
 //!
 //! ## Data file reloaded in place, no results cache
 //!
@@ -77,7 +82,7 @@
 //!
 //! ```no_run
 //! use fiftyone_device_detection_onpremise::DeviceDetectionOnPremiseEngineBuilder;
-//! use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+//! use fiftyone_device_detection_shared::DEVICE_DATA_KEY;
 //! use fiftyone_native::PerformanceProfile;
 //! use fiftyone_pipeline_core::{Evidence, Pipeline};
 //!

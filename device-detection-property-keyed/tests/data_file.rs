@@ -53,6 +53,10 @@ use fiftyone_pipeline_core::{
 };
 use fiftyone_pipeline_engines::AspectData;
 
+/// The data the on-premise lookups store, read as its concrete type.
+/// `HARDWARE_DATA_KEY` reads the same data as `&dyn MultiProfileData`.
+const HARDWARE: TypedKey<MultiDeviceData> = TypedKey::new(HARDWARE_ELEMENT_DATA_KEY);
+
 const TAC_KEY: &str = "query.tac";
 const NATIVE_MODEL_KEY: &str = "query.nativemodel";
 const USER_AGENT_KEY: &str = "header.user-agent";
@@ -286,7 +290,7 @@ fn over_a_file_without_the_key_properties_nothing_is_written() {
     ];
     for evidence in requests {
         let data = process(&pipeline, evidence);
-        assert!(data.get(HARDWARE_DATA_KEY).is_none(), "{evidence:?}");
+        assert!(data.get(HARDWARE).is_none(), "{evidence:?}");
         assert!(warnings(&data).is_empty(), "{evidence:?}");
     }
 }
@@ -319,7 +323,7 @@ fn a_value_gives_the_profiles_holding_it() {
         assert_eq!(engine.evidence_key(), Some(key));
         let data = process(&pipeline, &[(key, value.as_str())]);
         let hardware = data
-            .get(HARDWARE_DATA_KEY)
+            .get(HARDWARE)
             .unwrap_or_else(|| panic!("no data for {property} {value:?}"));
         assert_eq!(profile_ids(hardware), ids, "{property} {value:?}");
         assert!(
@@ -385,7 +389,7 @@ fn the_json_writes_no_on_premise_profiles() {
             &[(key, value.as_str()), (USER_AGENT_KEY, USER_AGENT)],
         );
         let hardware = data
-            .get(HARDWARE_DATA_KEY)
+            .get(HARDWARE)
             .unwrap_or_else(|| panic!("no data for {property} {value:?}"));
         assert_eq!(profile_ids(hardware), ids, "{property} {value:?}");
         let Ok(PropertyValue::ElementDataList(written)) = hardware.get(PROFILES_PROPERTY_NAME)
@@ -437,8 +441,14 @@ fn both_engines_add_to_one_hardware_data() {
             (USER_AGENT_KEY, USER_AGENT),
         ],
     );
-    let hardware = data.get(HARDWARE_DATA_KEY).expect("the engines' data");
+    let hardware = data.get(HARDWARE).expect("the engines' data");
     let both: Vec<u32> = tac_ids.iter().chain(&model_ids).copied().collect();
+    assert_eq!(
+        data.get(HARDWARE_DATA_KEY)
+            .expect("the shared key reads the engines' data")
+            .len(),
+        both.len()
+    );
     assert_eq!(profile_ids(hardware), both);
     let (from_tac, from_model) = hardware.profiles().split_at(tac_ids.len());
     assert_each_holds(from_tac, TAC_PROPERTY_NAME, &tac_value);
@@ -446,13 +456,11 @@ fn both_engines_add_to_one_hardware_data() {
     assert!(warnings(&data).is_empty());
 
     let data = process(&pipeline, &[(NATIVE_MODEL_KEY, model.as_str())]);
-    let hardware = data
-        .get(HARDWARE_DATA_KEY)
-        .expect("the Native engine's data");
+    let hardware = data.get(HARDWARE).expect("the Native engine's data");
     assert_eq!(profile_ids(hardware), model_ids);
 
     let data = process(&pipeline, &[(USER_AGENT_KEY, USER_AGENT)]);
-    assert!(data.get(HARDWARE_DATA_KEY).is_none());
+    assert!(data.get(HARDWARE).is_none());
     assert!(warnings(&data).is_empty());
 }
 
@@ -485,7 +493,7 @@ fn a_value_the_engine_refuses_gives_a_warning_and_no_profiles() {
     for (key, value, warning) in cases {
         let data = process(&pipeline, &[(key, value)]);
         let hardware = data
-            .get(HARDWARE_DATA_KEY)
+            .get(HARDWARE)
             .unwrap_or_else(|| panic!("no data for {key} {value:?}"));
         assert!(hardware.is_empty(), "{key} {value:?}");
         assert_eq!(warnings(&data), [warning.as_str()], "{key} {value:?}");
@@ -533,13 +541,11 @@ fn its_element_data_is_read_only_once_processed() {
         &[(TAC_KEY, VALID_TAC), (NATIVE_MODEL_KEY, VALID_NATIVE_MODEL)],
     );
     assert!(
-        data.get(HARDWARE_DATA_KEY).is_some(),
+        data.get(HARDWARE).is_some(),
         "no data under '{}'",
         HARDWARE_DATA_KEY.name()
     );
-    match data.get_or_add(HARDWARE_DATA_KEY, || {
-        unreachable!("the element added its data")
-    }) {
+    match data.get_or_add(HARDWARE, || unreachable!("the element added its data")) {
         Err(fiftyone_pipeline_core::Error::PipelineConfiguration { message }) => {
             assert!(message.contains("cannot be written"), "{message}")
         }

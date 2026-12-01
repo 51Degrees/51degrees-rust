@@ -42,7 +42,6 @@
 // the data type, so it needs no trait import.
 
 #[cfg(feature = "reqwest-client")]
-use fiftyone_ip_intelligence::IpIntelligenceData;
 use fiftyone_ip_intelligence::{IpIntelligencePipelineBuilder, IP_DATA_KEY};
 use fiftyone_pipeline_core::Evidence;
 

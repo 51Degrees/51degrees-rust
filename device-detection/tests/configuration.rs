@@ -214,8 +214,7 @@ mod on_premise {
     #[test]
     fn the_readme_configuration_makes_the_pipeline_it_describes() {
         use fiftyone_device_detection::{
-            DeviceData, DeviceDetectionOnPremiseEngine, Evidence, PerformanceProfile,
-            DEVICE_DATA_KEY,
+            DeviceDetectionOnPremiseEngine, Evidence, PerformanceProfile, DEVICE_DATA_KEY,
         };
 
         const MOBILE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) \
