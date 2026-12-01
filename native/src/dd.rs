@@ -3923,9 +3923,7 @@ mod tests {
         let copy = dir.join("51Degrees.hash");
         std::fs::write(&copy, &bytes).expect("the copy is written");
         let manager = Manager::open(&copy, PerformanceProfile::LowMemory).expect("the copy loads");
-        let fields = manager
-            .read_property_fields(last)
-            .expect("the last property is read");
+        let fields = shim_property_fields(&manager, last).expect("the last property is read");
         assert_eq!(fields.available, 1);
 
         let mut file = std::fs::OpenOptions::new()
@@ -3938,8 +3936,8 @@ mod tests {
         file.write_all(&(i32::MAX as u32).to_le_bytes())
             .expect("the name offset is written");
         drop(file);
-        assert!(manager.read_property_fields(0).is_some());
-        assert!(manager.read_property_fields(last).is_none());
+        assert!(shim_property_fields(&manager, 0).is_some());
+        assert!(shim_property_fields(&manager, last).is_none());
         let error = manager
             .data_file_properties()
             .expect_err("the last property cannot be read");
@@ -4118,9 +4116,8 @@ mod tests {
 
             let (index, maps) = (0..properties)
                 .map(|index| {
-                    let fields = manager
-                        .read_property_fields(index)
-                        .expect("the property is read");
+                    let fields =
+                        shim_property_fields(&manager, index).expect("the property is read");
                     (index, fields.map_count)
                 })
                 .find(|&(_, maps)| maps > 0)
