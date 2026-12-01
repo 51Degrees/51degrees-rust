@@ -522,11 +522,13 @@ submodule is checked out and from that file otherwise.
   checkout's crates through `ci/test-examples-against-source.ps1`. Each
   example writes its own results JSON, and common-ci provides the steps that
   validate and compare it (`steps/publish-performance-results.ps1` and
-  `steps/compare-performance.ps1`). Its last step runs the JavaScript
-  builder's minification performance test,
-  `javascript-builder/tests/performance.rs`, in release, which fails when
-  minifying adds more than its budget to a render, after the night's figures
-  are uploaded. See
+  `steps/compare-performance.ps1`). It also runs the JavaScript builder's
+  minification performance test, `javascript-builder/tests/performance.rs`,
+  in release, which fails when minifying adds more than its budget to a
+  render. That step comes after the night's figures are uploaded and before
+  the comparison, because the comparison switches the checkout to the images
+  branch and removes every file from it. The comparison runs whatever the
+  test's result. See
   [ci/missing-ci-scripts.md](ci/missing-ci-scripts.md) for how this relates to
   the org-standard reusable-workflow contract and the planned direction.
 
