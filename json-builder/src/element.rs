@@ -226,8 +226,8 @@ impl JsonBuilderElement {
     /// The `query.sequence` evidence is not read, because without a Sequence
     /// element it holds the request's own text rather than a sequence number.
     pub fn sequence_number(data: &FlowData) -> Option<i64> {
-        data.get(SequenceElement::KEY)
-            .and_then(|sequence| sequence.sequence())
+        data.with_data(SequenceElement::KEY, |sequence| sequence.sequence())
+            .flatten()
     }
 
     /// Convert a property value to JSON, asking the converters added to the

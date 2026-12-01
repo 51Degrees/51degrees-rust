@@ -146,6 +146,52 @@ pub fn data_file_header_size() -> usize {
     unsafe { sys::fiftyoneDegreesShimIpiGetHeaderSize() }
 }
 
+/// The product name of the IP Intelligence data file at `path`, read from its header
+/// without loading the file, for example `IPIV4Enterprise`. It is `IPIV4` followed by
+/// the tier the header names, or the tier alone when it already starts with
+/// `IPIV4` in any case.
+///
+/// Fails with the native status when the file cannot be opened, ends before
+/// the name, names an empty tier or is not a IP Intelligence data file of the version
+/// this library reads.
+pub fn product_from_file(path: impl AsRef<Path>) -> Result<String> {
+    let path_c = crate::path::native_path(path.as_ref())?;
+    let read = |buffer: &mut [u8], needed: &mut usize| {
+        let pointer = if buffer.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buffer.as_mut_ptr().cast::<c_char>()
+        };
+        // Safety: the path is null terminated, the buffer holds its length
+        // in bytes or is null with a length of zero, and `needed` is
+        // writable for the call.
+        unsafe {
+            sys::fiftyoneDegreesIpiGetProductFromFile(
+                path_c.as_ptr(),
+                pointer,
+                buffer.len(),
+                needed,
+            )
+        }
+    };
+    let mut needed = 0usize;
+    let status = read(&mut [], &mut needed);
+    if status != sys::StatusCode::InsufficientCapacity {
+        status_to_result(status, || status_detail(status, Some(&path_c)))?;
+    }
+    let mut buffer = vec![0u8; needed];
+    let status = read(&mut buffer, &mut needed);
+    status_to_result(status, || status_detail(status, Some(&path_c)))?;
+    CStr::from_bytes_until_nul(&buffer)
+        .ok()
+        .and_then(|name| name.to_str().ok())
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Native {
+            status: String::from("EncodingError"),
+            message: String::from("the product name in the data file is not UTF-8"),
+        })
+}
+
 // ---------------------------------------------------------------------------
 // Manager
 // ---------------------------------------------------------------------------
@@ -552,6 +598,30 @@ impl Manager {
     /// date.
     pub fn data_set_next_update(&self) -> Option<(i32, u32, u32)> {
         self.header_date(sys::fiftyoneDegreesIpiGetNextUpdate)
+    }
+
+    /// The date the IP Intelligence data file at `path` was published, read
+    /// from its header alone without loading the file, as `(year, month,
+    /// day)`. This is the date [`Manager::data_set_published`] gives once the
+    /// file is loaded, so an update can tell whether a new file is newer
+    /// before loading it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Native`] with the C library's status and message when the
+    /// file cannot be opened, is shorter than the header, is not an IP
+    /// Intelligence data file of the version the library reads, or holds no
+    /// valid date.
+    pub fn published_from_file(path: impl AsRef<Path>) -> Result<(i32, u32, u32)> {
+        let path_c = crate::path::native_path(path.as_ref())?;
+        let mut date = sys::Date::default();
+        // Safety: the path is null terminated and outlives the call, and
+        // `date` is writable.
+        let status =
+            unsafe { sys::fiftyoneDegreesIpiGetPublishedFromFile(path_c.as_ptr(), &mut date) };
+        status_to_result(status, || status_detail(status, Some(&path_c)))?;
+        let sys::Date { year, month, day } = date;
+        Ok((i32::from(year), u32::from(month), u32::from(day)))
     }
 
     /// The date `read` gives, or [`None`] when the C library finds it is not

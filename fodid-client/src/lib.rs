@@ -42,7 +42,7 @@
 //! A 51Did carries a creator context, being a record of the connection it
 //! was created on. Checking that the identifier is being presented from
 //! that same connection takes two steps, and the split exists so that the
-//! account's licence key never reaches the browser.
+//! account's license key never reaches the browser.
 //!
 //! 1. **The browser verifies.** The page calls the cloud's `verify-context`
 //!    (or `verify-full`) endpoint from the browser, so the cloud sees the
@@ -52,11 +52,11 @@
 //!    server.
 //! 2. **The server redeems.** The server calls [`DidClient::redeem`] with
 //!    the identifier it knows independently, the sealed result the browser
-//!    relayed, and the licence key only the server holds. The cloud opens
+//!    relayed, and the license key only the server holds. The cloud opens
 //!    the seal, confirms the result is for that identifier, is fresh and
 //!    has not been redeemed before, and answers with a [`RedeemResult`]
-//!    carrying the [`ContextOutcome`] and, for a mismatch, the
-//!    [`FactorOutcome`] of each factor.
+//!    carrying the [`RedemptionOutcome`], the [`ContextOutcome`] and, for a
+//!    mismatch, the [`FactorOutcome`] of each factor.
 //!
 //! One rule matters more than the rest, and every 51Did package applies it.
 //! A factor of `misconfigured` or `notrecorded` is read on its own, as
@@ -66,6 +66,24 @@
 //! factor and the second says the creating service recorded no value for it,
 //! so reading either as a mismatch would report a replay indicator for
 //! something the identifier says nothing about.
+//!
+//! ## Human Confidence
+//!
+//! A 51Did can carry a Human Confidence Value, being High, Medium or Low,
+//! or Absent where it carries none. The cloud gives the Value only to a call
+//! that presents a license key valid for Human Confidence, whoever holds
+//! that key, and never to the browser. [`RedeemResult::human_confidence`]
+//! reads it from a successful redemption, and
+//! [`DidClient::verify_detailed`] reads it from a signature check through
+//! the cloud. Any other call gets a reason in its place. A word this client
+//! does not know reads as Absent, never as a Value or as no answer.
+//!
+//! A sealed Human Confidence result a page hands its server is redeemed
+//! with [`HumanConfidenceClient::redeem`], the Human Confidence class
+//! library, where the server does not process the request through a
+//! Pipeline. It answers with the same [`RedemptionOutcome`], with
+//! HumanConfidence `Medium` wherever the outcome is not a success, and the
+//! [`HumanConfidenceSource`] only on a success.
 //!
 //! ## Signature checks without the cloud
 //!
@@ -106,11 +124,12 @@
 //! rustls that runs on a tokio runtime, which the builder uses when no
 //! transport is given.
 //!
-//! The licence key never travels in a URL, because a URL is written to
-//! access logs. The redeem call sends it in the form body, and the signing
-//! key fetch sends it in the [`LICENCE_KEY_HEADER`] header instead of
-//! putting the resource key in the route, which lets a server fetch the
-//! keys when its resource key is restricted to named web domains. A
+//! The license key never travels in a URL, because a URL is written to
+//! access logs. The redeem call sends it in the form body, the detailed
+//! verify call sends it in the [`LICENSE_KEY_HEADER`] header, and the
+//! signing key fetch sends it in that header instead of putting the resource
+//! key in the route, which lets a server fetch the keys when its resource
+//! key is restricted to named web domains. A
 //! transport therefore sends every header a request carries.
 //!
 //! ## Example
@@ -118,16 +137,16 @@
 //! ```no_run
 //! use std::sync::Arc;
 //! use fodid::FodId;
-//! use fodid_client::{ContextOutcome, DidClient, DidHttpClient};
+//! use fodid_client::{ContextOutcome, DidClient, DidHttpClient, RedemptionOutcome};
 //!
 //! # async fn run(
 //! #     transport: Arc<dyn DidHttpClient>,
 //! #     encoded_51did: &str,
 //! #     sealed_result: &str,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
-//! // One client for the process. The licence key stays on the server.
+//! // One client for the process. The license key stays on the server.
 //! let client = DidClient::builder("your-resource-key")
-//!     .licence_key("your-licence-key")
+//!     .license_key("your-license-key")
 //!     .http_client(transport)
 //!     .build()?;
 //!
@@ -137,6 +156,11 @@
 //!
 //! // Step one happened in the browser. Step two is the redemption.
 //! let outcome = client.redeem(&fod_id, sealed_result, None).await?;
+//! if outcome.outcome() != RedemptionOutcome::Success {
+//!     // Expired, replayed, unreadable, or unconfirmed (the caller may
+//!     // retry). There is no verdict this time.
+//!     return Ok(());
+//! }
 //! match outcome.context() {
 //!     ContextOutcome::Verified => { /* same connection as at creation */ }
 //!     ContextOutcome::Mismatch => {
@@ -146,6 +170,11 @@
 //!         // The checking service, not the identifier, is at fault.
 //!     }
 //!     other => { /* see ContextOutcome for the rest */ let _ = other; }
+//! }
+//! // With a license key valid for Human Confidence, the Value the 51Did
+//! // carries. None otherwise, with the reason.
+//! if let Some(value) = outcome.human_confidence() {
+//!     let _ = value;
 //! }
 //! # Ok(())
 //! # }
@@ -159,23 +188,45 @@
 mod client;
 mod error;
 mod http;
+mod human_confidence;
 mod key;
 mod outcome;
 pub mod redact;
 mod redeem;
+mod verify;
 
 pub use client::{
     DidClient, DidClientBuilder, CLOUD_ENDPOINT_VARIABLE, DEFAULT_ENDPOINT, KEY_CACHE_LIFETIME,
-    LICENCE_KEY_HEADER, MAXIMUM_ENCODED_LENGTH, USER_AGENT,
+    LICENSE_KEY_HEADER, MAXIMUM_ENCODED_LENGTH, USER_AGENT,
 };
 pub use error::{Error, Result};
 pub use http::{DidHttpClient, DidHttpRequest, DidHttpResponse, HttpMethod, LocalBoxFuture};
+pub use human_confidence::{
+    HumanConfidenceClient, HumanConfidenceClientBuilder, HumanConfidenceRedeemResult,
+    HumanConfidenceSource,
+};
 pub use key::{
     candidates_for_date, covers, in_force_at, merge_keys, parse_keys, DidPublicKey,
     BOUNDARY_TOLERANCE_MINUTES,
 };
-pub use outcome::{ContextOutcome, Factor, FactorOutcome, SignatureCheck, SignatureOutcome};
+pub use outcome::{
+    ContextOutcome, Factor, FactorOutcome, HumanConfidence, RedemptionOutcome, SignatureCheck,
+    SignatureOutcome, HUMAN_CONFIDENCE_NOT_RETURNED,
+};
 pub use redeem::RedeemResult;
+pub use verify::VerifyAnswer;
+
+/// The old name of [`LICENSE_KEY_HEADER`], kept so code written against it
+/// still builds. It is defined here, not in the client module, because a
+/// `pub use` of a deprecated item is itself a use of it. It is marked
+/// deprecated:
+///
+/// ```compile_fail
+/// #![deny(deprecated)]
+/// let _ = fodid_client::LICENCE_KEY_HEADER;
+/// ```
+#[deprecated(note = "Use LICENSE_KEY_HEADER, the same header.")]
+pub const LICENCE_KEY_HEADER: &str = LICENSE_KEY_HEADER;
 
 #[cfg(feature = "reqwest-client")]
 pub use http::ReqwestClient;

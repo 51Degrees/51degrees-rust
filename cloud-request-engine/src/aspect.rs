@@ -90,23 +90,24 @@ pub fn aspect_response(
     data_key: &str,
     engine_name: &str,
 ) -> Result<AspectResponse> {
-    let cloud = data
-        .get(CloudRequestEngine::DATA_KEY)
-        .filter(|cloud| cloud.process_started())
-        .ok_or_else(|| {
-            Error::configuration(format!(
-                "No cloud request data is present. This is probably because there is no \
-                 'CloudRequestEngine' before the '{engine_name}' in the pipeline. This \
-                 engine cannot produce results until that is corrected."
-            ))
-        })?;
-
-    match cloud.json_response() {
-        Some(json) if !json.is_empty() => {
-            aspect_portion(json, data_key).map(AspectResponse::Portion)
-        }
-        _ => Ok(AspectResponse::NoResponse),
-    }
+    data.with_data(CloudRequestEngine::DATA_KEY, |cloud| {
+        cloud
+            .process_started()
+            .then(|| match cloud.json_response() {
+                Some(json) if !json.is_empty() => {
+                    aspect_portion(json, data_key).map(AspectResponse::Portion)
+                }
+                _ => Ok(AspectResponse::NoResponse),
+            })
+    })
+    .flatten()
+    .unwrap_or_else(|| {
+        Err(Error::configuration(format!(
+            "No cloud request data is present. This is probably because there is no \
+             'CloudRequestEngine' before the '{engine_name}' in the pipeline. This \
+             engine cannot produce results until that is corrected."
+        )))
+    })
 }
 
 /// The portion of a whole cloud response for `data_key`, found in any letter
@@ -150,6 +151,12 @@ pub fn aspect_values(portion: &Map<String, Value>) -> Vec<(&str, AspectValue<'_>
 /// [`NULL_REASON_SUFFIX`], else its entry in [`NULL_VALUE_REASONS`], each
 /// found in any letter case and holding text, else [`UNKNOWN_REASON`].
 pub fn null_reason(portion: &Map<String, Value>, name: &str) -> String {
+    given_null_reason(portion, name).unwrap_or_else(|| UNKNOWN_REASON.to_owned())
+}
+
+/// The reason the portion gives for the property `name` having no value,
+/// read as [`null_reason`] reads it, or `None` where it gives none.
+pub(crate) fn given_null_reason(portion: &Map<String, Value>, name: &str) -> Option<String> {
     field(portion, &format!("{name}{NULL_REASON_SUFFIX}"))
         .and_then(Value::as_str)
         .or_else(|| {
@@ -158,8 +165,7 @@ pub fn null_reason(portion: &Map<String, Value>, name: &str) -> String {
                 .and_then(|reasons| field(reasons, name))
                 .and_then(Value::as_str)
         })
-        .unwrap_or(UNKNOWN_REASON)
-        .to_owned()
+        .map(str::to_owned)
 }
 
 /// Whether an entry of a portion gives reasons rather than being a property,

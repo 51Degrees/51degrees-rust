@@ -47,6 +47,8 @@ use std::path::{Path, PathBuf};
 mod cxx_dir;
 
 fn main() {
+    let warnings_as_errors = warnings_as_errors();
+
     let cxx = resolve_cxx_dir();
     let src = cxx.join("src").join("dd");
     let hash = src.join("hash");
@@ -77,15 +79,16 @@ fn main() {
     println!("cargo:rerun-if-changed={}", shim.display());
     sources.push(shim);
 
-    // Every warning is turned on and made an error, as in the 51degrees-cxx
-    // build: /W4 /WX on MSVC, -Wall -Wextra -Werror on GCC and Clang. Set
-    // explicitly, so CFLAGS in the environment do not drop them.
+    // Every warning is turned on, as in the 51degrees-cxx build: /W4 on MSVC,
+    // -Wall -Wextra on GCC and Clang. Set explicitly, so CFLAGS in the
+    // environment do not drop them. Warnings are errors (/WX, -Werror) only
+    // when `warnings_as_errors` says so.
     let mut build = cc::Build::new();
     build
         .files(&sources)
         .warnings(true)
         .extra_warnings(true)
-        .warnings_into_errors(true);
+        .warnings_into_errors(warnings_as_errors);
 
     // Only `src/dd` is added to the angle bracket search path, so the shim and
     // the declarations check can include `"hash/hash.h"`. The C sources include
@@ -106,7 +109,10 @@ fn main() {
     build.compile("fiftyone-device-detection-c");
 
     // Check the hand-written declarations in src/lib.rs against the C headers
-    // being compiled (see src/declarations.c). The object is not linked.
+    // being compiled (see src/declarations.c). The declarations are compiled
+    // to an object only, with no library made of it, as a library whose
+    // members define no global symbol draws a warning from the archive tool
+    // on macOS. The object is not linked.
     // GCC and Clang reject a conflicting redeclaration outright. MSVC only
     // warns about one, with C4028 for a different parameter type and C4030 or
     // C4031 for a longer or shorter parameter list, so those are made errors.
@@ -118,12 +124,12 @@ fn main() {
         .include(&src)
         .warnings(true)
         .extra_warnings(true)
-        .warnings_into_errors(true)
+        .warnings_into_errors(warnings_as_errors)
         .cargo_metadata(false);
     if check.get_compiler().is_like_msvc() {
         check.flag("/we4028").flag("/we4030").flag("/we4031");
     }
-    check.compile("fiftyone-device-detection-declarations");
+    check.compile_intermediates();
 
     // On non MSVC platforms the Hash math routines pull in libm. The resource
     // manager's double-width (128-bit) compare-exchange lowers to a
@@ -171,6 +177,18 @@ fn collect_c_sources(dir: &Path, sources: &mut Vec<PathBuf>) {
             sources.push(path);
         }
     }
+}
+
+/// The variable 51Degrees' own builds set to `true`, ignoring case, so that a
+/// C compiler warning fails the build. Unset, or any other value, leaves
+/// warnings as warnings, so a newer compiler cannot stop a user's build.
+const WARNINGS_AS_ERRORS_VARIABLE: &str = "_51DEGREES_WARNINGS_AS_ERRORS";
+
+/// Whether C compiler warnings are errors, as
+/// [`WARNINGS_AS_ERRORS_VARIABLE`] says.
+fn warnings_as_errors() -> bool {
+    println!("cargo:rerun-if-env-changed={WARNINGS_AS_ERRORS_VARIABLE}");
+    std::env::var(WARNINGS_AS_ERRORS_VARIABLE).is_ok_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 /// A file every directory holding the sources this crate compiles contains.

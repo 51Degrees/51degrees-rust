@@ -118,6 +118,9 @@ pub trait CloudHttpClient: Send + Sync {
     /// was received. Return `Err` with a human-readable message only when the
     /// request did not complete (for example a connection failure or timeout).
     ///
+    /// An implementation MUST NOT follow a redirect. It returns the redirect
+    /// answer as it stands, which the engine treats as a failed request.
+    ///
     /// The message travels into an error that anything may print, and
     /// [`CloudHttpRequest::url`] carries the resource key on a discovery
     /// request, so an implementation that quotes the address should pass the
@@ -166,8 +169,14 @@ pub struct ReqwestClient {
 impl ReqwestClient {
     /// Create a client with the given request timeout. A zero (non-positive)
     /// timeout means no timeout, mapping to an infinite one.
+    ///
+    /// The client never follows a redirect, so a redirect answer comes back
+    /// to the engine as it stands, and the engine treats it as a failure, as
+    /// the [HTTP requests](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-request-engine.md#http-requests)
+    /// rules ask.
     pub fn new(timeout: Duration) -> Result<Self, String> {
-        let mut builder = reqwest::blocking::Client::builder();
+        let mut builder =
+            reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none());
         if !timeout.is_zero() {
             builder = builder.timeout(timeout);
         }

@@ -63,15 +63,17 @@ impl AspectEngineBuilderOptions {
         }
     }
 
-    /// Enable a results cache of the given total size, with one shard per CPU
-    /// core.
+    /// Enable a results cache that holds at most `size` results, with up to
+    /// one shard per CPU core and no more than the integer square root of the
+    /// size.
     pub fn cache_size(mut self, size: usize) -> Self {
         self.cache_size = Some(size);
         self
     }
 
-    /// Set the cache shard count (concurrency level). Has no effect unless a
-    /// cache size is also set.
+    /// Set the most cache shards (concurrency level), which the cache caps at
+    /// the integer square root of its size. Has no effect unless a cache size
+    /// is also set.
     pub fn cache_concurrency(mut self, concurrency: usize) -> Self {
         self.cache_concurrency = Some(concurrency);
         self

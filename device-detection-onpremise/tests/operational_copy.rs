@@ -71,6 +71,21 @@ fn files_in(dir: &Path) -> Vec<String> {
 }
 
 /// Serve `body` to one request, and return the URL.
+/// Where the published date starts in a data file header.
+const PUBLISHED_AT: usize = 66;
+
+/// `data` with the published date in its header a year later, so the data
+/// update service takes it as newer than the data it was copied from.
+fn published_a_year_later(mut data: Vec<u8>) -> Vec<u8> {
+    let year = i16::from_le_bytes([data[PUBLISHED_AT], data[PUBLISHED_AT + 1]]) + 1;
+    data[PUBLISHED_AT..PUBLISHED_AT + 2].copy_from_slice(&year.to_le_bytes());
+    // The 29th of February is not a day of the year after a leap year.
+    if data[PUBLISHED_AT + 2] == 2 && data[PUBLISHED_AT + 3] == 29 {
+        data[PUBLISHED_AT + 3] = 28;
+    }
+    data
+}
+
 fn serve_once(body: Vec<u8>) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/datafile", listener.local_addr().unwrap());
@@ -155,8 +170,9 @@ fn an_update_replaces_the_data_file_under_every_profile() {
         PerformanceProfile::HighPerformance,
         PerformanceProfile::InMemory,
     ] {
-        let (dir, path) = folder_with(&lite, profile.as_str(), "51Degrees.hash");
-        let (url, server) = serve_once(std::fs::read(&lite).unwrap());
+        let name = format!("copied-{}-{}.hash", profile.as_str(), std::process::id());
+        let (dir, path) = folder_with(&lite, profile.as_str(), &name);
+        let (url, server) = serve_once(published_a_year_later(std::fs::read(&lite).unwrap()));
         let service = Arc::new(DataUpdateService::new());
         let engine = updating_engine(&path, profile, url, &service);
         let as_engine: Arc<dyn OnPremiseAspectEngine> = engine.clone();
@@ -173,7 +189,7 @@ fn an_update_replaces_the_data_file_under_every_profile() {
         drop(as_engine);
         drop(engine);
         drop(service);
-        assert_eq!(files_in(&dir), ["51Degrees.hash"], "{profile:?}");
+        assert_eq!(files_in(&dir), [name.as_str()], "{profile:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
@@ -419,4 +435,141 @@ fn a_refresh_that_fails_keeps_the_data_set_and_the_copy_in_use() {
         assert_eq!(files_in(&temp), Vec::<String>::new(), "{profile:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The names the tests of the removal of other copies leave in the
+/// temporary folder beside the engine's own copy, being files that are not
+/// copies of the data file.
+const NOT_COPIES: [&str; 2] = ["51Degrees-shorter.hash", "Other.hash.1.0.operational"];
+
+/// A temporary folder in `dir` holding a copy of `lite` left by an earlier
+/// run, `left`, and the files `NOT_COPIES` names, which are another data
+/// file's copy and a file shorter than the data file.
+fn temp_with_leftovers(lite: &Path, dir: &Path) -> (PathBuf, PathBuf) {
+    let temp = dir.join("temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    let left = temp.join("51Degrees.hash.0.0.operational");
+    std::fs::copy(lite, &left).unwrap();
+    std::fs::copy(lite, temp.join(NOT_COPIES[1])).unwrap();
+    std::fs::write(
+        temp.join(NOT_COPIES[0]),
+        &std::fs::read(lite).unwrap()[..1024],
+    )
+    .unwrap();
+    (temp, left)
+}
+
+/// The files in `temp` other than those `NOT_COPIES` names.
+fn copies_in(temp: &Path) -> Vec<String> {
+    files_in(temp)
+        .into_iter()
+        .filter(|name| !NOT_COPIES.contains(&name.as_str()))
+        .collect()
+}
+
+/// Once the engine has loaded from its own copy, on build and on each
+/// refresh, every other copy of the data file in the temporary folder is
+/// removed, such as one a process that stopped left, as the C library and
+/// .NET remove them. Files that are not copies of the data file stay. Apple
+/// systems remove nothing, as in the C library.
+#[test]
+fn a_load_removes_other_copies_of_the_data_file() {
+    let Some(lite) = lite_data_file() else {
+        eprintln!("skipping operational copies: set _51DEGREES_DD_PATH to the Lite file");
+        return;
+    };
+    for profile in COPYING_PROFILES {
+        let (dir, path) = folder_with(
+            &lite,
+            &format!("others-{}", profile.as_str()),
+            "51Degrees.hash",
+        );
+        let (temp, left) = temp_with_leftovers(&lite, &dir);
+        let engine = DeviceDetectionOnPremiseEngineBuilder::new(&path)
+            .performance_profile(profile)
+            .temp_dir_path(&temp)
+            .create_temp_data_copy(true)
+            .reuse_temp_file(false)
+            .build()
+            .expect("the data file loads");
+        let built = copies_in(&temp);
+        if cfg!(target_vendor = "apple") {
+            assert!(left.exists(), "{profile:?}: Apple systems remove nothing");
+        } else {
+            assert_eq!(
+                built.len(),
+                1,
+                "{profile:?}: only the engine's copy: {built:?}"
+            );
+            assert!(!left.exists(), "{profile:?}: the copy left on build");
+        }
+
+        std::fs::copy(&lite, &left).unwrap();
+        engine.refresh(None).expect("the data file reloads");
+        let refreshed = copies_in(&temp);
+        if !cfg!(target_vendor = "apple") {
+            assert_eq!(
+                refreshed.len(),
+                1,
+                "{profile:?}: only the engine's copy: {refreshed:?}"
+            );
+            assert!(!left.exists(), "{profile:?}: the copy left on refresh");
+        }
+        assert_eq!(is_mobile(&detect(&engine)), Some(true), "{profile:?}");
+
+        drop(engine);
+        let _ = std::fs::remove_file(&left);
+        assert_eq!(files_in(&temp), NOT_COPIES, "{profile:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// On Linux a copy another process has open is kept, as the C library keeps
+/// one, because removing a file there does not wait for the process to close
+/// it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_another_process_has_open_is_kept() {
+    use std::io::BufRead;
+
+    let Some(lite) = lite_data_file() else {
+        eprintln!("skipping operational copies: set _51DEGREES_DD_PATH to the Lite file");
+        return;
+    };
+    let (dir, path) = folder_with(&lite, "open-elsewhere", "51Degrees.hash");
+    let (temp, left) = temp_with_leftovers(&lite, &dir);
+    let closed = temp.join("51Degrees.hash.0.1.operational");
+    std::fs::copy(&lite, &closed).unwrap();
+    let mut holder = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("exec 3<\"$0\"; echo open; exec sleep 60")
+        .arg(&left)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(holder.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "open");
+
+    let engine = DeviceDetectionOnPremiseEngineBuilder::new(&path)
+        .temp_dir_path(&temp)
+        .create_temp_data_copy(true)
+        .reuse_temp_file(false)
+        .build()
+        .expect("the data file loads");
+    let kept = left.exists();
+    let _ = holder.kill();
+    let _ = holder.wait();
+    assert!(kept, "the copy another process has open was removed");
+    assert!(!closed.exists(), "the copy nothing has open was kept");
+    assert_eq!(
+        copies_in(&temp).len(),
+        2,
+        "the engine's copy and the open one"
+    );
+
+    drop(engine);
+    let _ = std::fs::remove_dir_all(&dir);
 }

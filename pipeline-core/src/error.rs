@@ -33,7 +33,7 @@
 //!   element chose not to set a value (for example, device detection could not
 //!   determine the value from the supplied evidence). This is the
 //!   ["null values" rule](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/properties.md#null-values).
-//! - [`Error::PropertyMissing`] means the property is not present in the result
+//! - [`Error::MissingProperty`] means the property is not present in the result
 //!   set at all (for example, it is excluded by the license, the data file or
 //!   the resource key). This is the
 //!   ["missing properties" rule](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/properties.md#missing-properties).
@@ -48,7 +48,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// The reason a property is missing from a result set.
 ///
-/// Used to build the explanatory message for [`Error::PropertyMissing`]. The
+/// Carried by [`Error::MissingProperty`] beside the message for it. The
 /// variants mirror the rows of the missing-property table in the
 /// [properties specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/properties.md#missing-properties).
 /// Engines select the variant that matches their deployment (on-premise or
@@ -197,6 +197,10 @@ pub enum Error {
     ///
     /// Corresponds to the
     /// [missing-properties rule](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/properties.md#missing-properties).
+    /// Its text is the reason's general wording, not the message the rule
+    /// gives, which [`Error::MissingProperty`] carries.
+    #[deprecated(note = "use `Error::MissingProperty`, whose text is the message \
+                         the missing properties rule gives for the reason")]
     #[error(
         "property '{property}' not found in data for element '{element_data_key}'. \
          This is because {reason}."
@@ -210,12 +214,33 @@ pub enum Error {
         reason: MissingPropertyReason,
     },
 
+    /// A property that an element declares it can populate was requested but is
+    /// not present in the result set.
+    ///
+    /// Corresponds to the
+    /// [missing-properties rule](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/properties.md#missing-properties).
+    /// Its text is `description`, the message for the reason that
+    /// `missing_property_reason` builds from the rule's table, naming the
+    /// property and the element, with any credential masked as in the other
+    /// variants.
+    #[error("{}", crate::redact::redact(.description))]
+    MissingProperty {
+        /// The name of the property that was requested.
+        property: String,
+        /// The data key of the element that should have populated it.
+        element_data_key: String,
+        /// The reason the property is missing.
+        reason: MissingPropertyReason,
+        /// The message for the reason, which is the error's text.
+        description: String,
+    },
+
     /// A property value is present in the result set but the element chose not
     /// to set it.
     ///
     /// This wraps a [`NoValueError`] so it can travel through the [`enum@Error`]
     /// channel where a unified error type is required, while still being a
-    /// conceptually distinct condition from [`Error::PropertyMissing`].
+    /// conceptually distinct condition from [`Error::MissingProperty`].
     #[error(transparent)]
     NoValue(#[from] NoValueError),
 
@@ -318,6 +343,7 @@ impl fmt::Debug for NoValueError {
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[allow(deprecated)]
             Error::PropertyMissing {
                 property,
                 element_data_key,
@@ -327,6 +353,18 @@ impl fmt::Debug for Error {
                 .field("property", property)
                 .field("element_data_key", element_data_key)
                 .field("reason", reason)
+                .finish(),
+            Error::MissingProperty {
+                property,
+                element_data_key,
+                reason,
+                description,
+            } => f
+                .debug_struct("MissingProperty")
+                .field("property", property)
+                .field("element_data_key", element_data_key)
+                .field("reason", reason)
+                .field("description", &crate::redact::redact(description))
                 .finish(),
             Error::NoValue(inner) => f.debug_tuple("NoValue").field(inner).finish(),
             Error::PipelineConfiguration { message } => f
@@ -523,6 +561,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn a_failed_cloud_request_reads_as_dotnet_says() {
         let error = Error::PropertyMissing {
             property: "ismobile".to_owned(),
@@ -563,15 +602,17 @@ mod tests {
         };
         assert_eq!(native.message(), "no address");
 
-        let missing = Error::PropertyMissing {
+        let missing = Error::MissingProperty {
             property: "ismobile".to_owned(),
             element_data_key: "device".to_owned(),
             reason: MissingPropertyReason::PropertyNotAccessibleWithResourceKey,
+            description: "Property 'ismobile' not found in data for element 'device'.".to_owned(),
         };
         assert_eq!(missing.message(), missing.to_string());
     }
 
     #[test]
+    #[allow(deprecated)]
     fn an_error_with_nothing_secret_reads_exactly_as_before() {
         let error = Error::PropertyMissing {
             property: "ismobile".to_owned(),
@@ -582,6 +623,27 @@ mod tests {
             error.to_string(),
             "property 'ismobile' not found in data for element 'device'. This is because \
              your resource key does not include access to this property."
+        );
+    }
+
+    #[test]
+    fn a_missing_property_reads_as_its_description() {
+        let description = "Property 'ismobile' not found in data for element 'device'. \
+                           This is because an upstream cloud request failed, so no data \
+                           was available to populate the property.";
+        let error = Error::MissingProperty {
+            property: "ismobile".to_owned(),
+            element_data_key: "device".to_owned(),
+            reason: MissingPropertyReason::CloudRequestFailed,
+            description: description.to_owned(),
+        };
+        assert_eq!(error.to_string(), description);
+        assert_eq!(
+            format!("{error:?}"),
+            format!(
+                "MissingProperty {{ property: \"ismobile\", element_data_key: \"device\", \
+                 reason: CloudRequestFailed, description: {description:?} }}"
+            )
         );
     }
 }

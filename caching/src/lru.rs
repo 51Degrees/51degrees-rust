@@ -33,6 +33,11 @@
 //! hit the entry is moved to the back (most-recently-used). When a shard is
 //! full an insert pops the entry at the front (least-recently-used).
 //!
+//! The size is split between the shards so their capacities add up to it
+//! exactly, and there are never more shards than the integer square root of
+//! the size, so every shard holds at least that many entries. See
+//! [`LruCache::new`].
+//!
 //! A cache given a weigher also holds no more than a number of bytes. Each
 //! shard holds its share of them and pops entries from the front until it is
 //! back within that share, so a cache can be bounded by memory as well as by
@@ -71,7 +76,24 @@ pub type Weigher<K, V> = Arc<dyn Fn(&K, &V) -> usize + Send + Sync>;
 ///
 /// Build one with [`CacheBuilder`] (via [`LruCache::builder`]) or use
 /// [`LruCache::with_defaults`] for the specification defaults (size 1000, one
-/// shard per CPU).
+/// shard per CPU, capped as below).
+///
+/// # Size and shards
+///
+/// The cache never holds more than its size. The size is split between the
+/// shards so their capacities add up to it exactly, some shards holding one
+/// entry more than others. There are no more shards than asked for and no
+/// more than the integer square root of the size, so a size of 16 has at
+/// most 4 shards of 4 entries, and a size of 1,000,000 has up to 1,000.
+///
+/// A full shard evicts its own least recently used entry, so the cache can
+/// evict before it holds its size in all. How far short depends on how keys
+/// spread over the shards. With keys spread evenly it is close to full, and
+/// in the worst case, every key landing in one shard, it holds only that
+/// shard's capacity, the size divided by the shard count. A key just read
+/// or written stays through at least the next size / shards - 1 writes of
+/// other keys, which is never fewer than the square root of the size less
+/// one.
 ///
 /// # Example
 ///
@@ -96,9 +118,8 @@ where
     V: Clone + Send + Sync,
 {
     shards: Box<[Shard<K, V>]>,
-    /// The per-shard capacity. The total capacity is this multiplied by the
-    /// number of shards.
-    capacity_per_shard: usize,
+    /// The most entries the cache holds, the sum of the shards' capacities.
+    size: usize,
     /// The fixed hasher used to pick a shard. It must be the same for the life
     /// of the cache so a key always lands on the same shard.
     hash_builder: RandomState,
@@ -111,6 +132,8 @@ where
 /// One shard of the cache: an insertion-ordered map behind its own lock.
 struct Shard<K, V> {
     map: Mutex<ShardEntries<K, V>>,
+    /// The most entries this shard holds.
+    capacity: usize,
 }
 
 /// A shard's entries and the bytes they take.
@@ -132,7 +155,7 @@ where
     }
 
     /// Build a cache with the specification defaults: a total size of 1000 and
-    /// one shard per logical CPU.
+    /// one shard per logical CPU, up to 31 shards.
     pub fn with_defaults() -> Self {
         CacheBuilder::new().build()
     }
@@ -140,35 +163,44 @@ where
     /// Build a cache directly from a total `size` and `shard_count`.
     ///
     /// This is the constructor [`CacheBuilder::build`] calls. `size` is the
-    /// total number of entries across every shard, and `shard_count` is the
-    /// number of shards. Both are clamped to at least one. The per-shard
-    /// capacity is `size` divided by `shard_count`, rounded up so the total
-    /// capacity is never below the requested size. Each shard reserves room
-    /// for at most 4,096 entries when it is made and grows beyond that as
-    /// entries arrive.
+    /// most entries the cache holds, and a size of zero is taken as one.
+    /// `shard_count` is the most shards to split them into, taken as at
+    /// least one and at most the integer square root of the size, which
+    /// [`shard_count`](LruCache::shard_count) reports.
+    ///
+    /// The shards' capacities add up to `size` exactly. Each holds the size
+    /// divided by the shard count, and the remainder goes one entry each to
+    /// the first shards. The cap keeps every shard at least as large as the
+    /// shard count, because a shard of one or two entries evicts a key just
+    /// used as soon as another key lands in it, which is far from least
+    /// recently used. A cache large enough for its shards to matter to lock
+    /// contention, 16,384 entries for 128 shards, gets every shard asked
+    /// for. Each shard reserves room for at most 4,096 entries when it is
+    /// made and grows beyond that as entries arrive.
     pub fn new(size: usize, shard_count: usize) -> Self {
-        let shard_count = shard_count.max(1);
         let size = size.max(1);
-        // Round up so size / shard_count shards never under-provision. For
-        // example size 1000 over 3 shards gives 334 per shard (1002 total),
-        // which is the conservative choice.
-        let capacity_per_shard = size.div_ceil(shard_count);
+        let shard_count = shard_count.clamp(1, size.isqrt());
+        let (each, remainder) = (size / shard_count, size % shard_count);
         let hash_builder = RandomState::new();
         let shards = (0..shard_count)
-            .map(|_| Shard {
-                map: Mutex::new(ShardEntries {
-                    entries: LinkedHashMap::with_capacity_and_hasher(
-                        capacity_per_shard.min(MOST_ENTRIES_RESERVED_PER_SHARD),
-                        RandomState::new(),
-                    ),
-                    bytes: 0,
-                }),
+            .map(|index| {
+                let capacity = each + usize::from(index < remainder);
+                Shard {
+                    map: Mutex::new(ShardEntries {
+                        entries: LinkedHashMap::with_capacity_and_hasher(
+                            capacity.min(MOST_ENTRIES_RESERVED_PER_SHARD),
+                            RandomState::new(),
+                        ),
+                        bytes: 0,
+                    }),
+                    capacity,
+                }
             })
             .collect::<Vec<_>>()
             .into_boxed_slice();
         LruCache {
             shards,
-            capacity_per_shard,
+            size,
             hash_builder,
             weigher: None,
             max_bytes_per_shard: AtomicUsize::new(usize::MAX),
@@ -254,14 +286,17 @@ where
         self.shards.len()
     }
 
-    /// The maximum number of entries a single shard will hold before evicting.
+    /// The most entries any one shard holds before it evicts. Shards differ
+    /// by at most one entry, so this is the size divided by the shard count,
+    /// rounded up.
     pub fn capacity_per_shard(&self) -> usize {
-        self.capacity_per_shard
+        self.size.div_ceil(self.shards.len())
     }
 
-    /// The total capacity across every shard.
+    /// The most entries the cache holds, its size, which the shards'
+    /// capacities add up to exactly.
     pub fn capacity(&self) -> usize {
-        self.capacity_per_shard * self.shards.len()
+        self.size
     }
 
     /// Remove every entry from the cache.
@@ -347,7 +382,9 @@ where
             .weigher
             .as_ref()
             .map_or(0, |weigher| weigher(&key, &value));
-        let mut shard = self.shard_for(&key).lock();
+        let shard = self.shard_for(&key);
+        let capacity = shard.capacity;
+        let mut shard = shard.lock();
         // `insert` adds (or replaces) at the back, the most-recently-used end,
         // so re-writing an existing key also promotes it.
         let replaced = shard.entries.insert(key, value);
@@ -363,7 +400,7 @@ where
         // front, the least-recently-used end.
         Self::evict(
             &mut shard,
-            self.capacity_per_shard,
+            capacity,
             self.max_bytes_per_shard.load(Ordering::Relaxed),
             self.weigher.as_ref(),
         );
@@ -441,6 +478,119 @@ mod tests {
         cache.put(2, vec![0; 9]);
         assert_eq!(cache.get(&2), None);
         assert_eq!(cache.bytes(), 0);
+    }
+
+    /// The shard counts asked for, from one shard to one per processor on a
+    /// large machine.
+    const REQUESTED: [usize; 3] = [1, 4, 128];
+
+    /// Each size with the shards made for 1, 4 and 128 shards asked for.
+    const SHARDS: [(usize, [usize; 3]); 9] = [
+        (1, [1, 1, 1]),
+        (2, [1, 1, 1]),
+        (3, [1, 1, 1]),
+        (16, [1, 4, 4]),
+        (100, [1, 4, 10]),
+        (1_000, [1, 4, 31]),
+        (10_000, [1, 4, 100]),
+        (LARGEST_WRITTEN, [1, 4, 128]),
+        (1_000_000, [1, 4, 128]),
+    ];
+
+    /// The smallest size that gets all 128 shards asked for, and the largest
+    /// size the write tests fill. Filling a million entries three times over
+    /// takes too long in the unoptimised WebAssembly test builds.
+    const LARGEST_WRITTEN: usize = 16_384;
+
+    #[test]
+    fn the_shard_capacities_add_up_to_the_size() {
+        for (size, _) in SHARDS {
+            for requested in REQUESTED {
+                let cache: LruCache<u64, u64> = LruCache::new(size, requested);
+                assert_eq!(cache.capacity(), size, "size {size} on {requested}");
+                let capacities: Vec<usize> =
+                    cache.shards.iter().map(|shard| shard.capacity).collect();
+                assert_eq!(capacities.iter().sum::<usize>(), size);
+                let (least, most) = (capacities.iter().min(), capacities.iter().max());
+                assert!(most
+                    .zip(least)
+                    .is_some_and(|(most, least)| most - least <= 1));
+                assert_eq!(most.copied(), Some(cache.capacity_per_shard()));
+            }
+        }
+    }
+
+    #[test]
+    fn the_shard_count_is_at_most_the_square_root_of_the_size() {
+        for (size, shards) in SHARDS {
+            for (requested, expected) in REQUESTED.into_iter().zip(shards) {
+                let cache: LruCache<u64, u64> = LruCache::new(size, requested);
+                assert_eq!(cache.shard_count(), expected, "size {size} on {requested}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_size_of_zero_holds_one_entry() {
+        for requested in REQUESTED {
+            let cache: LruCache<u64, u64> = LruCache::new(0, requested);
+            assert_eq!(cache.shard_count(), 1);
+            assert_eq!(cache.capacity(), 1);
+            cache.put(1, 1);
+            cache.put(2, 2);
+            assert_eq!(cache.len(), 1);
+            assert_eq!(cache.get(&2), Some(2));
+        }
+    }
+
+    #[test]
+    fn the_cache_never_holds_more_than_its_size() {
+        for (size, _) in SHARDS
+            .into_iter()
+            .filter(|(size, _)| *size <= LARGEST_WRITTEN)
+        {
+            // Checking the length locks every shard, so the larger sizes are
+            // checked every thousand writes.
+            let every = if size > 10_000 { 1_000 } else { 1 };
+            for requested in REQUESTED {
+                let cache: LruCache<u64, u64> = LruCache::new(size, requested);
+                for key in 0..(size as u64 * 3).max(100) {
+                    cache.put(key, key);
+                    if key % every == 0 {
+                        assert!(
+                            cache.len() <= size,
+                            "{} held by size {size} on {requested}",
+                            cache.len()
+                        );
+                    }
+                }
+                assert!(cache.len() <= size, "size {size} on {requested}");
+            }
+        }
+    }
+
+    /// A key just read survives as many writes to its own shard as the
+    /// smallest shard holds less one, which is at least the square root of
+    /// the size less one.
+    #[test]
+    fn a_key_just_read_survives_writes_to_its_shard() {
+        for (size, writes) in [(2, 1), (3, 2), (16, 3), (100, 9)] {
+            let cache: LruCache<u64, u64> = LruCache::new(size, 128);
+            for key in 0..size as u64 * 4 {
+                cache.put(key, key);
+            }
+            let kept = u64::MAX;
+            cache.put(kept, 0);
+            assert_eq!(cache.get(&kept), Some(0));
+            let shard = cache.shard_for(&kept);
+            let others = (size as u64 * 4..)
+                .filter(|key| std::ptr::eq(cache.shard_for(key), shard))
+                .take(writes);
+            for key in others {
+                cache.put(key, key);
+            }
+            assert_eq!(cache.get(&kept), Some(0), "size {size}");
+        }
     }
 
     #[test]

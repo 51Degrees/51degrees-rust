@@ -103,7 +103,7 @@ use fodid::FodId;
 // At start-up. The endpoint defaults to the public cloud or the
 // _51DEGREES_CLOUD_ENDPOINT environment variable.
 let client = DidClient::builder(resource_key)
-    .licence_key(licence_key)
+    .license_key(licence_key)
     .build()?;
 
 // Per request. The page sends the URL-safe alphabet, which is accepted.

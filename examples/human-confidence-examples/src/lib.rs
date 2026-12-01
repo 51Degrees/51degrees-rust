@@ -30,12 +30,23 @@
 //!    request headers and IP address, and reads `HumanConfidenceSource` and
 //!    `HumanConfidence` from the answer. The server asks rather than reading
 //!    a level from the page, because a level a browser sends can be forged.
+//!    The call presents the Resource Key, so the cloud answers it as it
+//!    answers a browser, with a sealed result. The page is
+//!    told the result is sealed, and is never shown it as a level.
 //! 2. Active. The page loads the 51Degrees client script. When it completes,
 //!    `HumanConfidenceSource` is `Active` and `HumanConfidence` holds a
 //!    sealed value the browser can't read or change.
-//! 3. Redeem. The page hands the sealed value to this server, which sends it
-//!    to `hc/redeem` with the account's License Key and passes the answer
-//!    back unchanged. The License Key stays on this server.
+//! 3. Read. Each page is given an id, and a transaction kept on this server
+//!    that the client script's address carries to the cloud. The page sends
+//!    the sealed value and its id back as `humanconfidence` and
+//!    `humanconfidencepage`. The cloud request engine redeems the sealed
+//!    value with the account's License Key and the page's transaction, and
+//!    this server reads the two Properties it gives, `HumanConfidenceSource`,
+//!    `Passive` or `Active` as the cloud gives it, and `HumanConfidence`.
+//!    Where the sealed value wasn't redeemed, `HumanConfidence` is `Medium`
+//!    and `HumanConfidenceSource` has no value, with a message that says
+//!    why. This server never redeems anything itself, and
+//!    the License Key and the transaction stay on it.
 
 #![warn(missing_docs)]
 // A warning in a documentation example is an error, as everywhere else.
@@ -52,6 +63,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use examples_web_shared::serve_css;
+use fiftyone_cloud_request_engine::{
+    human_confidence, AsyncCloudHttpClient, CloudHttpRequest, CloudHttpResponse,
+    CloudRequestEngine, HttpMethod, HumanConfidenceTransactions, LocalBoxFuture, PAGE_EVIDENCE,
+    SEALED_RESULT_EVIDENCE,
+};
+use fiftyone_pipeline_core::{Evidence, Pipeline};
 use serde_json::{json, Value};
 use tokio::sync::OnceCell;
 
@@ -87,7 +104,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Settings {
     /// The Resource Key, put into the page and used for the passive call.
     pub resource_key: String,
-    /// A License Key of the same account, used only to redeem.
+    /// A License Key of the same account, which the cloud request engine
+    /// redeems with. Without one every sealed value reads as `Medium`.
     pub license_key: Option<String>,
     /// The cloud API base, ending in `/api/v4/`.
     pub api: String,
@@ -102,6 +120,46 @@ struct Demo {
     http: reqwest::Client,
     /// The request header names the cloud reads, fetched once.
     header_names: OnceCell<HashSet<String>>,
+    /// The transaction the package keeps for each page, shared with the
+    /// cloud request engine, which redeems with it.
+    transactions: Arc<HumanConfidenceTransactions>,
+    /// The Pipeline holding the cloud request engine, built once.
+    pipeline: OnceCell<(Arc<CloudRequestEngine>, Arc<Pipeline>)>,
+}
+
+/// The cloud request engine's transport, over this demo's reqwest client.
+struct Transport(reqwest::Client);
+
+impl AsyncCloudHttpClient for Transport {
+    fn send<'a>(
+        &'a self,
+        request: &'a CloudHttpRequest,
+    ) -> LocalBoxFuture<'a, Result<CloudHttpResponse, String>> {
+        Box::pin(async move {
+            let mut builder = match request.method {
+                HttpMethod::Get => self.0.get(&request.url),
+                HttpMethod::Post => self.0.post(&request.url).form(&request.form),
+            };
+            if let Some(origin) = &request.origin {
+                builder = builder.header(header::ORIGIN, origin);
+            }
+            // Without the URL, which can carry the Resource Key.
+            let failed = |e: reqwest::Error| e.without_url().to_string();
+            let response = builder.send().await.map_err(failed)?;
+            let status = response.status().as_u16();
+            let retry_after = response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let body = response.text().await.map_err(failed)?;
+            Ok(CloudHttpResponse {
+                status,
+                body,
+                retry_after,
+            })
+        })
+    }
 }
 
 /// The API base from the value of `_51DEGREES_CLOUD_ENDPOINT`, with exactly
@@ -113,8 +171,11 @@ pub fn api_from(value: Option<&str>) -> String {
     }
 }
 
+/// The demo's HTTP client, which never follows a redirect, so no call to the
+/// cloud does.
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
         .build()
         .expect("the HTTP client builds")
@@ -159,12 +220,14 @@ pub fn app(settings: Settings) -> Router {
         settings,
         http: client(),
         header_names: OnceCell::new(),
+        transactions: Arc::default(),
+        pipeline: OnceCell::new(),
     });
     Router::new()
         .route("/", get(home))
         .route("/examples-main.min.css", get(serve_css))
         .route("/passive", get(passive))
-        .route("/redeem", post(redeem))
+        .route("/active", post(active))
         .with_state(demo)
 }
 
@@ -172,9 +235,22 @@ pub fn app(settings: Settings) -> Router {
 /// the browser tests.
 async fn home(State(demo): State<Arc<Demo>>) -> Response {
     let settings = &demo.settings;
+    // Each page gets its own id, and a transaction kept here that the client
+    // script's address carries to the cloud. The page sends the id back with
+    // its sealed value.
+    let (script, page_id) = match demo.transactions.issue() {
+        Some(page) => (
+            page.script_url(&settings.api, &settings.resource_key),
+            page.id().to_owned(),
+        ),
+        None => (
+            format!("{}{}.js", settings.api, settings.resource_key),
+            String::new(),
+        ),
+    };
     let mut page = page_with_find_out_more()
-        .replace("__RESOURCE__", &settings.resource_key)
-        .replace("__API__", &settings.api);
+        .replace("__SCRIPT__", &script)
+        .replace("__PAGE__", &page_id);
     if !settings.human_confidence {
         let notice = format!(
             "<p class=\"c-eg-page__lead\"><strong>This Resource Key doesn't \
@@ -293,66 +369,136 @@ async fn ask_passive(
     }
     let parsed: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let derived = &parsed["derived"];
+    let value = derived["humanconfidence"].as_str();
+    // A call that presents the Resource Key gets a sealed result, which is
+    // not a level, so it is reported as sealed and its text stays here.
+    let sealed = value.is_some_and(|value| !value.trim().is_empty() && !is_level(value));
     Ok(json!({
         "source": derived["humanconfidencesource"].as_str(),
-        "humanConfidence": derived["humanconfidence"].as_str(),
+        "humanConfidence": value.filter(|value| is_level(value)),
+        "sealed": sealed,
     }))
 }
 
-/// Redeem. The page sends the sealed value, and this server redeems it with
-/// the License Key. The answer goes back to the page as the cloud gave it.
-async fn redeem(
+/// Whether `value` is a level HumanConfidence can have in the clear, being
+/// one of the values the cloud request engine reads it as. Any other text,
+/// such as a sealed result, is not a level.
+pub fn is_level(value: &str) -> bool {
+    ["High", "Medium", "Low", "Unknown"].contains(&value)
+}
+
+/// Active. The page sends its sealed value as `humanconfidence` and its page
+/// id as `humanconfidencepage`, which become the evidence the cloud request
+/// engine redeems with, in the flow data's one call to the cloud. This
+/// server only reads the two Properties it gives, which are the source the
+/// cloud gave, `Passive` or `Active`, and the level, or no source, with the
+/// message that says why, and `Medium` where the sealed value wasn't
+/// redeemed.
+async fn active(
     State(demo): State<Arc<Demo>>,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
-    let settings = &demo.settings;
-    let mut fields = vec![("value", form.get("value").cloned().unwrap_or_default())];
-    if let Some(license) = settings
-        .license_key
-        .as_deref()
-        .filter(|l| !l.trim().is_empty())
-    {
-        fields.push(("license", license.to_owned()));
-    }
-    let answer = match demo
-        .http
-        .post(format!("{}hc/redeem", settings.api))
-        .form(&fields)
-        .send()
-        .await
-    {
-        Ok(answer) => answer,
-        Err(error) => {
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                json!({ "error": error.to_string() }),
-            )
+    let mut evidence = Evidence::builder();
+    for (parameter, key) in [
+        ("humanconfidence", SEALED_RESULT_EVIDENCE),
+        ("humanconfidencepage", PAGE_EVIDENCE),
+    ] {
+        if let Some(value) = form.get(parameter).filter(|value| !value.is_empty()) {
+            evidence = evidence.add(key, value.as_str());
         }
-    };
-    let status = answer.status();
-    if status == reqwest::StatusCode::NOT_FOUND {
-        return json_response(
+    }
+    let evidence = evidence.build();
+    let demo_license_key = demo.settings.license_key.clone();
+    // The engine's client returns futures that need not be Send, which an
+    // axum handler can't hold, so the engine runs on a thread of its own.
+    let runtime = tokio::runtime::Handle::current();
+    let read = tokio::task::spawn_blocking(move || {
+        runtime.block_on(async move {
+            let (engine, pipeline) = pipeline(&demo).await?;
+            let mut data = pipeline.create_flow_data_with(evidence);
+            engine.fetch(&mut data).await;
+            // A failed request leaves the Properties at Medium and no
+            // source, so it is not an error here.
+            let _ = data.process();
+            Ok::<_, String>(human_confidence(&data))
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|read| read);
+    match read {
+        Ok(Some(properties)) => json_response(
             StatusCode::OK,
-            json!({
-                "error": format!(
-                    "The service at {} doesn't redeem Human Confidence.",
-                    settings.api
-                )
-            }),
-        );
-    }
-    match answer.text().await {
-        Ok(body) => (
-            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
-            [(header::CONTENT_TYPE, "application/json")],
-            body,
-        )
-            .into_response(),
-        Err(error) => json_response(
-            StatusCode::BAD_GATEWAY,
-            json!({ "error": error.to_string() }),
+            match properties.human_confidence_source().value() {
+                Ok(source) => json!({
+                    "source": source.as_str(),
+                    "humanConfidence": properties.human_confidence().as_str(),
+                }),
+                // No source, with the message that says why.
+                Err(no_value) => json!({
+                    "source": null,
+                    "sourceMessage": no_value.message,
+                    "humanConfidence": properties.human_confidence().as_str(),
+                }),
+            },
         ),
+        Ok(None) => json_response(
+            StatusCode::OK,
+            json!({ "error": "The page sent no sealed value." }),
+        ),
+        Err(error) => {
+            // The details go to the server's log, never to the page, which
+            // must receive no part of the License Key. The engine already
+            // leaves the key out of its messages, and the log entry has it
+            // taken out again in case another part of the text named it.
+            let secrets: Vec<&str> = demo_license_key.iter().map(String::as_str).collect();
+            eprintln!(
+                "Reading the Human Confidence Properties failed: {}",
+                fiftyone_pipeline_core::redact::hide_with(&error, &secrets)
+            );
+            json_response(StatusCode::OK, json!({ "error": READ_FAILED }))
+        }
     }
+}
+
+/// What the page is told when the Pipeline can't be built or read. The
+/// details go to the server's log instead.
+pub const READ_FAILED: &str =
+    "The Human Confidence Properties could not be read. See the server's log.";
+
+/// The Pipeline with the cloud request engine, built the first time a
+/// sealed value arrives. With a License Key the engine authenticates with
+/// that alone and names the one Property it reads, so the key travels only
+/// in a request body. Without one it has the Resource Key, and every sealed
+/// value reads as `Medium`.
+async fn pipeline(demo: &Demo) -> Result<&(Arc<CloudRequestEngine>, Arc<Pipeline>), String> {
+    demo.pipeline
+        .get_or_try_init(|| async {
+            let settings = &demo.settings;
+            let builder = CloudRequestEngine::builder()
+                .endpoint(settings.api.clone())
+                .timeout(TIMEOUT)
+                .async_http_client(Arc::new(Transport(demo.http.clone())))
+                .human_confidence_transactions(demo.transactions.clone());
+            let mut builder = match settings
+                .license_key
+                .as_deref()
+                .filter(|key| !key.trim().is_empty())
+            {
+                Some(license) => builder
+                    .license_key(license)
+                    .values(["derived.HumanConfidence"]),
+                None => builder.resource_key(settings.resource_key.clone()),
+            };
+            let engine = Arc::new(builder.build_async().await.map_err(|e| e.to_string())?);
+            let pipeline = Pipeline::builder()
+                .add_element(engine.clone())
+                .suppress_process_exceptions(true)
+                .build()
+                .map_err(|e| e.to_string())?;
+            Ok((engine, pipeline))
+        })
+        .await
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {

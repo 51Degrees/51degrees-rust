@@ -358,6 +358,7 @@ fn run_at_once(
 /// preserved as themselves.
 fn clone_error(error: &Error) -> Error {
     match error {
+        #[allow(deprecated)]
         Error::PropertyMissing {
             property,
             element_data_key,
@@ -366,6 +367,17 @@ fn clone_error(error: &Error) -> Error {
             property: property.clone(),
             element_data_key: element_data_key.clone(),
             reason: reason.clone(),
+        },
+        Error::MissingProperty {
+            property,
+            element_data_key,
+            reason,
+            description,
+        } => Error::MissingProperty {
+            property: property.clone(),
+            element_data_key: element_data_key.clone(),
+            reason: reason.clone(),
+            description: description.clone(),
         },
         Error::NoValue(no_value) => Error::NoValue(no_value.clone()),
         Error::PipelineConfiguration { message } => Error::PipelineConfiguration {
@@ -439,8 +451,12 @@ impl PipelineBuilder {
     ///
     /// Each element of the group reads the evidence, element data and errors
     /// from before the group, and none sees what another element of the group
-    /// adds. One element is added on its own and no elements add nothing, as
-    /// the 51Degrees .NET pipeline does. See the
+    /// adds. It reads each element data from before the group through a lock
+    /// the group holds for it, because element data need not be safe to read
+    /// from several threads at once, so it reads that data by type with
+    /// [`FlowData::with_data`] rather than [`FlowData::get`]. One element is
+    /// added on its own and no elements add nothing, as the 51Degrees .NET
+    /// pipeline does. See the
     /// [parallel processing specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/advanced-features/parallel-processing.md).
     ///
     /// An element of a group must not add evidence with

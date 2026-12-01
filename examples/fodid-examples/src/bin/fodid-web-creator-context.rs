@@ -506,7 +506,7 @@ async fn main() -> anyhow::Result<()> {
     // variable the cloud request engine honours, so a developer who has set
     // it once points every 51Degrees example at the same place, and the
     // client normalises a trailing slash.
-    let mut builder = DidClient::builder(resource_key).licence_key(licence_key);
+    let mut builder = DidClient::builder(resource_key).license_key(licence_key);
     if let Some(endpoint) = examples_shared::cloud_endpoint_from_env() {
         builder = builder.endpoint(endpoint);
     }
@@ -590,7 +590,7 @@ mod tests {
         build_app(
             DidClient::builder(RESOURCE_KEY)
                 .endpoint("http://cloud.example/api/v4/")
-                .licence_key("licence-key-placeholder")
+                .license_key("licence-key-placeholder")
                 .http_client(Arc::new(cloud))
                 .build()
                 .expect("the client builds"),

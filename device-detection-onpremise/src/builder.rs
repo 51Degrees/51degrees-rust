@@ -191,11 +191,14 @@ impl DeviceDetectionOnPremiseEngineBuilder {
     /// and with [`Self::create_temp_data_copy`] every profile does. Defaults to
     /// the system's temporary folder, [`std::env::temp_dir`].
     ///
-    /// The engine removes each copy it reads once it no longer reads it, and
-    /// leaves any other copy of the data file in the folder, such as one a
-    /// process that stopped left behind. .NET, through the C library, removes
-    /// those after each load from a copy other than on Apple systems, and on
-    /// Linux skips any that a process has open.
+    /// The engine removes each copy it reads once it no longer reads it. Once
+    /// it has loaded from a copy, on build and on each refresh, it also
+    /// removes every other copy of the data file in the folder, such as one a
+    /// process that stopped left behind, as the C library and .NET do. It
+    /// keeps a copy this process reads or is about to read, and on Linux and
+    /// Android one any process has open, and removes nothing on Apple
+    /// systems, as the C library does. A copy another process has open on
+    /// Windows cannot be removed and is left.
     pub fn temp_dir_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.temp_dir = Some(path.into());
         self
@@ -370,6 +373,10 @@ impl DeviceDetectionOnPremiseEngineBuilder {
                 None,
             ),
         };
+        let mut data_file_config = data_file_config;
+        data_file_config
+            .product_from_file
+            .get_or_insert(DeviceDetectionOnPremiseEngine::product_from_file);
         data_file_config.check_license_keys()?;
         let mut options = self.options;
         options
@@ -394,6 +401,9 @@ impl DeviceDetectionOnPremiseEngineBuilder {
             &self.requested_properties,
             &options,
         )?;
+        if let Some(copy) = &copy {
+            copy.remove_others(&self.data_file_path);
+        }
 
         let engine = Arc::new(
             DeviceDetectionOnPremiseEngine::from_manager(

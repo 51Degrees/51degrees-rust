@@ -134,9 +134,8 @@ impl ShareUsageTracker {
         self.len() == 0
     }
 
-    /// The most entries the tracker holds before it evicts. The cache rounds
-    /// the requested size up to a whole number of entries per shard, so this
-    /// can be slightly above the size passed to [`ShareUsageTracker::new`].
+    /// The most entries the tracker holds, the size passed to
+    /// [`ShareUsageTracker::new`], or one for a size of zero.
     pub fn capacity(&self) -> usize {
         self.entries.capacity()
     }
@@ -254,13 +253,7 @@ mod tests {
         for i in 0..10_000 {
             assert!(tracker.track(&flow_data(&pipeline, &format!("agent-{i}"))));
         }
-        // The cache rounds the size up to a whole number per shard, so the
-        // capacity is at most one entry per shard over the size asked for.
-        assert!(
-            tracker.capacity() < 100 + fiftyone_caching::default_concurrency(),
-            "capacity {} for a size of 100",
-            tracker.capacity()
-        );
+        assert_eq!(tracker.capacity(), 100);
         assert!(
             tracker.len() <= tracker.capacity(),
             "{} entries in a tracker of capacity {}",

@@ -385,3 +385,103 @@ fn live_license_key_names_the_properties_it_wants() {
         warnings[0]
     );
 }
+
+/// A JA4 fingerprint of the form a TLS terminator reports for a visitor.
+const VISITOR_JA4: &str = "t13d1516h2_8daaf6152771_02713d6af862";
+
+/// An HTTP/2 fingerprint of a visitor, being its SETTINGS, WINDOW_UPDATE,
+/// PRIORITY and pseudo-header order, separated by `|`.
+const VISITOR_H2: &str = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p";
+
+/// A public address for the visitor, which the cloud can look up.
+const VISITOR_IP: &str = "8.8.8.8";
+
+/// The two Properties a call through a server requests.
+const HUMAN_CONFIDENCE_VALUES: [&str; 2] =
+    ["derived.HumanConfidence", "derived.HumanConfidenceSource"];
+
+/// The evidence of a visitor that a server passes on, with the visitor's
+/// `ja4`, `h2` and `client-ip` where `fingerprints` is set. The engine
+/// sends each under its name with the prefix taken off.
+fn visitor_evidence(fingerprints: bool) -> Evidence {
+    let builder = Evidence::builder().add(
+        "header.user-agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+         (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+    );
+    if fingerprints {
+        builder
+            .add("query.ja4", VISITOR_JA4)
+            .add("query.h2", VISITOR_H2)
+            .add("query.client-ip", VISITOR_IP)
+            .build()
+    } else {
+        builder.build()
+    }
+}
+
+/// The fields of a url-encoded body, decoded.
+fn form_fields(body: &str) -> Vec<(String, String)> {
+    fn decode(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'+' => out.push(b' '),
+                b'%' if i + 2 < bytes.len() => {
+                    let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                    match u8::from_str_radix(hex, 16) {
+                        Ok(byte) => {
+                            out.push(byte);
+                            i += 2;
+                        }
+                        Err(_) => out.push(b'%'),
+                    }
+                }
+                other => out.push(other),
+            }
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    body.split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (decode(name), decode(value)))
+        .collect()
+}
+
+#[test]
+fn a_servers_call_sends_the_visitors_ja4_h2_and_client_ip_under_those_names() {
+    let (base, rx) = start_server(
+        r#"["header.user-agent","query.ja4","query.h2","query.client-ip"]"#,
+        r#"{"Products":{}}"#,
+        r#"{"derived":{"humanconfidence":"Medium","humanconfidencesource":"Passive"}}"#,
+    );
+    let engine = CloudRequestEngine::builder()
+        .license_key("license-key-placeholder")
+        .values(HUMAN_CONFIDENCE_VALUES)
+        .endpoint(base)
+        .timeout_seconds(5)
+        .build()
+        .unwrap();
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::new(engine))
+        .build()
+        .unwrap();
+    let mut data = pipeline.create_flow_data_with(visitor_evidence(true));
+    data.process().unwrap();
+
+    let captured = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let fields = form_fields(&captured.body);
+    for (name, value) in [
+        ("ja4", VISITOR_JA4),
+        ("h2", VISITOR_H2),
+        ("client-ip", VISITOR_IP),
+    ] {
+        assert!(
+            fields.iter().any(|(n, v)| n == name && v == value),
+            "{name} is not sent as {value:?}, fields were {fields:?}"
+        );
+    }
+}
