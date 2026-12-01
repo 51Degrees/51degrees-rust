@@ -871,12 +871,16 @@ impl Manager {
 
 pub use crate::metadata::DataFileValue;
 
-// The shared readers in `crate::metadata` take the shim's constants as these.
+// The shared readers in `crate::metadata` take the shim's and the C
+// library's constants as these.
 const _: () = assert!(
     sys::SHIM_STRING_FAILED == crate::metadata::STRING_FAILED
         && sys::SHIM_VALUE_NAME == crate::metadata::VALUE_NAME
         && sys::SHIM_VALUE_DESCRIPTION == crate::metadata::VALUE_DESCRIPTION
         && sys::SHIM_VALUE_URL == crate::metadata::VALUE_URL
+        && sys::FIFTYONE_DEGREES_VALUE_TEXT_NAME == crate::metadata::VALUE_NAME
+        && sys::FIFTYONE_DEGREES_VALUE_TEXT_DESCRIPTION == crate::metadata::VALUE_DESCRIPTION
+        && sys::FIFTYONE_DEGREES_VALUE_TEXT_URL == crate::metadata::VALUE_URL
 );
 
 /// The metadata the data file holds for one of its properties, as the C++
@@ -1071,62 +1075,46 @@ impl Manager {
         // C string ends.
         let searched = name.split('\0').next().unwrap_or(name);
         let c_name = CString::new(searched).expect("the text before a null holds none");
-        let mut values: Vec<DataFileValue> = Vec::new();
-        // Safety: `c_name` is null terminated, and `take_value_string` treats
-        // the context as the `Vec<DataFileValue>` it points to, which outlives
-        // the call and is not used elsewhere during it.
-        let found = unsafe {
-            sys::fiftyoneDegreesShimHashFindDataFilePropertyValue(
-                self.as_ptr(),
+        let failed =
+            || metadata_read_failed(&format!("value {name:?} of property {property_index}"));
+        let data_set = HeldDataSet::of(self).ok_or_else(failed)?;
+        let mut exception = sys::Exception::cleared();
+        // Safety: the data set is held until `data_set` drops, `c_name` is
+        // null terminated, and the exception is a writable local.
+        let index = unsafe {
+            sys::fiftyoneDegreesHashGetValueIndex(
+                data_set.0,
                 property_index,
                 c_name.as_ptr(),
-                take_value_string,
-                (&mut values as *mut Vec<DataFileValue>).cast::<c_void>(),
+                &mut exception,
             )
         };
-        // The C search answers 0, the file's first value, when reading a value
-        // gives nothing and sets no exception, so a value of another name is a
+        if !exception.is_okay() {
+            return Err(failed());
+        }
+        let Ok(index) = u32::try_from(index) else {
+            return Ok(None);
+        };
+        // The value found is read again, and one of another name is a
         // failure.
-        match (found, values.pop()) {
-            (sys::SHIM_FIND_FOUND, Some(value)) if values.is_empty() && value.name == searched => {
-                Ok(Some(value))
-            }
-            (sys::SHIM_FIND_NOT_FOUND, None) => Ok(None),
-            _ => Err(metadata_read_failed(&format!(
-                "value {name:?} of property {property_index}"
-            ))),
+        let mut values: Vec<DataFileValue> = Vec::new();
+        match read_value(&data_set, index, &mut values).and_then(|()| values.pop()) {
+            Some(value) if values.is_empty() && value.name == searched => Ok(Some(value)),
+            _ => Err(failed()),
         }
     }
 
     /// The values at the places `range` covers among those the data file
-    /// holds for the property at `property_index`, read in one shim call, or
+    /// holds for the property at `property_index`, all from one data set, or
     /// [`None`] when the property or any of them cannot be read.
     fn read_values(&self, property_index: u32, range: Range<u32>) -> Option<Vec<DataFileValue>> {
-        let mut values: Vec<DataFileValue> = Vec::new();
-        // Safety: `take_value_string` treats the context as the
-        // `Vec<DataFileValue>` it points to, which outlives the call and is
-        // not used elsewhere during it.
-        let read = unsafe {
-            sys::fiftyoneDegreesShimHashGetDataFilePropertyValues(
-                self.as_ptr(),
-                property_index,
-                range.start,
-                range.end.saturating_sub(range.start),
-                take_value_string,
-                (&mut values as *mut Vec<DataFileValue>).cast::<c_void>(),
-            )
-        };
-        (read != 0).then_some(values)
+        read_values(&HeldDataSet::of(self)?, property_index, range)
     }
 
     /// The data file property at `index` in `data_set`, or [`None`] when the
     /// index is out of range or any part of it cannot be read.
-    fn read_data_file_property(
-        &self,
-        data_set: &HeldDataSet,
-        index: u32,
-    ) -> Option<DataFileProperty> {
-        let data_set = data_set.0;
+    fn read_data_file_property(&self, held: &HeldDataSet, index: u32) -> Option<DataFileProperty> {
+        let data_set = held.0;
         let mut value_type = 0u8;
         let mut component_id = 0u8;
         let mut display_order = 0u8;
@@ -1227,7 +1215,7 @@ impl Manager {
         let default_value = match u32::try_from(default_value_index) {
             Ok(default) => {
                 let number = default.checked_sub(first_value_index)?;
-                Some(self.read_values(index, number..number + 1)?.pop()?)
+                Some(read_values(held, index, number..number + 1)?.pop()?)
             }
             Err(_) => None,
         };
@@ -1273,6 +1261,65 @@ impl Drop for HeldDataSet {
         // released once, here.
         unsafe { sys::fiftyoneDegreesDataSetHashRelease(self.0) };
     }
+}
+
+/// The values at the places `range` covers among those the data file holds
+/// for the property at `property_index` in `data_set`, or [`None`] when the
+/// property or any of them cannot be read. The part of `range` past the last
+/// value is left out.
+fn read_values(
+    data_set: &HeldDataSet,
+    property_index: u32,
+    range: Range<u32>,
+) -> Option<Vec<DataFileValue>> {
+    let mut first_value_index = 0u32;
+    let mut value_count = 0u32;
+    let mut exception = sys::Exception::cleared();
+    // Safety: the data set is held by the caller, the output pointers and
+    // the exception are writable locals, and a null default value index is
+    // not read.
+    let read = unsafe {
+        sys::fiftyoneDegreesHashGetPropertyValueIndexes(
+            data_set.0,
+            property_index,
+            &mut first_value_index,
+            &mut value_count,
+            std::ptr::null_mut(),
+            &mut exception,
+        )
+    };
+    if !read || !exception.is_okay() {
+        return None;
+    }
+    let mut values = Vec::new();
+    for number in range.start..range.end.min(value_count) {
+        read_value(data_set, first_value_index + number, &mut values)?;
+    }
+    Some(values)
+}
+
+/// Add the value at `value_index` in the values collection of `data_set` to
+/// `values`, or give [`None`] when it or one of its texts cannot be read.
+fn read_value(
+    data_set: &HeldDataSet,
+    value_index: u32,
+    values: &mut Vec<DataFileValue>,
+) -> Option<()> {
+    let mut exception = sys::Exception::cleared();
+    // Safety: the data set is held by the caller, and `take_value_string`
+    // treats the state as the `Vec<DataFileValue>` it points to, which
+    // outlives the call and is not used elsewhere during it.
+    let read = unsafe {
+        sys::fiftyoneDegreesHashGetValue(
+            data_set.0,
+            value_index,
+            std::ptr::null_mut(),
+            (values as *mut Vec<DataFileValue>).cast::<c_void>(),
+            Some(take_value_string),
+            &mut exception,
+        )
+    };
+    (read && exception.is_okay()).then_some(())
 }
 
 /// The value type of a data file property from the C library's
@@ -4228,7 +4275,7 @@ mod tests {
             })
             .collect::<Option<Vec<String>>>()?;
         let default_value = match u32::try_from(fields.default_value_number) {
-            Ok(number) => Some(manager.read_values(index, number..number + 1)?.pop()?),
+            Ok(number) => Some(shim_read_values(manager, index, number..number + 1)?.pop()?),
             Err(_) => None,
         };
         Some(DataFileProperty {
@@ -4300,5 +4347,120 @@ mod tests {
             .expect("properties read")
             .iter()
             .any(|property| !property.available));
+    }
+
+    /// The values at the places `range` covers among those the shim reads for
+    /// the property at `property_index`, as the crate read them before it called
+    /// the C library's value metadata functions.
+    fn shim_read_values(
+        manager: &Manager,
+        property_index: u32,
+        range: Range<u32>,
+    ) -> Option<Vec<DataFileValue>> {
+        let mut values: Vec<DataFileValue> = Vec::new();
+        // Safety: `take_value_string` treats the context as the
+        // `Vec<DataFileValue>` it points to, which outlives the call and is
+        // not used elsewhere during it.
+        let read = unsafe {
+            sys::fiftyoneDegreesShimHashGetDataFilePropertyValues(
+                manager.as_ptr(),
+                property_index,
+                range.start,
+                range.end.saturating_sub(range.start),
+                take_value_string,
+                (&mut values as *mut Vec<DataFileValue>).cast::<c_void>(),
+            )
+        };
+        (read != 0).then_some(values)
+    }
+
+    /// The value the shim finds named `name` for the property at
+    /// `property_index`, [`None`] inside when it finds none, or an outer
+    /// [`None`] when it fails.
+    fn shim_find_value(
+        manager: &Manager,
+        property_index: u32,
+        name: &str,
+    ) -> Option<Option<DataFileValue>> {
+        let c_name = CString::new(name).expect("a value name holds no null");
+        let mut values: Vec<DataFileValue> = Vec::new();
+        // Safety: as for `shim_read_values`, and `c_name` is null terminated.
+        let found = unsafe {
+            sys::fiftyoneDegreesShimHashFindDataFilePropertyValue(
+                manager.as_ptr(),
+                property_index,
+                c_name.as_ptr(),
+                take_value_string,
+                (&mut values as *mut Vec<DataFileValue>).cast::<c_void>(),
+            )
+        };
+        match (found, values.pop()) {
+            (sys::SHIM_FIND_FOUND, Some(value)) => Some(Some(value)),
+            (sys::SHIM_FIND_NOT_FOUND, None) => Some(None),
+            _ => None,
+        }
+    }
+
+    /// The value metadata the C library gives is the metadata the shim gave:
+    /// every value of every property, in parts and whole, and the value each
+    /// name finds, with a name no value has.
+    #[test]
+    fn value_metadata_from_c_is_what_the_shim_gave() {
+        let Some(path) = data_file() else {
+            eprintln!("no Hash data file found; skipping the value metadata comparison");
+            return;
+        };
+        let manager = Manager::open(&path, PerformanceProfile::Default).expect("data file loads");
+        let properties = manager.data_file_properties().expect("properties read");
+        let mut compared = 0usize;
+        for property in &properties {
+            let index = property.index;
+            let values = manager
+                .data_file_property_values(index)
+                .expect("values read");
+            let expected = shim_read_values(&manager, index, 0..u32::MAX).expect("the shim reads");
+            assert_eq!(values, expected, "the values of {}", property.name);
+            let count = values.len() as u32;
+            for range in [
+                0..1,
+                1..3,
+                count.saturating_sub(1)..count + 5,
+                count..count + 1,
+            ] {
+                assert_eq!(
+                    manager
+                        .data_file_property_value_range(index, range.clone())
+                        .expect("values read"),
+                    shim_read_values(&manager, index, range.clone()).expect("the shim reads"),
+                    "values {range:?} of {}",
+                    property.name
+                );
+            }
+            let names = values
+                .iter()
+                .map(|value| value.name.as_str())
+                .chain(["no value has this name"]);
+            for name in names {
+                assert_eq!(
+                    manager.data_file_property_value(index, name).ok(),
+                    shim_find_value(&manager, index, name),
+                    "value {name:?} of {}",
+                    property.name
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared > properties.len(), "values were compared");
+        let past = properties.len() as u32;
+        assert_eq!(
+            manager.data_file_property_values(past).expect("no values"),
+            Vec::new()
+        );
+        assert_eq!(
+            manager
+                .data_file_property_value(past, "True")
+                .expect("no value"),
+            None
+        );
     }
 }
