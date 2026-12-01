@@ -243,7 +243,7 @@ impl ElementData for MapElementData {
 ///
 /// A snapshot of it can:
 ///
-/// ```
+/// ```no_run
 /// use fiftyone_pipeline_core::{ElementData, ElementDataSnapshot};
 ///
 /// fn read_on_two_threads(data: &dyn ElementData) {
