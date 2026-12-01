@@ -97,8 +97,9 @@ jobs:
       - name: Restore the Enterprise data files
         if: matrix.data == 'enterprise' && env._51DEGREES_RUN == 'true'
         uses: 51Degrees/common-ci/actions/fetch-assets@main
+        env:
+          CACHE_ENCRYPTION_KEY: ${{ secrets.CACHE_ENCRYPTION_KEY }}
         with:
-          encryption-key: ${{ secrets.CACHE_ENCRYPTION_KEY }}
           assets: |
             TAC-HashV41.hash
             51Degrees-EnterpriseIpiV41.ipi
