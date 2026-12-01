@@ -288,5 +288,27 @@
     ],
     "Publish": true,
     "FirstVersion": "4.6.4"
+  },
+  {
+    "Name": "fiftyone-pipeline-translation",
+    "Path": "pipeline-translation",
+    "ExtraPaths": ["Cargo.toml"],
+    "DependsOn": ["fiftyone-pipeline-core", "fiftyone-pipeline-engines"],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
+  },
+  {
+    "Name": "fiftyone-ip-intelligence-translation",
+    "Path": "ip-intelligence-translation",
+    "ExtraPaths": ["cxx", "ci/copy-translations.ps1", "Cargo.toml"],
+    "DependsOn": [
+      "fiftyone-cloud-request-engine",
+      "fiftyone-ip-intelligence-shared",
+      "fiftyone-pipeline-core",
+      "fiftyone-pipeline-engines",
+      "fiftyone-pipeline-translation"
+    ],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
   }
 ]
