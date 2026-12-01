@@ -987,30 +987,69 @@ impl Manager {
     /// default profile or a name that cannot be read is an error, as the C++
     /// builder throws for a default profile it cannot read.
     pub fn data_file_components(&self) -> Result<Vec<DataFileComponent>> {
-        // Safety: the manager is initialized for the lifetime of `self`.
-        let count = unsafe { sys::fiftyoneDegreesShimHashGetComponentCount(self.as_ptr()) };
+        let Some(data_set) = HeldDataSet::of(self) else {
+            return Ok(Vec::new());
+        };
+        // Safety: the data set is held until `data_set` drops.
+        let count = unsafe { sys::fiftyoneDegreesHashGetComponentCount(data_set.0) };
         let mut components = Vec::with_capacity(count as usize);
         for index in 0..count {
             let mut component_id = 0u8;
             let mut default_profile_id = 0u32;
-            // Safety: both output pointers are writable locals.
+            let mut exception = sys::Exception::cleared();
+            // Safety: the data set is held, and both output pointers and the
+            // exception are writable locals.
             let read = unsafe {
-                sys::fiftyoneDegreesShimHashGetComponent(
-                    self.as_ptr(),
+                sys::fiftyoneDegreesHashGetComponent(
+                    data_set.0,
                     index,
                     &mut component_id,
                     &mut default_profile_id,
+                    &mut exception,
                 )
             };
-            if read == 0 {
+            // A default profile the data file does not hold, with no failure,
+            // is given as the profile id 0, so the component is still listed.
+            if !exception.is_okay() {
                 return Err(metadata_read_failed(&format!(
                     "the default profile of component {index}"
                 )));
             }
-            // Safety: the buffer is writable for the length given.
-            let name = read_metadata_string(|buffer, length| unsafe {
-                sys::fiftyoneDegreesShimHashGetComponentName(self.as_ptr(), index, buffer, length)
-            })
+            if !read {
+                // Safety: as above, with no default profile read.
+                let listed = unsafe {
+                    sys::fiftyoneDegreesHashGetComponent(
+                        data_set.0,
+                        index,
+                        &mut component_id,
+                        std::ptr::null_mut(),
+                        &mut exception,
+                    )
+                };
+                if !listed {
+                    return Err(metadata_read_failed(&format!("component {index}")));
+                }
+                default_profile_id = 0;
+            }
+            // Safety: the data set is held, and the buffer is writable for
+            // the length given. A name not in the buffer is freed with the
+            // library's own free.
+            let name = unsafe {
+                read_c_text(
+                    |buffer, length| {
+                        let mut exception = sys::Exception::cleared();
+                        let written = sys::fiftyoneDegreesHashGetComponentName(
+                            data_set.0,
+                            index,
+                            buffer,
+                            length,
+                            &mut exception,
+                        );
+                        (written, exception.is_okay())
+                    },
+                    |memory| sys::fiftyoneDegreesFree(memory),
+                )
+            }
             .ok_or_else(|| metadata_read_failed(&format!("component {index}")))?;
             components.push(DataFileComponent {
                 component_id,
@@ -4462,5 +4501,105 @@ mod tests {
                 .expect("no value"),
             None
         );
+    }
+
+    /// The components the shim reads for `manager`, as the crate read them
+    /// before it called the C library's component metadata functions.
+    fn shim_data_file_components(manager: &Manager) -> Vec<DataFileComponent> {
+        // Safety: the manager is initialized for the lifetime of `manager`.
+        let count = unsafe { sys::fiftyoneDegreesShimHashGetComponentCount(manager.as_ptr()) };
+        (0..count)
+            .map(|index| {
+                let mut component_id = 0u8;
+                let mut default_profile_id = 0u32;
+                // Safety: both output pointers are writable locals.
+                let read = unsafe {
+                    sys::fiftyoneDegreesShimHashGetComponent(
+                        manager.as_ptr(),
+                        index,
+                        &mut component_id,
+                        &mut default_profile_id,
+                    )
+                };
+                assert_ne!(read, 0, "the shim reads component {index}");
+                // Safety: the buffer is writable for the length given.
+                let name = read_metadata_string(|buffer, length| unsafe {
+                    sys::fiftyoneDegreesShimHashGetComponentName(
+                        manager.as_ptr(),
+                        index,
+                        buffer,
+                        length,
+                    )
+                })
+                .expect("the shim reads the name");
+                DataFileComponent {
+                    component_id,
+                    name,
+                    default_profile_id,
+                }
+            })
+            .collect()
+    }
+
+    /// The profiles the shim reads for `manager`, as the crate read them before
+    /// it called the C library's profile metadata functions.
+    fn shim_data_file_profiles(manager: &Manager) -> Vec<DataFileProfile> {
+        // Safety: the manager is initialized for the lifetime of `manager`.
+        let count = unsafe { sys::fiftyoneDegreesShimHashGetProfileCount(manager.as_ptr()) };
+        (0..count)
+            .map(|index| {
+                let mut profile_id = 0u32;
+                let mut component_id = 0u8;
+                // Safety: both output pointers are writable locals.
+                let read = unsafe {
+                    sys::fiftyoneDegreesShimHashGetProfile(
+                        manager.as_ptr(),
+                        index,
+                        &mut profile_id,
+                        &mut component_id,
+                    )
+                };
+                assert_ne!(read, 0, "the shim reads profile {index}");
+                DataFileProfile {
+                    profile_id,
+                    component_id,
+                }
+            })
+            .collect()
+    }
+
+    /// The component and profile metadata the C library gives is the metadata
+    /// the shim gave, for each performance profile the metadata is read with.
+    #[test]
+    fn component_and_profile_metadata_from_c_is_what_the_shim_gave() {
+        let Some(path) = data_file() else {
+            eprintln!("no Hash data file found; skipping the component and profile comparison");
+            return;
+        };
+        for performance in METADATA_PROFILES {
+            let manager = Manager::open(&path, performance).expect("data file loads");
+            let data_set = HeldDataSet::of(&manager).expect("the manager holds a data set");
+            // Safety: the data set is held until `data_set` drops.
+            let (components, profiles) = unsafe {
+                (
+                    sys::fiftyoneDegreesHashGetComponentCount(data_set.0),
+                    sys::fiftyoneDegreesHashGetProfileCount(data_set.0),
+                )
+            };
+            drop(data_set);
+            let expected = shim_data_file_components(&manager);
+            assert_eq!(components as usize, expected.len());
+            assert_eq!(
+                manager.data_file_components().expect("components read"),
+                expected
+            );
+            let expected = shim_data_file_profiles(&manager);
+            assert_eq!(profiles as usize, expected.len());
+            assert!(!expected.is_empty());
+            assert_eq!(
+                manager.data_file_profiles().expect("profiles read"),
+                expected
+            );
+        }
     }
 }

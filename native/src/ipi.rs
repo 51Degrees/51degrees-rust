@@ -71,7 +71,7 @@ use crate::buffer::{with_c_str, with_value_string};
 use crate::evidence::parse_client_ip;
 use crate::held_memory::HeldMemory;
 use crate::kept::{Kept, NameIndexes};
-use crate::metadata::{metadata_read_failed, read_c_text, read_metadata_string, take_value_string};
+use crate::metadata::{metadata_read_failed, read_c_text, take_value_string};
 use crate::profile::PerformanceProfile;
 use crate::status::{status_name, status_to_result, take_message, NativeException, NativeStatus};
 
@@ -822,38 +822,71 @@ impl Manager {
     /// default profile or a name that cannot be read is an error, as the C++
     /// code throws for a default profile it cannot read.
     pub fn data_file_components(&self) -> Result<Vec<DataFileComponent>> {
-        // Safety: the manager is initialized for the lifetime of `self`.
-        let count = unsafe { sys::fiftyoneDegreesShimIpiGetComponentCount(self.as_ptr()) };
+        let Some(data_set) = HeldDataSet::of(self) else {
+            return Ok(Vec::new());
+        };
+        // Safety: the data set is held until `data_set` drops.
+        let count = unsafe { sys::fiftyoneDegreesIpiGetComponentCount(data_set.0) };
         let mut components = Vec::with_capacity(count as usize);
         for index in 0..count {
             let mut component_id = 0u8;
-            let mut default_profile_offset = 0u32;
-            let mut has_default_profile = 0u8;
-            // Safety: every output pointer is a writable local.
+            let mut default_profile_offset = u32::MAX;
+            // Safety: the data set is held, and both output pointers are
+            // writable locals.
             let read = unsafe {
-                sys::fiftyoneDegreesShimIpiGetComponent(
-                    self.as_ptr(),
+                sys::fiftyoneDegreesIpiGetComponent(
+                    data_set.0,
                     index,
                     &mut component_id,
                     &mut default_profile_offset,
-                    &mut has_default_profile,
                 )
             };
-            if read == 0 {
+            if !read {
+                return Err(metadata_read_failed(&format!("component {index}")));
+            }
+            // The default profile is read, as the C++ code reads it, which
+            // throws when the read fails. One the data file does not hold is
+            // none.
+            let mut exception = sys::Exception::cleared();
+            // Safety: as above, the component id of the profile is not read,
+            // and the exception is a writable local.
+            let has_default_profile = unsafe {
+                sys::fiftyoneDegreesIpiGetProfileByOffset(
+                    data_set.0,
+                    default_profile_offset,
+                    std::ptr::null_mut(),
+                    &mut exception,
+                )
+            };
+            if !exception.is_okay() {
                 return Err(metadata_read_failed(&format!(
                     "the default profile of component {index}"
                 )));
             }
-            // Safety: the buffer is writable for the length given.
-            let name = read_metadata_string(|buffer, length| unsafe {
-                sys::fiftyoneDegreesShimIpiGetComponentName(self.as_ptr(), index, buffer, length)
-            })
+            // Safety: the data set is held, and the buffer is writable for
+            // the length given. A name not in the buffer is freed with the
+            // library's own free.
+            let name = unsafe {
+                read_c_text(
+                    |buffer, length| {
+                        let mut exception = sys::Exception::cleared();
+                        let written = sys::fiftyoneDegreesIpiGetComponentName(
+                            data_set.0,
+                            index,
+                            buffer,
+                            length,
+                            &mut exception,
+                        );
+                        (written, exception.is_okay())
+                    },
+                    |memory| sys::common::fiftyoneDegreesFree(memory),
+                )
+            }
             .ok_or_else(|| metadata_read_failed(&format!("component {index}")))?;
             components.push(DataFileComponent {
                 component_id,
                 name,
-                default_profile_offset: (has_default_profile != 0)
-                    .then_some(default_profile_offset),
+                default_profile_offset: has_default_profile.then_some(default_profile_offset),
             });
         }
         Ok(components)
@@ -2111,6 +2144,7 @@ fn status_detail(status: sys::StatusCode, path: Option<&CStr>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metadata::read_metadata_string;
     use std::path::PathBuf;
 
     /// The ASN file in the data repository.
@@ -4328,5 +4362,70 @@ mod tests {
                 .expect("no value"),
             None
         );
+    }
+
+    /// The components the shim reads for `manager`, as the crate read them
+    /// before it called the C library's component metadata functions.
+    fn shim_data_file_components(manager: &Manager) -> Vec<DataFileComponent> {
+        // Safety: the manager is initialized for the lifetime of `manager`.
+        let count = unsafe { sys::fiftyoneDegreesShimIpiGetComponentCount(manager.as_ptr()) };
+        (0..count)
+            .map(|index| {
+                let mut component_id = 0u8;
+                let mut default_profile_offset = 0u32;
+                let mut has_default_profile = 0u8;
+                // Safety: every output pointer is a writable local.
+                let read = unsafe {
+                    sys::fiftyoneDegreesShimIpiGetComponent(
+                        manager.as_ptr(),
+                        index,
+                        &mut component_id,
+                        &mut default_profile_offset,
+                        &mut has_default_profile,
+                    )
+                };
+                assert_ne!(read, 0, "the shim reads component {index}");
+                // Safety: the buffer is writable for the length given.
+                let name = read_metadata_string(|buffer, length| unsafe {
+                    sys::fiftyoneDegreesShimIpiGetComponentName(
+                        manager.as_ptr(),
+                        index,
+                        buffer,
+                        length,
+                    )
+                })
+                .expect("the shim reads the name");
+                DataFileComponent {
+                    component_id,
+                    name,
+                    default_profile_offset: (has_default_profile != 0)
+                        .then_some(default_profile_offset),
+                }
+            })
+            .collect()
+    }
+
+    /// The component metadata the C library gives is the metadata the shim
+    /// gave, for each performance profile the metadata is read with.
+    #[test]
+    fn component_metadata_from_c_is_what_the_shim_gave() {
+        let Some(path) = ipi_data_file() else {
+            eprintln!("no IP Intelligence data file found; skipping the component comparison");
+            return;
+        };
+        for performance in METADATA_PROFILES {
+            let manager = Manager::open(&path, performance).expect("data file loads");
+            let data_set = HeldDataSet::of(&manager).expect("the manager holds a data set");
+            // Safety: the data set is held until `data_set` drops.
+            let count = unsafe { sys::fiftyoneDegreesIpiGetComponentCount(data_set.0) };
+            drop(data_set);
+            let expected = shim_data_file_components(&manager);
+            assert_eq!(count as usize, expected.len());
+            assert!(!expected.is_empty());
+            assert_eq!(
+                manager.data_file_components().expect("components read"),
+                expected
+            );
+        }
     }
 }

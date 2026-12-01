@@ -1677,6 +1677,65 @@ extern "C" {
 }
 
 // ---------------------------------------------------------------------------
+// Data file component metadata (ipi.h)
+// ---------------------------------------------------------------------------
+
+extern "C" {
+    /// Returns the number of components the data file defines.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetIpiGet`] and not yet
+    /// be released.
+    pub fn fiftyoneDegreesIpiGetComponentCount(data_set: *mut DataSetIpi) -> u32;
+
+    /// Reads the id of the component at `component_index` and the offset of
+    /// its default profile, which is `u32::MAX` for a component with none.
+    /// An IP Intelligence data file holds no profile ids, so the offset is
+    /// the default profile's key. Either output pointer can be null. Returns
+    /// false when the index is out of range.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetIpiGet`] and not yet
+    /// be released. Each output pointer must be null or writable.
+    pub fn fiftyoneDegreesIpiGetComponent(
+        data_set: *mut DataSetIpi,
+        component_index: u32,
+        component_id: *mut u8,
+        default_profile_offset: *mut u32,
+    ) -> bool;
+
+    /// Gets the name of the component at `component_index`, written as
+    /// [`fiftyoneDegreesIpiGetPropertyText`] writes a text. Returns null
+    /// when the index is out of range or the name cannot be written.
+    ///
+    /// # Safety
+    /// As for [`fiftyoneDegreesIpiGetPropertyText`].
+    pub fn fiftyoneDegreesIpiGetComponentName(
+        data_set: *mut DataSetIpi,
+        component_index: u32,
+        buffer: *mut c_char,
+        buffer_length: usize,
+        exception: *mut Exception,
+    ) -> *mut c_char;
+
+    /// Reads the id of the component of the profile at `profile_offset` in
+    /// the profiles collection into `component_id` when it is not null.
+    /// Returns false when the offset is `u32::MAX` or the profile cannot be
+    /// read, and sets `exception` only for a failed read.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetIpiGet`] and not yet
+    /// be released. `component_id` must be null or writable, and `exception`
+    /// must be writable.
+    pub fn fiftyoneDegreesIpiGetProfileByOffset(
+        data_set: *mut DataSetIpi,
+        profile_offset: u32,
+        component_id: *mut u8,
+        exception: *mut Exception,
+    ) -> bool;
+}
+
+// ---------------------------------------------------------------------------
 // The data file's metadata (src/shim.c)
 // ---------------------------------------------------------------------------
 
