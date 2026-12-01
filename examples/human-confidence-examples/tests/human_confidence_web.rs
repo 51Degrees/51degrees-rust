@@ -33,7 +33,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use human_confidence_examples::{
-    app, has_human_confidence, Settings, CONTACT_URL, DEFAULT_PORT, FIND_OUT_MORE,
+    app, has_human_confidence, is_level, Settings, CONTACT_URL, DEFAULT_PORT, FIND_OUT_MORE,
 };
 
 const RESOURCE_KEY: &str = "resource-key-placeholder";
@@ -421,6 +421,16 @@ async fn passive_shows_a_sealed_result_as_sealed_and_never_as_a_level() {
         !answer.to_string().contains(SEALED_PASSIVE),
         "the page has no use for the sealed text: {answer}"
     );
+}
+
+#[test]
+fn only_high_medium_and_low_are_levels() {
+    for level in ["High", "Medium", "Low"] {
+        assert!(is_level(level), "{level} is a level");
+    }
+    for other in ["Unknown", "unknown", "", SEALED_PASSIVE] {
+        assert!(!is_level(other), "{other:?} is not a level");
+    }
 }
 
 /// The client script's address and the page id the demo put in a page.
