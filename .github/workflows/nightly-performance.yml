@@ -139,12 +139,29 @@ jobs:
         run: ./51degrees-rust/ci/run-performance-tests.ps1 -RepoName 51degrees-rust
 
       - name: Upload Performance Results Artifact
+        id: upload-results
         uses: actions/upload-artifact@v6
         with:
           name: performance_results-publish-rust
           path: 51degrees-rust/test-results/performance-summary/results_*.json
 
-      # 7. Compare against historic figures and render the graphs, then publish
+      # 7. The performance test of the JavaScript builder's minification, which
+      #    the specification requires (javascript-builder.md, "Performance
+      #    tests MUST be in place to verify the performance impact of this
+      #    feature"). It fails when minifying adds more than its budget to a
+      #    render, in release. It runs before the comparison, because the
+      #    comparison switches this checkout to the images branch and removes
+      #    every file from it, Cargo.toml included. It runs after a failed step
+      #    too, so that failure does not hide this one, and the comparison runs
+      #    whatever this test's result, so its failure costs none of the
+      #    night's graphs. It reads no data file.
+      - name: Minification performance test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        working-directory: 51degrees-rust
+        run: cargo test --release -p fiftyone-javascript-builder --test performance -- --ignored --nocapture
+
+      # 8. Compare against historic figures and render the graphs, then publish
       #    them. `-Publish` makes the shared step render the PNG graphs and, on
       #    `main`, commit them to the `gh-images` branch (other branches use a
       #    `perf-images/<branch>` prefix). The documentation benchmarks page
@@ -160,8 +177,11 @@ jobs:
       #    "not enough history yet" case) and non-zero otherwise, whether that is
       #    a genuine performance regression or an infrastructure failure such as
       #    an inability to switch to the images branch. Neither should be
-      #    silently swallowed, so `continue-on-error` is false.
+      #    silently swallowed, so `continue-on-error` is false. It runs when
+      #    the night's figures were written and uploaded, whatever the
+      #    minification test above did.
       - name: Compare performance and render graphs
+        if: ${{ !cancelled() && steps.upload-results.outcome == 'success' }}
         continue-on-error: false
         shell: pwsh
         env:
@@ -211,16 +231,3 @@ jobs:
           path: ${{ github.workspace }}/results_*.json
           if-no-files-found: ignore
           include-hidden-files: true
-
-      # 8. The performance test of the JavaScript builder's minification, which
-      #    the specification requires (javascript-builder.md, "Performance
-      #    tests MUST be in place to verify the performance impact of this
-      #    feature"). It fails when minifying adds more than its budget to a
-      #    render, in release. It is the last step, so its failure costs none
-      #    of the night's figures above, and it runs after a failed step too,
-      #    so that failure does not hide this one. It reads no data file.
-      - name: Minification performance test
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        working-directory: 51degrees-rust
-        run: cargo test --release -p fiftyone-javascript-builder --test performance -- --ignored --nocapture

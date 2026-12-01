@@ -162,9 +162,12 @@ fn minification_stays_within_its_budget() {
 
 /// The nightly performance workflow runs
 /// [`minification_stays_within_its_budget`] in release with the ignored tests,
-/// in a step after the last upload of the night's figures, so a failure here
-/// costs none of them. `ci/run-performance-tests.ps1`, whose failure stops the
-/// uploads, does not run it.
+/// in a step after the upload of the night's figures and before the
+/// comparison, which switches the checkout to the images branch and removes
+/// every file from it. The comparison runs whatever this test's result, so a
+/// failure here costs none of the night's graphs.
+/// `ci/run-performance-tests.ps1`, whose failure stops the uploads, does not
+/// run it.
 #[test]
 fn the_performance_run_runs_this_test() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -187,14 +190,36 @@ fn the_performance_run_runs_this_test() {
         .filter(|line| !line.starts_with('#'))
         .collect();
     let test = steps.iter().position(|line| runs_it(line));
-    let last_upload = steps
+    let first_upload = steps
         .iter()
-        .rposition(|line| line.contains("actions/upload-artifact"));
+        .position(|line| line.contains("actions/upload-artifact"));
+    let comparison = steps
+        .iter()
+        .position(|line| line.contains("compare-performance.ps1"));
     assert!(
-        matches!((test, last_upload), (Some(test), Some(upload)) if test > upload),
+        matches!(
+            (first_upload, test, comparison),
+            (Some(upload), Some(test), Some(comparison))
+                if upload < test && test < comparison
+        ),
         "nightly-performance.yml runs `cargo test --release -p \
          fiftyone-javascript-builder --test performance -- --ignored` after \
-         its last upload"
+         the upload of the night's figures and before the comparison"
+    );
+
+    let comparison_step = steps
+        .iter()
+        .position(|line| *line == "- name: Compare performance and render graphs");
+    let compares_whatever_the_test_did = comparison_step.is_some_and(|start| {
+        steps[start + 1..]
+            .iter()
+            .take_while(|line| !line.starts_with("- name:"))
+            .any(|line| line.starts_with("if:") && line.contains("!cancelled()"))
+    });
+    assert!(
+        compares_whatever_the_test_did,
+        "the comparison step in nightly-performance.yml runs whatever the \
+         minification test's result"
     );
 
     let script = read("ci/run-performance-tests.ps1");
