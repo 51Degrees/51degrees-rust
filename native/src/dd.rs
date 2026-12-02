@@ -1117,6 +1117,12 @@ impl Manager {
         let failed =
             || metadata_read_failed(&format!("value {name:?} of property {property_index}"));
         let data_set = HeldDataSet::of(self).ok_or_else(failed)?;
+        // The search can read any place between the property's first and
+        // last value indexes, so it runs only when every value it holds is in
+        // the values collection, as for the values themselves.
+        if !has_values(&data_set, property_index).ok_or_else(failed)? {
+            return Ok(None);
+        }
         let mut exception = sys::Exception::cleared();
         // Safety: the data set is held until `data_set` drops, `c_name` is
         // null terminated, and the exception is a writable local.
@@ -1335,6 +1341,27 @@ fn read_values(
         read_value(data_set, first_value_index + number, &mut values)?;
     }
     Some(values)
+}
+
+/// Whether the property at `property_index` in `data_set` holds any values
+/// that are all in the values collection, or [`None`] when the property
+/// cannot be read.
+fn has_values(data_set: &HeldDataSet, property_index: u32) -> Option<bool> {
+    let mut value_count = 0u32;
+    let mut exception = sys::Exception::cleared();
+    // Safety: the data set is held by the caller, the count and the exception
+    // are writable locals, and the null pointers are not written.
+    let read = unsafe {
+        sys::fiftyoneDegreesHashGetPropertyValueIndexes(
+            data_set.0,
+            property_index,
+            std::ptr::null_mut(),
+            &mut value_count,
+            std::ptr::null_mut(),
+            &mut exception,
+        )
+    };
+    (read && exception.is_okay()).then_some(value_count > 0)
 }
 
 /// Add the value at `value_index` in the values collection of `data_set` to
