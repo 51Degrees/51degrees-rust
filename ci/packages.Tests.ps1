@@ -55,7 +55,7 @@ BeforeAll {
         $to = New-TempFolder
         foreach ($file in @('Cargo.toml', '.gitmodules', 'ci/crates.txt',
                 'ci/packages.json', 'ci/copy-cxx-sources.ps1',
-                'ci/copy-owid-source.ps1',
+                'ci/copy-owid-source.ps1', 'ci/copy-translations.ps1',
                 'ci/record-derived-properties-commit.ps1')) {
             Copy-RepoFile $to $file
         }
@@ -156,7 +156,7 @@ BeforeAll {
             @('ci/publish-crates.sh', '.github/workflows/publish.yml',
               'docs/README.md', 'examples/Cargo.toml', 'README.md',
               'AGENTS.md', 'ci/copy-cxx-sources.ps1', 'ci/copy-owid-source.ps1',
-              'ci/record-derived-properties-commit.ps1')
+              'ci/copy-translations.ps1', 'ci/record-derived-properties-commit.ps1')
         foreach ($file in $files) {
             $full = Join-Path $repo $file
             $null = New-Item -ItemType Directory -Force (Split-Path $full)
@@ -229,7 +229,7 @@ AfterAll {
 Describe 'ci/check-packages.ps1' {
     It 'passes on this repository' {
         $result = Invoke-Check $script:Root
-        $result.Output | Should -BeLike '*matches the 26 crates*'
+        $result.Output | Should -BeLike '*matches the 31 crates*'
         $result.Failed | Should -BeFalse
     }
 
@@ -275,6 +275,19 @@ Describe 'ci/check-packages.ps1' {
         }
         (Invoke-Check $copy).Output | Should -BeLike ('*fodid has ExtraPaths*but it is ' +
             'built from Cargo.toml, ci/copy-owid-source.ps1, owid-rust,*')
+    }
+
+    It 'refuses the translation crate without the cxx submodule and the script that copies the translations' {
+        $copy = Copy-Workspace
+        Edit-Packages $copy {
+            param($packages)
+            ($packages | Where-Object Name -eq 'fiftyone-ip-intelligence-translation').ExtraPaths =
+                @('Cargo.toml')
+        }
+        $result = Invoke-Check $copy
+        $result.Failed | Should -BeTrue
+        $result.Output | Should -BeLike ('*fiftyone-ip-intelligence-translation has ExtraPaths ' +
+            'Cargo.toml, but it is built from Cargo.toml, ci/copy-translations.ps1, cxx,*')
     }
 
     It 'refuses the derived property crate without its submodule and the script that records its commit' {
@@ -375,7 +388,7 @@ Describe 'The release plan of the crates' {
         }
     }
 
-    It 'plans the -sys crates and every crate built on them when the cxx submodule moves' {
+    It 'plans the -sys crates, every crate built on them and the translation crate when the cxx submodule moves' {
         Move-Submodule $script:Repo 'cxx'
         $plan = Get-Plan $script:Repo
         $plan.Name | Should -Be @(
@@ -383,7 +396,10 @@ Describe 'The release plan of the crates' {
             'fiftyone-ip-intelligence-sys', 'fiftyone-native',
             'fiftyone-device-detection-onpremise',
             'fiftyone-ip-intelligence-onpremise', 'fiftyone-ip-intelligence',
-            'fiftyone-device-detection')
+            'fiftyone-device-detection',
+            'fiftyone-device-detection-property-keyed',
+            'fiftyone-device-detection-robots-txt',
+            'fiftyone-ip-intelligence-translation')
         $sys = @($plan | Where-Object Name -like '*-sys')
         $sys.Count | Should -Be 3
         foreach ($reason in $sys.Reason) {
@@ -405,12 +421,18 @@ Describe 'The release plan of the crates' {
             'fiftyone-ip-intelligence-sys', 'fiftyone-native',
             'fiftyone-device-detection-onpremise',
             'fiftyone-ip-intelligence-onpremise', 'fiftyone-ip-intelligence',
-            'fiftyone-device-detection')
+            'fiftyone-device-detection',
+            'fiftyone-device-detection-property-keyed',
+            'fiftyone-device-detection-robots-txt')
 
         git -C $script:Repo reset --quiet --hard $script:Start
         Add-Change $script:Repo @('ci/copy-owid-source.ps1')
         (Get-Plan $script:Repo).Name | Should -Be @('fodid', 'fodid-client',
             'fiftyone-fodid-core', 'fiftyone-fodid-cloud')
+
+        git -C $script:Repo reset --quiet --hard $script:Start
+        Add-Change $script:Repo @('ci/copy-translations.ps1')
+        (Get-Plan $script:Repo).Name | Should -Be @('fiftyone-ip-intelligence-translation')
     }
 
     It 'plans the derived property crate when its scripts move or the script that records their commit changes' {
@@ -427,7 +449,7 @@ Describe 'The release plan of the crates' {
         git -C $script:Repo tag '4.5.19'
         try {
             { Get-Plan $script:Repo } | Should -Throw ('*repository tag 4.5.19 is ' +
-                'above*of 26 crate(s)*ci/start-crate-tags.ps1 -Push*')
+                'above*of 31 crate(s)*ci/start-crate-tags.ps1 -Push*')
         } finally {
             git -C $script:Repo tag -d '4.5.19'
         }
@@ -516,8 +538,8 @@ Describe 'The release plan of the crates' {
     }
 
     It 'plans a crate with no tag at its FirstVersion, with every crate depending on it' {
-        $first = $script:Packages | Where-Object { $_.FirstVersion }
-        $first.Name | Should -Be 'fiftyone-fodid-core'
+        $first = $script:Packages | Where-Object Name -eq 'fiftyone-fodid-core'
+        $first.FirstVersion | Should -Not -BeNullOrEmpty
         git -C $script:Repo tag -d 'fiftyone-fodid-core/4.5.18'
         try {
             Add-Commit $script:Repo
@@ -834,9 +856,13 @@ Describe 'ci/start-crate-tags.ps1' {
         $repo = New-PlanRepo -RepositoryTag
         $output = (& $script:Script -RepoPath $repo -Registry (New-Registry)) -join "`n"
 
+        # New-Registry leaves out every crate with a FirstVersion.
+        $first = @($script:Packages | Where-Object FirstVersion)
         $tags = Get-CrateTags $repo
-        $tags.Count | Should -Be ($script:Names.Count - 1)
-        $tags | Should -Not -Contain 'fiftyone-fodid-core/4.5.18'
+        $tags.Count | Should -Be ($script:Names.Count - $first.Count)
+        foreach ($name in $first.Name) {
+            $tags | Should -Not -Contain "$name/4.5.18"
+        }
         $tags | Should -Contain 'fodid/4.5.18'
         $output | Should -BeLike '*fiftyone-fodid-core is not on crates.io*FirstVersion 4.5.19*'
         $output | Should -BeLike '*git push --atomic origin refs/tags/*'
@@ -869,7 +895,9 @@ Describe 'ci/start-crate-tags.ps1' {
         git -C $repo tag '4.5.19'
         (Get-CratesBehindRelease $repo).Crates.Count | Should -Be $script:Names.Count
         $registry = New-Registry '4.5.19'
-        $registry['fiftyone-fodid-core'] = New-CrateRecord '4.5.19'
+        foreach ($package in ($script:Packages | Where-Object FirstVersion)) {
+            $registry[$package.Name] = New-CrateRecord '4.5.19'
+        }
         $null = & $script:Script -RepoPath $repo -Registry $registry
 
         $tags = Get-CrateTags $repo
@@ -887,7 +915,9 @@ Describe 'ci/start-crate-tags.ps1' {
         git -C $repo tag '4.5.19'
         git -C $repo tag 'fodid/4.5.20'
         $registry = New-Registry '4.5.19'
-        $registry['fiftyone-fodid-core'] = New-CrateRecord '4.5.19'
+        foreach ($package in ($script:Packages | Where-Object FirstVersion)) {
+            $registry[$package.Name] = New-CrateRecord '4.5.19'
+        }
         $output = [Collections.Generic.List[string]]::new()
         { & $script:Script -RepoPath $repo -Registry $registry |
             ForEach-Object { $output.Add("$_") } } | Should -Throw '*Nothing is tagged*'
@@ -1002,7 +1032,9 @@ Describe 'ci/publish-planned-crates.ps1' {
 
     It 'publishes every crate of the plan when crates.io has them all' {
         $registry = New-Registry
-        $registry['fiftyone-fodid-core'] = New-CrateRecord '4.5.19'
+        foreach ($package in ($script:Packages | Where-Object FirstVersion)) {
+            $registry[$package.Name] = New-CrateRecord '4.5.19'
+        }
         $result = Invoke-Publish (Write-PublishPlan $script:Order) $registry -DryRun
         $result.Failure | Should -BeNullOrEmpty
         $result.Output | Should -BeLike "Dry run, would publish $($script:Order.Count) crate(s)*"
