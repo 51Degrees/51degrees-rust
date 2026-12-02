@@ -108,17 +108,17 @@ async fn a_page_request_shares_the_headers_no_element_reads() {
     }
 }
 
-/// The JA4 fingerprint an application works out for a connection and puts
-/// in the request extensions.
+/// The JA4 value of the TLS connection, which an application works out and
+/// puts in the request extensions.
 #[derive(Clone)]
 struct Ja4(&'static str);
 
 const JA4: &str = "t13d1516h2_8daaf6152771_02713d6af862";
-const RESOURCE_KEY: &str = "billing-key-value";
+const RESOURCE_KEY: &str = "resource-key-value";
 
-/// A router whose state adds the JA4 fingerprint from the request
-/// extensions and a resource key to each request, and whose page answers
-/// with the JA4 value its flow data holds.
+/// A router whose state adds the JA4 value of the TLS connection from the
+/// request extensions and a Resource Key to each request, and whose page
+/// answers with the JA4 value its flow data holds.
 fn adding_evidence(web: &WebPipeline) -> Router {
     let state = FiftyOneState::from_web_pipeline(web).with_evidence(|parts| {
         let mut added = vec![("fiftyone.resource-key", RESOURCE_KEY.to_owned())];

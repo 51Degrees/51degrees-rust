@@ -108,11 +108,11 @@ impl FiftyOneState {
     /// request's parts, and add each key and value it gives to the request's
     /// flow data with [`fiftyone_pipeline_core::FlowData::add_evidence`].
     /// That is for values the request itself does not carry, such as the
-    /// JA4 fingerprint (`server.ja4`) a server that ends TLS works out, or a
-    /// billing key (`fiftyone.resource-key`). An earlier layer can put such
-    /// a value in the request extensions for `add` to read. A key the
-    /// request already gives takes the value `add` gives. `add` runs on the
-    /// async runtime, so it should be quick.
+    /// JA4 value of the TLS connection (`server.ja4`), which a server that
+    /// ends TLS works out, or a Resource Key (`fiftyone.resource-key`). An
+    /// earlier layer can put such a value in the request extensions for
+    /// `add` to read. A key the request already gives takes the value `add`
+    /// gives. `add` runs on the async runtime, so it should be quick.
     ///
     /// [`crate::process_request`] and [`crate::process_request_with_method`]
     /// do not call it, because a [`crate::CapturedRequest`] holds no
@@ -122,7 +122,7 @@ impl FiftyOneState {
     /// use fiftyone_pipeline_web::{WebIntegrationOptions, WebPipeline};
     /// use fiftyone_pipeline_web_axum::FiftyOneState;
     ///
-    /// /// The JA4 fingerprint an earlier layer worked out for the connection.
+    /// /// The JA4 value of the TLS connection, from an earlier layer.
     /// #[derive(Clone)]
     /// struct Ja4(String);
     ///
