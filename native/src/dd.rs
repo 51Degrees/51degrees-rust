@@ -4433,8 +4433,13 @@ mod tests {
                     property.name
                 );
             }
+            // Every value's name for a short list, and a spread of them for a
+            // long one, as each search reads the data file.
+            let step = (values.len() / 200).max(1);
             let names = values
                 .iter()
+                .step_by(step)
+                .chain(values.last())
                 .map(|value| value.name.as_str())
                 .chain(["no value has this name"]);
             for name in names {
