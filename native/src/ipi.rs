@@ -1630,6 +1630,23 @@ impl Results {
         Ok(property_read_from(self.read_collection_by_index(index)?))
     }
 
+    /// [`Self::read_property_by_index`] with the text the property's value
+    /// is parsed from, for a plain property, being the text of its most
+    /// probable value as [`Self::values_weighted`] writes it. A weighted
+    /// property, or one with no value, gives no text.
+    pub fn read_property_and_text_by_index(
+        &self,
+        index: c_int,
+    ) -> Result<(PropertyRead, Option<String>)> {
+        self.manager.check_property_index(index)?;
+        let items = self.read_collection_by_index(index)?;
+        let text = match items.first() {
+            Some((value_type, text, _)) if !is_weighted_type(*value_type) => Some(text.clone()),
+            _ => None,
+        };
+        Ok((property_read_from(items), text))
+    }
+
     /// Why the property at `index`, as [`Manager::required_property_index`]
     /// gives it, has no value in these results, in the C library's words,
     /// which .NET gives as the reason too. Empty results, from evidence with
