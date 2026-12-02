@@ -4327,11 +4327,12 @@ mod tests {
             // A property can hold millions of values, so a long list is
             // compared in three parts of it.
             let count = property.value_count;
-            let parts = if count <= 20_000 {
-                vec![0..count]
+            let mut parts = Vec::new();
+            if count <= 20_000 {
+                parts.push(0..count);
             } else {
-                vec![0..2_000, count / 2..count / 2 + 2_000, count - 2_000..count]
-            };
+                parts.extend([0..2_000, count / 2..count / 2 + 2_000, count - 2_000..count]);
+            }
             let mut values = Vec::new();
             for part in parts {
                 let read = manager
