@@ -4290,12 +4290,23 @@ mod tests {
         let mut compared = 0usize;
         for property in &properties {
             let index = property.index;
-            let values = manager
-                .data_file_property_values(index)
-                .expect("values read");
-            let expected = shim_read_values(&manager, index, 0..u32::MAX).expect("the shim reads");
-            assert_eq!(values, expected, "the values of {}", property.name);
-            let count = values.len() as u32;
+            // A property can hold millions of values, so a long list is
+            // compared in three parts of it.
+            let count = property.value_count;
+            let parts = if count <= 20_000 {
+                vec![0..count]
+            } else {
+                vec![0..2_000, count / 2..count / 2 + 2_000, count - 2_000..count]
+            };
+            let mut values = Vec::new();
+            for part in parts {
+                let read = manager
+                    .data_file_property_value_range(index, part.clone())
+                    .expect("values read");
+                let expected = shim_read_values(&manager, index, part).expect("the shim reads");
+                assert_eq!(read, expected, "the values of {}", property.name);
+                values.extend(read);
+            }
             for range in [
                 0..1,
                 1..3,
