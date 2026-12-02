@@ -1187,7 +1187,7 @@ impl ProvidesValuesAsString for IpIntelligenceDataBase {
                         _ => stored.string(),
                     }
                 })
-                .unwrap_or_else(|message| AspectPropertyValue::no_value(message)),
+                .unwrap_or_else(AspectPropertyValue::no_value),
             None => self.missing(name),
         }
     }

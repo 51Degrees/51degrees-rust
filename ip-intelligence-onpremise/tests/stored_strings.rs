@@ -64,7 +64,7 @@ fn evidence(address: &str) -> Evidence {
     Evidence::builder().add("query.client-ip", address).build()
 }
 
-fn lookup(pipeline: &Pipeline, address: &str) -> IpIntelligenceDataBase {
+fn lookup(pipeline: &Arc<Pipeline>, address: &str) -> IpIntelligenceDataBase {
     let mut data = pipeline.create_flow_data_with(evidence(address));
     data.process().expect("processing succeeds");
     data.get(IP_DATA_KEY)
