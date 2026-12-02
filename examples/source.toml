@@ -33,3 +33,4 @@ fiftyone-device-detection-property-keyed = { path = "device-detection-property-k
 fiftyone-device-detection-robots-txt = { path = "device-detection-robots-txt" }
 fiftyone-pipeline-translation = { path = "pipeline-translation" }
 fiftyone-ip-intelligence-translation = { path = "ip-intelligence-translation" }
+fiftyone-agent-signature = { path = "agent-signature" }
