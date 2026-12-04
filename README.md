@@ -55,7 +55,7 @@ Our libraries form a Cargo workspace for console and axum web applications, with
 The
 [specification](https://github.com/51Degrees/specifications)
 is the source of truth for the concepts and design of this API and is recommended
-reading. See [ARCHITECTURE.md](ARCHITECTURE.md) for the layering, the native
+reading. See [ARCHITECTURE.md](https://github.com/51Degrees/51degrees-rust/blob/main/ARCHITECTURE.md) for the layering, the native
 co-link symbol-namespacing, the IP Intelligence data strategy and the
 minification opt-in.
 
@@ -416,7 +416,7 @@ cargo run -p human-confidence-examples --bin human-confidence-web
 ```
 
 Every environment variable name that the crates, tests, examples, scripts and
-workflows read is in [`environment-variables.md`](environment-variables.md).
+workflows read is in [`environment-variables.md`](https://github.com/51Degrees/51degrees-rust/blob/main/environment-variables.md).
 
 The free data files carry a small set of properties. Each on-premise example
 also asks for properties only the Enterprise data file carries, such as
