@@ -380,9 +380,27 @@ mod tests {
                 printed.contains("\tProperty - Asn [Category: "),
                 "{printed}"
             );
-            assert!(printed.contains("\t\tPossible values ("), "{printed}");
-            assert!(printed.contains("): AS0, AS1, AS1000, "), "{printed}");
-            assert!(printed.contains(" more ...\n"), "{printed}");
+            // Which numbers come first depends on the data file's release, so
+            // the Asn line is checked for its form: the count, the first
+            // values as Autonomous System Numbers, and the rest counted.
+            let asn = &printed[printed
+                .find("\tProperty - Asn [Category: ")
+                .expect("the Asn property is listed")..];
+            let line = asn
+                .lines()
+                .find_map(|line| line.strip_prefix("\t\tPossible values ("))
+                .expect("the Asn property's values are listed");
+            let (count, rest) = line.split_once("): ").expect("a count");
+            let count: usize = count.parse().expect("the count is a number");
+            assert!(count > SHOWN_VALUES, "{line}");
+            let more = format!(" + {} more ...", count - SHOWN_VALUES);
+            let shown = rest.strip_suffix(more.as_str()).expect(&more);
+            let shown: Vec<&str> = shown.split(", ").collect();
+            assert_eq!(shown.len(), SHOWN_VALUES, "{line}");
+            for value in shown {
+                let number = value.strip_prefix("AS").expect(value);
+                assert!(number.parse::<u32>().is_ok(), "{line}");
+            }
             assert!(printed.contains("Country: needs the Enterprise data file"));
             assert!(printed.contains("utm_term=enterprise-data-file"));
         }
