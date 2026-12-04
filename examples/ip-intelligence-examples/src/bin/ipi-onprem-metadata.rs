@@ -376,31 +376,45 @@ mod tests {
         if options.data_file.file_name().and_then(|n| n.to_str()) == asn_file {
             // The ASN file's properties are listed under their component, the
             // first values of each read from the data file and the rest counted.
-            assert!(
-                printed.contains("\tProperty - Asn [Category: "),
-                "{printed}"
-            );
             // Which numbers come first depends on the data file's release, so
-            // the Asn line is checked for its form: the count, the first
-            // values as Autonomous System Numbers, and the rest counted.
-            let asn = &printed[printed
-                .find("\tProperty - Asn [Category: ")
-                .expect("the Asn property is listed")..];
-            let line = asn
-                .lines()
-                .find_map(|line| line.strip_prefix("\t\tPossible values ("))
-                .expect("the Asn property's values are listed");
-            let (count, rest) = line.split_once("): ").expect("a count");
-            let count: usize = count.parse().expect("the count is a number");
-            assert!(count > SHOWN_VALUES, "{line}");
-            let more = format!(" + {} more ...", count - SHOWN_VALUES);
-            let shown = rest.strip_suffix(more.as_str()).expect(&more);
-            let shown: Vec<&str> = shown.split(", ").collect();
-            assert_eq!(shown.len(), SHOWN_VALUES, "{line}");
-            for value in shown {
-                let number = value.strip_prefix("AS").expect(value);
-                assert!(number.parse::<u32>().is_ok(), "{line}");
+            // the Asn line is compared with the first values and the count the
+            // engine itself gives for the same file, and each value shown has
+            // to be an Autonomous System Number.
+            let engine = IpIntelligenceOnPremiseEngine::builder(&options.data_file)
+                .performance_profile(PerformanceProfile::LowMemory)
+                .auto_update(false)
+                .file_system_watcher(false)
+                .build()
+                .expect("the engine builds from the same data file");
+            let count = engine.property_value_count("Asn").unwrap_or_default();
+            assert!(count > SHOWN_VALUES, "the ASN file has {count} Asn values");
+            let first: Vec<String> = engine
+                .property_value_range("Asn", 0..SHOWN_VALUES)
+                .expect("the Asn values can be read")
+                .unwrap_or_default()
+                .iter()
+                .map(|value| value.name.clone())
+                .collect();
+            assert_eq!(first.len(), SHOWN_VALUES);
+            for value in &first {
+                let number = value.strip_prefix("AS").unwrap_or_default();
+                assert!(number.parse::<u32>().is_ok(), "{value} is not an ASN");
             }
+            let expected = format!(
+                "\t\tPossible values ({count}): {} + {} more ...\n",
+                first.join(", "),
+                count - SHOWN_VALUES
+            );
+            let asn = printed
+                .find("\tProperty - Asn [Category: ")
+                .map(|at| &printed[at..])
+                .expect("the Asn property is listed");
+            let values = asn
+                .lines()
+                .nth(2)
+                .map(|line| format!("{line}\n"))
+                .unwrap_or_default();
+            assert_eq!(values, expected, "{printed}");
             assert!(printed.contains("Country: needs the Enterprise data file"));
             assert!(printed.contains("utm_term=enterprise-data-file"));
         }
