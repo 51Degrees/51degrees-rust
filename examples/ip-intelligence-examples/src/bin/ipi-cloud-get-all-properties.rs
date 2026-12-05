@@ -115,7 +115,7 @@ pub fn run(options: Options) -> Result<()> {
     // grants, which it has read from the cloud by now. A free key does not
     // grant the location properties.
     let available = examples_shared::element_properties(&pipeline, IP_DATA_KEY.name());
-    if let Some(message) = paid_property_message(&available) {
+    if let Some(message) = available.as_deref().and_then(paid_property_message) {
         println!("{message}");
     }
 

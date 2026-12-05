@@ -98,8 +98,8 @@ pub fn run(options: ExampleOptions) -> Result<()> {
     // The properties the cloud engine can return are those the Resource Key
     // grants, which it has read from the cloud by now. A free key does not
     // grant HardwareVendor.
-    let available = device_detection_examples::available_properties(&pipeline);
-    if let Some(message) = paid_property_message(&available) {
+    let available = examples_shared::element_properties(&pipeline, DEVICE_DATA_KEY.name());
+    if let Some(message) = available.as_deref().and_then(paid_property_message) {
         println!("{message}");
     }
 

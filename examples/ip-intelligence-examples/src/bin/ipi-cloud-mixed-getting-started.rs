@@ -186,7 +186,7 @@ pub fn run(options: &Options, out: &mut dyn Write) -> anyhow::Result<()> {
     // Resource Key grants, which it has read from the cloud by now. A free key
     // does not grant HardwareVendor.
     let available = examples_shared::element_properties(&pipeline, DEVICE_DATA_KEY.name());
-    if let Some(message) = paid_property_message(&available) {
+    if let Some(message) = available.as_deref().and_then(paid_property_message) {
         writeln!(out)?;
         writeln!(out, "{message}")?;
     }

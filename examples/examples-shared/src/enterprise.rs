@@ -58,17 +58,27 @@ pub fn missing_properties<'a>(wanted: &[&'a str], available: &[String]) -> Vec<&
 
 /// The names of the properties the element whose data key is
 /// `element_data_key` in `pipeline` can return, matched ignoring case. For a
-/// cloud engine these are the properties the Resource Key returns, once the
-/// engine has read them from the cloud, which it does as it builds or with
-/// its first request.
-pub fn element_properties(pipeline: &Pipeline, element_data_key: &str) -> Vec<String> {
-    pipeline
+/// cloud engine these are the properties the Resource Key returns. `None`
+/// when an engine has not read them from the cloud, so an example says
+/// nothing about properties it cannot know about.
+pub fn element_properties(pipeline: &Pipeline, element_data_key: &str) -> Option<Vec<String>> {
+    let elements: Vec<_> = pipeline
         .flow_elements()
         .iter()
         .filter(|element| element.data_key().eq_ignore_ascii_case(element_data_key))
-        .flat_map(|element| element.properties().iter())
-        .map(|property| property.name.clone())
-        .collect()
+        .collect();
+    // Asking whether the properties are loaded is what makes a cloud engine
+    // read them, so it comes before reading the list.
+    if !elements.iter().all(|element| element.properties_loaded()) {
+        return None;
+    }
+    Some(
+        elements
+            .iter()
+            .flat_map(|element| element.properties().iter())
+            .map(|property| property.name.clone())
+            .collect(),
+    )
 }
 
 /// The message an example prints once when the data file in use does not
@@ -127,6 +137,64 @@ fn join_names(names: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fiftyone_pipeline_core::{
+        EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, PropertyMetaData,
+        PropertyValueType,
+    };
+    use std::sync::Arc;
+
+    /// An element whose property list is known only once `loaded` is true,
+    /// as a cloud engine's is once it has read it from the cloud.
+    struct StubCloudElement {
+        loaded: bool,
+        filter: EvidenceKeyFilterWhitelist,
+        properties: Vec<PropertyMetaData>,
+    }
+
+    impl FlowElement for StubCloudElement {
+        fn process(&self, _data: &mut FlowData) -> fiftyone_pipeline_core::Result<()> {
+            Ok(())
+        }
+        fn data_key(&self) -> &str {
+            "stub"
+        }
+        fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+            &self.filter
+        }
+        fn properties(&self) -> &[PropertyMetaData] {
+            &self.properties
+        }
+        fn properties_loaded(&self) -> bool {
+            self.loaded
+        }
+    }
+
+    fn pipeline_with(loaded: bool) -> Arc<Pipeline> {
+        let element = StubCloudElement {
+            loaded,
+            filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+            properties: vec![PropertyMetaData::new(
+                "IsMobile",
+                "stub",
+                PropertyValueType::Bool,
+            )],
+        };
+        Pipeline::builder()
+            .add_element(Arc::new(element) as Arc<dyn FlowElement>)
+            .build()
+            .expect("the pipeline builds")
+    }
+
+    /// The properties are given once the element has read them, and not
+    /// before, so an example never names properties it cannot know about.
+    #[test]
+    fn element_properties_waits_for_the_list_to_be_read() {
+        assert_eq!(
+            element_properties(&pipeline_with(true), "STUB"),
+            Some(vec!["IsMobile".to_owned()])
+        );
+        assert_eq!(element_properties(&pipeline_with(false), "stub"), None);
+    }
 
     fn available() -> Vec<String> {
         vec!["IsMobile".to_owned(), "PlatformName".to_owned()]
