@@ -113,6 +113,7 @@ that ends with `*` stands for every name that starts that way.
 | `GITHUB_*` | GitHub Actions |
 | `RUNNER_*` | GitHub Actions |
 | `GH_TOKEN` | The GitHub command line tool |
+| `GH_REPO` | The GitHub command line tool, naming the repository it acts on |
 | `PATH` | The operating system |
 | `ProgramFiles` | Windows |
 | `PSModulePath` | PowerShell |
