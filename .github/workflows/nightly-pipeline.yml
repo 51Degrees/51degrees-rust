@@ -1,8 +1,9 @@
 name: Nightly Pipeline
 
-# Runs at 01:00 UTC, the same time as every other 51Degrees repository, and
-# hands each pull request that is eligible for automation to the shared
-# common-ci workflow, which builds and tests the pull request merged into main
+# Runs at 02:55 UTC, 20 minutes after 51degrees-go's, as the language
+# repositories' nightlies run 20 minutes apart in a fixed order, and hands
+# each pull request that is eligible for automation to the shared common-ci
+# workflow, which builds and tests the pull request merged into main
 # and merges it when every platform passes. Until this existed a pull request
 # here sat until somebody merged it by hand, and main is protected so the
 # author could not merge their own.
@@ -40,8 +41,16 @@ on:
       dryrun:
         type: boolean
         default: false
+      # The common-ci branch or commit the steps run from, empty for main, so
+      # a dry run can show what a common-ci change does before it reaches
+      # main.
+      common-ci-ref:
+        type: string
+        default: ''
+  # The language repositories' nightlies start 20 minutes apart in one
+  # order, from 00:35 UTC: cxx, dotnet, java, node, php, python, go, rust.
   schedule:
-    - cron: '0 1 * * *'
+    - cron: '55 2 * * *'
 
 jobs:
   SubmoduleUpdate:
@@ -51,6 +60,7 @@ jobs:
       repo-name: ${{ github.event.repository.name }}
       org-name: ${{ github.event.repository.owner.login }}
       dryrun: ${{ inputs.dryrun || false }}
+      common-ci-ref: ${{ inputs.common-ci-ref || '' }}
     secrets: inherit
 
   # Moves this repository's crates in the examples' lock to their latest
@@ -64,6 +74,7 @@ jobs:
       repo-name: ${{ github.event.repository.name }}
       org-name: ${{ github.event.repository.owner.login }}
       dryrun: ${{ inputs.dryrun || false }}
+      common-ci-ref: ${{ inputs.common-ci-ref || '' }}
     secrets: inherit
 
   PullRequests:
@@ -77,6 +88,7 @@ jobs:
       repo-name: ${{ github.event.repository.name }}
       org-name: ${{ github.event.repository.owner.login }}
       dryrun: ${{ inputs.dryrun || false }}
+      common-ci-ref: ${{ inputs.common-ci-ref || '' }}
       # The data files the tests read are fetched once, through
       # ci/fetch-assets.ps1, and kept in the Actions cache for every
       # platform's build, rather than downloaded by each one.
@@ -86,4 +98,6 @@ jobs:
       # because there is no cargo cache here, so allow longer than the
       # two hour default before a build is called hung.
       build-test-timeout-minutes: 180
+      # One configuration that fails does not cancel the others.
+      fail-fast: false
     secrets: inherit
