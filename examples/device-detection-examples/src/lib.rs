@@ -31,7 +31,8 @@
 //! on-premise examples print at the end of a run, and [`available_properties`]
 //! and [`data_file_properties`] with [`ENTERPRISE_PROPERTIES`], which the
 //! on-premise examples use to say which properties need the Enterprise data
-//! file.
+//! file, and [`PAID_RESOURCE_KEY_PROPERTIES`], which the cloud examples use
+//! to say which properties need a paid Resource Key.
 
 #![warn(missing_docs)]
 // A warning in a documentation example is an error, as everywhere else.
@@ -61,6 +62,12 @@ pub const ENTERPRISE_PROPERTIES: &[&str] = &[
     "PriceBand",
     "ScreenInchesDiagonal",
 ];
+
+/// Properties only a paid Resource Key returns. The cloud examples that list
+/// what a key returns check these, and say where to ask about a paid key when
+/// the key in use does not return them.
+pub const PAID_RESOURCE_KEY_PROPERTIES: &[&str] =
+    &["HardwareVendor", "HardwareModel", "HardwareName"];
 
 /// The names of the properties the Device Detection engine in `pipeline` can
 /// return. For an engine built without naming properties these are the ones

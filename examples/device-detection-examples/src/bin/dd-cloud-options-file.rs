@@ -57,14 +57,11 @@ const FIND_OUT_MORE: &[(&str, &str)] = &[
     ("Documentation", "https://51degrees.com/documentation/index.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-options-file.rs&utm_term=find-out-more"),
 ];
 
-/// The pricing message printed when one of the requested properties came back
-/// without a value, which usually means the resource key does not include that
-/// property.
-const PRICING_MESSAGE: &str =
-    "Some values were not present in the results. This is usually because the \
-     resource key in use does not include the property. A resource key that \
-     includes all the properties used by this example can be created at \
-     https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-options-file.rs&utm_term=pricing-message.";
+/// Where to ask about a paid Resource Key.
+const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-options-file.rs&utm_term=paid-resource-key";
+
+/// The properties the example asks for that only a paid Resource Key returns.
+const PAID_PROPERTIES: &[&str] = &["HardwareVendor"];
 
 /// Options the example runs with. Keeping the inputs in one struct lets `main`
 /// and the test feed the same `run` entry point.
@@ -83,7 +80,9 @@ pub struct ExampleOptions {
 /// builders the Device Detection crate registers under their .NET names.
 /// It then runs a desktop and a mobile User-Agent through the pipeline,
 /// printing `IsMobile`, `HardwareVendor`, `BrowserName` and `PlatformName`
-/// for each with explicit no-value handling.
+/// for each with explicit no-value handling. Finishes by naming the
+/// properties the Resource Key does not return, with where to ask about a paid
+/// key.
 pub fn run(options: ExampleOptions) -> Result<()> {
     let text = std::fs::read_to_string(&options.options_file).with_context(|| {
         format!(
@@ -103,7 +102,6 @@ pub fn run(options: ExampleOptions) -> Result<()> {
         .build_from_configuration(&configuration::registry(), &pipeline_options)
         .context("failed to build the pipeline from the options file")?;
 
-    let mut any_value_missing = false;
     for (label, pairs) in [
         (
             "Desktop User-Agent",
@@ -114,10 +112,15 @@ pub fn run(options: ExampleOptions) -> Result<()> {
             examples_shared::evidence::mobile_user_agent_evidence(),
         ),
     ] {
-        any_value_missing |= analyse_evidence(&pipeline, label, &pairs)?;
+        analyse_evidence(&pipeline, label, &pairs)?;
     }
-    if any_value_missing {
-        println!("{PRICING_MESSAGE}");
+
+    // The properties the cloud engine can return are those the Resource Key
+    // grants, which it has read from the cloud by now. A free key does not
+    // grant HardwareVendor.
+    let available = examples_shared::element_properties(&pipeline, DEVICE_DATA_KEY.name());
+    if let Some(message) = available.as_deref().and_then(paid_property_message) {
+        println!("{message}");
     }
     Ok(())
 }
@@ -143,9 +146,16 @@ fn use_resource_key(options: &mut PipelineOptions, resource_key: &str) {
 }
 // [example]
 
-/// Process one evidence set and print the key device properties. Returns
-/// `true` if any of them came back without a value.
-fn analyse_evidence(pipeline: &Arc<Pipeline>, label: &str, pairs: &[(&str, &str)]) -> Result<bool> {
+/// The message naming the properties in [`PAID_PROPERTIES`] that `available`,
+/// the properties the Resource Key returns, does not hold, with where to ask
+/// about a paid key. `None` when the key returns them all.
+fn paid_property_message(available: &[String]) -> Option<String> {
+    let missing = examples_shared::missing_properties(PAID_PROPERTIES, available);
+    examples_shared::paid_resource_key_message(&missing, CONTACT_US_URL)
+}
+
+/// Process one evidence set and print the key device properties.
+fn analyse_evidence(pipeline: &Arc<Pipeline>, label: &str, pairs: &[(&str, &str)]) -> Result<()> {
     let mut message = String::new();
     let _ = writeln!(message, "--- {label} ---");
     let _ = writeln!(message, "Input values:");
@@ -161,45 +171,38 @@ fn analyse_evidence(pipeline: &Arc<Pipeline>, label: &str, pairs: &[(&str, &str)
     data.process().context("cloud pipeline processing failed")?;
 
     let _ = writeln!(message, "Results:");
-    let mut any_value_missing = false;
     match data.get(DEVICE_DATA_KEY) {
         Some(device) => {
-            any_value_missing |= output_value("Mobile Device", &device.is_mobile(), &mut message);
-            any_value_missing |=
-                output_value("Hardware Vendor", &device.hardware_vendor(), &mut message);
-            any_value_missing |= output_value("Browser Name", &device.browser_name(), &mut message);
-            any_value_missing |=
-                output_value("Platform Name", &device.platform_name(), &mut message);
+            output_value("Mobile Device", &device.is_mobile(), &mut message);
+            output_value("Hardware Vendor", &device.hardware_vendor(), &mut message);
+            output_value("Browser Name", &device.browser_name(), &mut message);
+            output_value("Platform Name", &device.platform_name(), &mut message);
         }
         None => {
             let _ = writeln!(
                 message,
                 "\tNo device data was produced (the cloud request may have failed)."
             );
-            any_value_missing = true;
         }
     }
     let _ = writeln!(message);
     print!("{message}");
-    Ok(any_value_missing)
+    Ok(())
 }
 
 /// Append one typed property to the output, or the reason it has no value.
-/// Returns `true` when the property has no value.
 fn output_value<T: std::fmt::Display>(
     name: &str,
     value: &AspectPropertyValue<T>,
     message: &mut String,
-) -> bool {
+) {
     match value.value() {
         Ok(value) => {
             let _ = writeln!(message, "\t{name}: {value}");
-            false
         }
         Err(_) => {
             let reason = value.no_value_message().unwrap_or("No value");
             let _ = writeln!(message, "\t{name}: {reason}");
-            true
         }
     }
 }
@@ -250,6 +253,24 @@ mod tests {
             resource_key,
         })
         .expect("the cloud options file example should complete");
+    }
+
+    /// A free key, which does not return HardwareVendor, gets the line that
+    /// names it with the contact-us link. A key that returns it gets none.
+    #[test]
+    fn a_key_without_the_paid_property_gets_the_contact_us_link() {
+        let free = ["IsMobile", "BrowserName", "PlatformName"].map(String::from);
+        assert_eq!(
+            paid_property_message(&free).as_deref(),
+            Some(
+                "The Resource Key in use does not return HardwareVendor. It needs a \
+                 paid Resource Key. If yours is paid, add it on the configuration page. If it is free, contact us \
+                 about a paid one at \
+                 https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-options-file.rs&utm_term=paid-resource-key"
+            )
+        );
+        let paid = ["IsMobile", "hardwarevendor"].map(String::from);
+        assert_eq!(paid_property_message(&paid), None);
     }
 
     /// The options file names the cloud request engine and the Device
@@ -306,10 +327,9 @@ mod tests {
  * under their .NET names.
  *
  * For a desktop and a mobile User-Agent the example reads IsMobile,
- * HardwareVendor, BrowserName and PlatformName. If any property comes back
- * without a value, usually because the resource key does not include it, a
- * pricing message points to the configurator where a key with more
- * properties can be created.
+ * HardwareVendor, BrowserName and PlatformName. HardwareVendor is returned
+ * only with a paid Resource Key, so when the key in use does not grant it the
+ * example says so once, with a link to contact 51Degrees about a paid key.
  *
  * The resource key is read from the first command-line argument or the
  * `_51DEGREES_RESOURCE_KEY` environment variable. Without one the example

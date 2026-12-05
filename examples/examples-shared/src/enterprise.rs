@@ -20,14 +20,21 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! Name the properties an example asks for that the data file in use does
-//! not carry, and say where to ask about the Enterprise data file.
+//! Name the properties an example asks for that the data file or Resource
+//! Key in use does not give, and say where to ask about the Enterprise data
+//! file or a paid Resource Key.
 //!
 //! The on-premise examples run on the free data files and also ask for
 //! properties only the Enterprise data file has. Each example passes the
 //! property names its engine reports for the loaded data file, so a property
 //! the file does not carry is told apart from one the file carries but has no
 //! value for with the evidence given.
+//!
+//! The cloud examples run on a free Resource Key and also ask for properties
+//! only a paid Resource Key returns. Each passes the property names its cloud
+//! engine reports for the key, read with [`element_properties`].
+
+use fiftyone_pipeline_core::Pipeline;
 
 /// Printed in place of a value when the data file in use does not carry the
 /// property.
@@ -49,6 +56,31 @@ pub fn missing_properties<'a>(wanted: &[&'a str], available: &[String]) -> Vec<&
         .collect()
 }
 
+/// The names of the properties the element whose data key is
+/// `element_data_key` in `pipeline` can return, matched ignoring case. For a
+/// cloud engine these are the properties the Resource Key returns. `None`
+/// when an engine has not read them from the cloud, so an example says
+/// nothing about properties it cannot know about.
+pub fn element_properties(pipeline: &Pipeline, element_data_key: &str) -> Option<Vec<String>> {
+    let elements: Vec<_> = pipeline
+        .flow_elements()
+        .iter()
+        .filter(|element| element.data_key().eq_ignore_ascii_case(element_data_key))
+        .collect();
+    // Asking whether the properties are loaded is what makes a cloud engine
+    // read them, so it comes before reading the list.
+    if !elements.iter().all(|element| element.properties_loaded()) {
+        return None;
+    }
+    Some(
+        elements
+            .iter()
+            .flat_map(|element| element.properties().iter())
+            .map(|property| property.name.clone())
+            .collect(),
+    )
+}
+
 /// The message an example prints once when the data file in use does not
 /// carry some of the properties it asks for. It names them and gives
 /// `contact_url`, the example's own link for asking about a copy of the
@@ -57,16 +89,40 @@ pub fn enterprise_data_file_message(missing: &[&str], contact_url: &str) -> Opti
     if missing.is_empty() {
         return None;
     }
-    let need = if missing.len() == 1 {
+    Some(format!(
+        "The data file in use does not carry {}. {} the Enterprise data \
+         file. Contact us about getting a copy at {contact_url}",
+        join_names(missing),
+        need(missing)
+    ))
+}
+
+/// The message a cloud example prints once when the Resource Key in use does
+/// not return some of the properties it asks for. It names them and gives
+/// `contact_url`, the example's own link for asking about a paid Resource
+/// Key. `None` when nothing is missing.
+pub fn paid_resource_key_message(missing: &[&str], contact_url: &str) -> Option<String> {
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "The Resource Key in use does not return {}. {} a paid Resource Key. \
+         If yours is paid, add {} on the configuration page. If it is free, \
+         contact us about a paid one at {contact_url}",
+        join_names(missing),
+        need(missing),
+        if missing.len() == 1 { "it" } else { "them" }
+    ))
+}
+
+/// The start of the sentence that says what `missing` needs, `It needs` for
+/// one property and `They need` for more.
+fn need(missing: &[&str]) -> &'static str {
+    if missing.len() == 1 {
         "It needs"
     } else {
         "They need"
-    };
-    Some(format!(
-        "The data file in use does not carry {}. {need} the Enterprise data \
-         file. Contact us about getting a copy at {contact_url}",
-        join_names(missing)
-    ))
+    }
 }
 
 /// `names` as a list for a sentence, such as `A, B and C`.
@@ -81,6 +137,64 @@ fn join_names(names: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fiftyone_pipeline_core::{
+        EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, PropertyMetaData,
+        PropertyValueType,
+    };
+    use std::sync::Arc;
+
+    /// An element whose property list is known only once `loaded` is true,
+    /// as a cloud engine's is once it has read it from the cloud.
+    struct StubCloudElement {
+        loaded: bool,
+        filter: EvidenceKeyFilterWhitelist,
+        properties: Vec<PropertyMetaData>,
+    }
+
+    impl FlowElement for StubCloudElement {
+        fn process(&self, _data: &mut FlowData) -> fiftyone_pipeline_core::Result<()> {
+            Ok(())
+        }
+        fn data_key(&self) -> &str {
+            "stub"
+        }
+        fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+            &self.filter
+        }
+        fn properties(&self) -> &[PropertyMetaData] {
+            &self.properties
+        }
+        fn properties_loaded(&self) -> bool {
+            self.loaded
+        }
+    }
+
+    fn pipeline_with(loaded: bool) -> Arc<Pipeline> {
+        let element = StubCloudElement {
+            loaded,
+            filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+            properties: vec![PropertyMetaData::new(
+                "IsMobile",
+                "stub",
+                PropertyValueType::Bool,
+            )],
+        };
+        Pipeline::builder()
+            .add_element(Arc::new(element) as Arc<dyn FlowElement>)
+            .build()
+            .expect("the pipeline builds")
+    }
+
+    /// The properties are given once the element has read them, and not
+    /// before, so an example never names properties it cannot know about.
+    #[test]
+    fn element_properties_waits_for_the_list_to_be_read() {
+        assert_eq!(
+            element_properties(&pipeline_with(true), "STUB"),
+            Some(vec!["IsMobile".to_owned()])
+        );
+        assert_eq!(element_properties(&pipeline_with(false), "stub"), None);
+    }
 
     fn available() -> Vec<String> {
         vec!["IsMobile".to_owned(), "PlatformName".to_owned()]
@@ -114,5 +228,23 @@ mod tests {
         assert!(message.ends_with("https://x"));
         let one = enterprise_data_file_message(&["A"], "https://x").unwrap();
         assert!(one.contains("does not carry A. It needs"));
+    }
+
+    #[test]
+    fn nothing_missing_gives_no_paid_resource_key_message() {
+        assert_eq!(paid_resource_key_message(&[], "https://x"), None);
+    }
+
+    #[test]
+    fn the_paid_resource_key_message_names_each_property_and_the_link() {
+        let message = paid_resource_key_message(&["A", "B"], "https://x").unwrap();
+        assert_eq!(
+            message,
+            "The Resource Key in use does not return A and B. They need a paid \
+             Resource Key. If yours is paid, add them on the configuration page. If it is \
+             free, contact us about a paid one at https://x"
+        );
+        let one = paid_resource_key_message(&["A"], "https://x").unwrap();
+        assert!(one.contains("does not return A. It needs a paid Resource Key."));
     }
 }

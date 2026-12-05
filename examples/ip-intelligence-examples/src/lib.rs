@@ -25,11 +25,12 @@
 //! The example programs live under `src/bin`, each a self-contained binary.
 //! This library holds [`data_file_properties`] and [`ENTERPRISE_PROPERTIES`],
 //! which the on-premise examples use to say which properties need the
-//! Enterprise data file, [`write_data_file_warnings`], the standard lines
-//! about the data file in use that every on-premise example prints, and
-//! [`profile_arguments`], which reads the data-file path and the
-//! [`PROFILE_FLAG`] of the examples that let the person running them choose a
-//! faster profile.
+//! Enterprise data file, [`PAID_RESOURCE_KEY_PROPERTIES`], which the cloud
+//! examples use to say which properties need a paid Resource Key,
+//! [`write_data_file_warnings`], the standard lines about the data file in use
+//! that every on-premise example prints, and [`profile_arguments`], which
+//! reads the data-file path and the [`PROFILE_FLAG`] of the examples that let
+//! the person running them choose a faster profile.
 
 #![warn(missing_docs)]
 // A warning in a documentation example is an error, as everywhere else.
@@ -70,6 +71,19 @@ pub const ENTERPRISE_PROPERTIES: &[&str] = &[
     "CountryCodesGeographical",
     "CountryCodesPopulation",
     "Mcc",
+];
+
+/// Properties only a paid Resource Key returns, in the order the examples
+/// show them. The cloud examples ask for these, and say where to ask about a
+/// paid key when the key in use does not return them.
+pub const PAID_RESOURCE_KEY_PROPERTIES: &[&str] = &[
+    "Region",
+    "State",
+    "Town",
+    "Latitude",
+    "Longitude",
+    "AccuracyRadiusMin",
+    "TimeZoneOffset",
 ];
 
 /// The names of the properties the data file at `data_file` carries.
