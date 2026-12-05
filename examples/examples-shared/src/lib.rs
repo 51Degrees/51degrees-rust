@@ -59,6 +59,9 @@
 //! - [`missing_properties`] and [`enterprise_data_file_message`]. Name the
 //!   properties an example asks for that the data file in use does not carry,
 //!   and give the example's link for asking about the Enterprise data file.
+//! - [`element_properties`] and [`paid_resource_key_message`]. Name the
+//!   properties a cloud example asks for that the Resource Key in use does not
+//!   return, and give the example's link for asking about a paid Resource Key.
 //! - [`print_find_out_more`] and [`write_find_out_more`]. The "Find out more"
 //!   section that ends every example's output.
 //! - [`PerformanceResults`] and [`json_output_path`]. The results model the
@@ -94,7 +97,8 @@ pub use data_paths::{
 };
 pub use endpoint::{cloud_endpoint_from_env, CLOUD_ENDPOINT_ENV_VAR};
 pub use enterprise::{
-    enterprise_data_file_message, is_available, missing_properties, NEEDS_ENTERPRISE_DATA_FILE,
+    element_properties, enterprise_data_file_message, is_available, missing_properties,
+    paid_resource_key_message, NEEDS_ENTERPRISE_DATA_FILE,
 };
 pub use find_file::{
     find_file, find_file_from, MAX_DESCENT_DEPTH, MAX_DIRECTORIES_SCANNED, MAX_PARENT_LEVELS,

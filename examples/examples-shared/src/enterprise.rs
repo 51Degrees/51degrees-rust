@@ -20,14 +20,21 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! Name the properties an example asks for that the data file in use does
-//! not carry, and say where to ask about the Enterprise data file.
+//! Name the properties an example asks for that the data file or Resource
+//! Key in use does not give, and say where to ask about the Enterprise data
+//! file or a paid Resource Key.
 //!
 //! The on-premise examples run on the free data files and also ask for
 //! properties only the Enterprise data file has. Each example passes the
 //! property names its engine reports for the loaded data file, so a property
 //! the file does not carry is told apart from one the file carries but has no
 //! value for with the evidence given.
+//!
+//! The cloud examples run on a free Resource Key and also ask for properties
+//! only a paid Resource Key returns. Each passes the property names its cloud
+//! engine reports for the key, read with [`element_properties`].
+
+use fiftyone_pipeline_core::Pipeline;
 
 /// Printed in place of a value when the data file in use does not carry the
 /// property.
@@ -49,6 +56,21 @@ pub fn missing_properties<'a>(wanted: &[&'a str], available: &[String]) -> Vec<&
         .collect()
 }
 
+/// The names of the properties the element whose data key is
+/// `element_data_key` in `pipeline` can return, matched ignoring case. For a
+/// cloud engine these are the properties the Resource Key returns, once the
+/// engine has read them from the cloud, which it does as it builds or with
+/// its first request.
+pub fn element_properties(pipeline: &Pipeline, element_data_key: &str) -> Vec<String> {
+    pipeline
+        .flow_elements()
+        .iter()
+        .filter(|element| element.data_key().eq_ignore_ascii_case(element_data_key))
+        .flat_map(|element| element.properties().iter())
+        .map(|property| property.name.clone())
+        .collect()
+}
+
 /// The message an example prints once when the data file in use does not
 /// carry some of the properties it asks for. It names them and gives
 /// `contact_url`, the example's own link for asking about a copy of the
@@ -57,16 +79,40 @@ pub fn enterprise_data_file_message(missing: &[&str], contact_url: &str) -> Opti
     if missing.is_empty() {
         return None;
     }
-    let need = if missing.len() == 1 {
+    Some(format!(
+        "The data file in use does not carry {}. {} the Enterprise data \
+         file. Contact us about getting a copy at {contact_url}",
+        join_names(missing),
+        need(missing)
+    ))
+}
+
+/// The message a cloud example prints once when the Resource Key in use does
+/// not return some of the properties it asks for. It names them and gives
+/// `contact_url`, the example's own link for asking about a paid Resource
+/// Key. `None` when nothing is missing.
+pub fn paid_resource_key_message(missing: &[&str], contact_url: &str) -> Option<String> {
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "The Resource Key in use does not return {}. {} a paid Resource Key. \
+         If yours is paid, add {} on the configuration page. If it is free, \
+         contact us about a paid one at {contact_url}",
+        join_names(missing),
+        need(missing),
+        if missing.len() == 1 { "it" } else { "them" }
+    ))
+}
+
+/// The start of the sentence that says what `missing` needs, `It needs` for
+/// one property and `They need` for more.
+fn need(missing: &[&str]) -> &'static str {
+    if missing.len() == 1 {
         "It needs"
     } else {
         "They need"
-    };
-    Some(format!(
-        "The data file in use does not carry {}. {need} the Enterprise data \
-         file. Contact us about getting a copy at {contact_url}",
-        join_names(missing)
-    ))
+    }
 }
 
 /// `names` as a list for a sentence, such as `A, B and C`.
@@ -114,5 +160,23 @@ mod tests {
         assert!(message.ends_with("https://x"));
         let one = enterprise_data_file_message(&["A"], "https://x").unwrap();
         assert!(one.contains("does not carry A. It needs"));
+    }
+
+    #[test]
+    fn nothing_missing_gives_no_paid_resource_key_message() {
+        assert_eq!(paid_resource_key_message(&[], "https://x"), None);
+    }
+
+    #[test]
+    fn the_paid_resource_key_message_names_each_property_and_the_link() {
+        let message = paid_resource_key_message(&["A", "B"], "https://x").unwrap();
+        assert_eq!(
+            message,
+            "The Resource Key in use does not return A and B. They need a paid \
+             Resource Key. If yours is paid, add them on the configuration page. If it is \
+             free, contact us about a paid one at https://x"
+        );
+        let one = paid_resource_key_message(&["A"], "https://x").unwrap();
+        assert!(one.contains("does not return A. It needs a paid Resource Key."));
     }
 }

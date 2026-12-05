@@ -37,6 +37,11 @@ use fiftyone_ip_intelligence::{
 };
 use fiftyone_pipeline_core::{Evidence, Pipeline};
 
+use ip_intelligence_examples::PAID_RESOURCE_KEY_PROPERTIES;
+
+/// Where to ask about a paid Resource Key.
+const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-getting-started.rs&utm_term=paid-resource-key";
+
 /// The links the example's output ends with.
 const FIND_OUT_MORE: &[(&str, &str)] = &[
     ("IP Intelligence", "https://51degrees.com/ip-intelligence?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-getting-started.rs&utm_term=find-out-more"),
@@ -63,7 +68,8 @@ pub struct Options {
 // [example]
 /// The example logic: build a cloud IP-intelligence pipeline from a resource
 /// key, then analyse an IPv4 and an IPv6 address, printing the network and
-/// location properties for each.
+/// location properties for each. Finishes by naming the location properties
+/// the Resource Key does not return, with where to ask about a paid key.
 pub fn run(options: Options) -> Result<()> {
     // Build the cloud pipeline. This is the only crate an application needs to
     // depend on to talk to the 51Degrees cloud service. A console example never
@@ -83,9 +89,25 @@ pub fn run(options: Options) -> Result<()> {
     analyse_ip(&pipeline, "185.28.167.77")?;
     analyse_ip(&pipeline, "2001:4860:4860::8888")?;
 
+    // The properties the cloud engine can return are those the Resource Key
+    // grants, which it has read from the cloud by now. A free key does not
+    // grant the location properties.
+    let available = examples_shared::element_properties(&pipeline, IP_DATA_KEY.name());
+    if let Some(message) = paid_property_message(&available) {
+        println!("{message}");
+    }
+
     Ok(())
 }
 // [example]
+
+/// The message naming the properties in [`PAID_RESOURCE_KEY_PROPERTIES`] that
+/// `available`, the properties the Resource Key returns, does not hold, with
+/// where to ask about a paid key. `None` when the key returns them all.
+fn paid_property_message(available: &[String]) -> Option<String> {
+    let missing = examples_shared::missing_properties(PAID_RESOURCE_KEY_PROPERTIES, available);
+    examples_shared::paid_resource_key_message(&missing, CONTACT_US_URL)
+}
 
 /// Process a single IP address and print the IP-intelligence results.
 fn analyse_ip(pipeline: &Arc<Pipeline>, ip: &str) -> Result<()> {
@@ -227,6 +249,29 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A free key, which returns none of the paid properties, gets the line
+    /// that names them with the contact-us link. A key that returns them all
+    /// gets none.
+    #[test]
+    fn a_key_without_the_paid_properties_gets_the_contact_us_link() {
+        let free = ["RegisteredName", "RegisteredOwner", "RegisteredCountry"].map(String::from);
+        assert_eq!(
+            paid_property_message(&free).as_deref(),
+            Some(
+                "The Resource Key in use does not return Region, State, Town, Latitude, \
+                 Longitude, AccuracyRadiusMin and TimeZoneOffset. They need a paid \
+                 Resource Key. If yours is paid, add them on the configuration page. If it is free, contact us \
+                 about a paid one at \
+                 https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-getting-started.rs&utm_term=paid-resource-key"
+            )
+        );
+        let paid: Vec<String> = PAID_RESOURCE_KEY_PROPERTIES
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        assert_eq!(paid_property_message(&paid), None);
+    }
+
     /// The example runs end to end when a resource key is available. It is
     /// ignored by default so a plain `cargo test` stays green offline; supply a
     /// key and run with `--ignored` to exercise the live cloud path.
@@ -265,6 +310,9 @@ mod tests {
  * network properties (RegisteredName, RegisteredOwner, RegisteredCountry, the IP
  * range bounds) and the location properties (Country, CountryCode, CountryCode3,
  * Region, State, Town, Latitude, Longitude, AccuracyRadiusMin, TimeZoneOffset).
+ * The location properties from Region to TimeZoneOffset are returned only
+ * with a paid Resource Key. When the key in use does not grant them the
+ * example names them once, with a link to contact 51Degrees about a paid key.
  *
  * This is a console example, so it does not add the ShareUsageElement. A
  * production deployment should enable usage sharing so the data behind these
