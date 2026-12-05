@@ -112,7 +112,7 @@ pub async fn process_request(
     state: &FiftyOneState,
     captured: CapturedRequest,
 ) -> Result<FlowData, tokio::task::JoinError> {
-    process_then(state, captured, None, |flow_data, _| flow_data).await
+    process_then(state, captured, None, Vec::new(), |flow_data, _| flow_data).await
 }
 
 /// As [`process_request`], with the request's method, so the evidence carries
@@ -123,24 +123,29 @@ pub async fn process_request_with_method(
     captured: CapturedRequest,
     method: Method,
 ) -> Result<FlowData, tokio::task::JoinError> {
-    process_then(state, captured, Some(method), |flow_data, _| flow_data).await
+    process_then(state, captured, Some(method), Vec::new(), |flow_data, _| {
+        flow_data
+    })
+    .await
 }
 
-/// As [`process_request`], then pass the processed [`FlowData`] and the
-/// request view, carrying `method` when given, to `then` in the same blocking
-/// task and return its result. This returns `Err` when processing or `then`
+/// As [`process_request`], with each of `added` added to the evidence
+/// before processing, then pass the processed [`FlowData`] and the request
+/// view, carrying `method` when given, to `then` in the same blocking task
+/// and return its result. This returns `Err` when processing or `then`
 /// panics.
 pub(crate) async fn process_then<T, F>(
     state: &FiftyOneState,
     captured: CapturedRequest,
     method: Option<Method>,
+    added: Vec<(String, String)>,
     then: F,
 ) -> Result<T, tokio::task::JoinError>
 where
     F: FnOnce(FlowData, &AxumRequestData<'_>) -> T + Send + 'static,
     T: Send + 'static,
 {
-    process_unless_then(state, captured, method, |_, _| None, then).await
+    process_unless_then(state, captured, method, added, |_, _| None, then).await
 }
 
 /// As [`process_then`], except that `unless` is first given the flow data,
@@ -152,6 +157,7 @@ pub(crate) async fn process_unless_then<T, U, F>(
     state: &FiftyOneState,
     captured: CapturedRequest,
     method: Option<Method>,
+    added: Vec<(String, String)>,
     unless: U,
     then: F,
 ) -> Result<T, tokio::task::JoinError>
@@ -171,6 +177,9 @@ where
         }
         let evidence = build_evidence(&request, pipeline.evidence_key_filter());
         let mut flow_data = pipeline.create_flow_data_with(evidence);
+        for (key, value) in added {
+            flow_data.add_evidence(key, value);
+        }
         if let Some(answer) = unless(&flow_data, &request) {
             return answer;
         }
