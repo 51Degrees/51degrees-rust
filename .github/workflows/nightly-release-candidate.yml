@@ -23,7 +23,7 @@ jobs:
       common-ci-ref: ${{ inputs.common-ci-ref || '' }}
       # Proof only: test the proof branch, not rc.
       branch: tmp/workflow-parity-proof-dispatch
-      # The data files the tests read are fetched once, through
-      # ci/fetch-assets.ps1, and kept in the Actions cache for every entry.
+      # Each entry restores the data files the tests read from common-ci's one
+      # shared copy, through ci/fetch-assets.ps1, rather than downloading them.
       cache-assets: true
     secrets: inherit

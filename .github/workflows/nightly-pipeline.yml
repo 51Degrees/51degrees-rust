@@ -95,9 +95,9 @@ jobs:
       # Proof only: a push is a dry run.
       dryrun: ${{ github.event_name == 'push' || inputs.dryrun || false }}
       common-ci-ref: ${{ inputs.common-ci-ref || '' }}
-      # The data files the tests read are fetched once, through
-      # ci/fetch-assets.ps1, and kept in the Actions cache for every
-      # platform's build, rather than downloaded by each one.
+      # Each platform's build restores the data files the tests read from
+      # common-ci's one shared copy, through ci/fetch-assets.ps1, rather than
+      # downloading them.
       cache-assets: true
       skip-compare-performance: true
       # The native sources are compiled from scratch on every platform,
