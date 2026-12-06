@@ -53,6 +53,9 @@ const EVIDENCE_KEYS: &str = r#"["header.user-agent","query.user-agent","server.c
 /// A scrambled script's answer name, as a browser sends it back.
 const ANSWER_NAME: &str = "51D_q7Hx2b";
 
+/// A second made-up answer name, sent as a cookie.
+const SECOND_ANSWER_NAME: &str = "51D_W4tL8n";
+
 /// The answers a browser sends, in the compressed form.
 const ANSWERS: &str = "3z|eJzLSM3JyQcABiwCFQ";
 
@@ -243,7 +246,7 @@ fn every_iteration_reaches_the_cloud_with_the_session_sequence_and_answers() {
     // the script posts and in the cookie the browser tests write, with the
     // session id and sequence the script was given.
     let callback = Request {
-        cookies: pairs(&[(ANSWER_NAME, ANSWERS), ("51D_BrowserTests", ANSWERS)]),
+        cookies: pairs(&[(ANSWER_NAME, ANSWERS), (SECOND_ANSWER_NAME, ANSWERS)]),
         query: pairs(&[
             ("client-ip", "203.0.113.7"),
             ("ja4", "t13d1516h2_8daaf6152771_02713d6af862"),
@@ -269,7 +272,7 @@ fn every_iteration_reaches_the_cloud_with_the_session_sequence_and_answers() {
         "the browser's answers reach the cloud: {second:?}"
     );
     assert_eq!(
-        field(&second, "51D_BrowserTests"),
+        field(&second, SECOND_ANSWER_NAME),
         Some(ANSWERS),
         "the answers cookie reaches the cloud: {second:?}"
     );
@@ -367,7 +370,7 @@ fn a_response_cache_still_serves_a_request_with_no_session() {
 #[test]
 fn a_response_cache_never_keeps_the_browser_tests_or_a_sealed_value() {
     for answer in [
-        r#"{"device":{},"browserderived":{"browsertestsjavascript":"run()"}}"#,
+        r#"{"device":{},"browserderived":{"k2mz9pjavascript":"run()"}}"#,
         r#"{"device":{},"derived":{"humanconfidence":"sealed","humanconfidencesource":"Active"}}"#,
     ] {
         let cloud = Arc::new(Cloud {

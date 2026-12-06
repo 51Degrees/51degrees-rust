@@ -1046,6 +1046,7 @@ dependencies = [
  "fiftyone-pipeline-engines",
  "fiftyone-pipeline-engines-fiftyone",
  "log",
+ "serde_json",
 ]
 
 [[package]]
