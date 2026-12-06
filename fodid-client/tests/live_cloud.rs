@@ -343,38 +343,53 @@ fn create(resource_key: &str, usage: &str) -> serde_json::Value {
     serde_json::from_str(&body).expect("the cloud json response should be JSON")
 }
 
-/// Whether `response` hands out the browser tests, being a non-empty
-/// `browserderived.BrowserTestsJavaScript`, matched in any case.
+/// True if `response` hands out the browser tests. That means a non-empty
+/// Property of `browserderived` that the response's `javascriptProperties`
+/// lists, in any letter case. If the response has no `javascriptProperties`,
+/// any non-empty Property of `browserderived` will do. The check names no
+/// browser test.
 fn handed_browser_tests(response: &serde_json::Value) -> bool {
-    response
-        .as_object()
-        .into_iter()
-        .flatten()
+    let Some(root) = response.as_object() else {
+        return false;
+    };
+    let listed: Option<Vec<&str>> = root
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("javascriptProperties"))
+        .and_then(|(_, list)| list.as_array())
+        .map(|list| list.iter().filter_map(serde_json::Value::as_str).collect());
+    root.iter()
         .filter(|(element, _)| element.eq_ignore_ascii_case("browserderived"))
         .filter_map(|(_, element)| element.as_object())
         .flatten()
+        .filter(|(name, _)| !name.to_ascii_lowercase().ends_with("nullreason"))
         .any(|(name, value)| {
-            name.eq_ignore_ascii_case("browsertestsjavascript")
-                && value
-                    .as_str()
-                    .is_some_and(|script| !script.trim().is_empty())
+            let path = format!("browserderived.{name}");
+            value.as_str().is_some_and(|script| !script.is_empty())
+                && listed.as_ref().is_none_or(|listed| {
+                    listed.iter().any(|entry| entry.eq_ignore_ascii_case(&path))
+                })
         })
 }
 
 #[test]
 fn the_browser_tests_are_handed_out_where_their_script_is_present() {
     for (body, handed) in [
+        (r#"{"browserderived":{"q7hx2bjavascript":"run()"}}"#, true),
+        (r#"{"BrowserDerived":{"Q7Hx2bJavaScript":"run()"}}"#, true),
         (
-            r#"{"browserderived":{"browsertestsjavascript":"run()"}}"#,
+            r#"{"browserderived":{"k2mz9p":"","q7hx2bjavascript":"run()"},
+                "javascriptProperties":["BrowserDerived.Q7Hx2bJavaScript"]}"#,
             true,
         ),
         (
-            r#"{"BrowserDerived":{"BrowserTestsJavaScript":"run()"}}"#,
-            true,
+            r#"{"browserderived":{"w4tlabel":"x"},
+                "javascriptProperties":["browserderived.q7hx2bjavascript"]}"#,
+            false,
         ),
-        (r#"{"browserderived":{"browsertestsjavascript":""}}"#, false),
+        (r#"{"browserderived":{"q7hx2bjavascript":""}}"#, false),
+        (r#"{"browserderived":{"q7hx2bjavascript":null}}"#, false),
         (
-            r#"{"browserderived":{"browsertestsjavascript":null}}"#,
+            r#"{"browserderived":{"q7hx2bjavascript":null,"q7hx2bjavascriptnullreason":"off"}}"#,
             false,
         ),
         (r#"{"fodid":{"idprobglobal":"x"}}"#, false),
