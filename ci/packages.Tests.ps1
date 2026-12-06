@@ -675,6 +675,27 @@ Describe 'ci/check-version-bump.ps1' {
         }
     }
 
+    It 'works out the plan itself when run as common-ci runs it, with a version and no plan' {
+        git -C $script:Repo tag 'fodid/4.6.0'
+        try {
+            Add-Change $script:Repo @('fodid/src/lib.rs')
+            $registry = New-Registry
+            $registry['fodid'] = New-CrateRecord '4.5.18' -Yanked '4.6.0'
+            $lines = [Collections.Generic.List[string]]::new()
+            $failure = $null
+            try {
+                & $script:Script -RepoName $script:Repo -Version '4.6.1' -Registry $registry |
+                    ForEach-Object { $lines.Add("$_") }
+            } catch {
+                $failure = "$_"
+            }
+            $lines -join "`n" | Should -BeLike '*fodid 4.6.1 moves from 4.5, the major and minor of 4.5.18*'
+            $failure | Should -BeLike '*fodid 4.6.1 against crates.io*'
+        } finally {
+            git -C $script:Repo tag -d 'fodid/4.6.0'
+        }
+    }
+
     It 'stops when the crates on crates.io do not share one major and minor number' {
         $registry = New-Registry
         $registry['fiftyone-caching'] = New-CrateRecord '4.6.3'
