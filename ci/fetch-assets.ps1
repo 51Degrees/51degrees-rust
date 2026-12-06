@@ -10,6 +10,7 @@ $ErrorActionPreference = "Stop"
 $data = "$PSScriptRoot/../cxx/data"
 $assets = [ordered]@{
     '51Degrees-LiteV4.1.hash'      = 'device-detection'
+    '20000 Evidence Records.yml'   = 'device-detection'
     '51Degrees-IPIV4AsnIpiV41.ipi' = 'ip-intelligence'
 }
 

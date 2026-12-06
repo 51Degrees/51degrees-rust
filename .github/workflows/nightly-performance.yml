@@ -1,256 +1,69 @@
 name: Nightly Performance
 
-# Runs the on-premise performance examples against this checkout's crates. Each
-# example writes its results JSON, the shared
-# steps/publish-performance-results.ps1 validates it and puts it at
-# results_<name>.json, and the shared steps/compare-performance.ps1 charts it on
-# the documentation performance graphs. The Rust on-premise engines call the C
-# libraries in the cxx submodule through FFI, so the figures track native
-# performance.
-#
-# This mirrors the per-language performance steps in common-ci's nightly
-# workflows. It is kept self-contained here (rather than calling the shared
-# reusable workflow) until the repository joins the shared nightly orchestration
-# on GitHub. The comparison step needs historic results from earlier runs, so it
-# is best-effort and only produces graphs once a run history exists.
-
+# Runs the on-premise performance examples on rc, on the entry in
+# ci/options.json that runs them, and draws the documentation performance
+# graphs from their results, through common-ci's shared workflow.
+# ci/run-performance-tests.ps1 runs the examples. The Rust on-premise engines
+# call the C libraries in the cxx submodule, so the figures track native
+# performance. See common-ci .github/workflows/nightly-performance.yml.
 on:
-  schedule:
-    # 22:50 UTC daily, among the other APIs' nightly performance runs.
-    - cron: '50 22 * * *'
   workflow_dispatch:
     inputs:
-      branch:
-        type: string
-        description: "Branch to test (default: rc, the next release)"
-        default: ''
       dryrun:
+        description: 'Draw the graphs without pushing them'
         type: boolean
         default: false
       common-ci-ref:
         type: string
-        description: "common-ci branch/tag/sha to use (default: main)"
         default: ''
-      cxx-ref:
-        type: string
-        description: "51degrees-cxx branch/tag/sha to use (default: the commit the cxx submodule records)"
-        default: ''
-
-env:
-  # Fail the build on any compiler or rustdoc warning.
-  RUSTFLAGS: -D warnings
-  RUSTDOCFLAGS: -D warnings
-  # Make every C compiler warning in the -sys crates' build scripts an error.
-  _51DEGREES_WARNINGS_AS_ERRORS: 'true'
+  # 22:50 UTC daily, among the other APIs' nightly performance runs.
+  schedule:
+    - cron: '50 22 * * *'
 
 jobs:
-  performance:
+  Performance:
+    name: Nightly Performance
+    uses: 51Degrees/common-ci/.github/workflows/nightly-performance.yml@main
+    with:
+      repo-name: ${{ github.event.repository.name }}
+      org-name: ${{ github.event.repository.owner.login }}
+      dryrun: ${{ inputs.dryrun || false }}
+      common-ci-ref: ${{ inputs.common-ci-ref || '' }}
+      cache-assets: true
+    secrets: inherit
+
+  # The performance test of the JavaScript builder's minification, which the
+  # specification requires (javascript-builder.md, "Performance tests MUST be
+  # in place to verify the performance impact of this feature"). It fails when
+  # minifying adds more than its budget to a render, in release. It is a job of
+  # its own, so its result and the night's graphs do not hold each other up. It
+  # reads no data file. Its tests use the fodid crate, which compiles in the
+  # OWID source that ci/copy-owid-source.ps1 copies from the owid-rust
+  # submodule into fodid/src/owid, which git ignores, so the copy comes first.
+  Minification:
+    name: Minification performance test
     runs-on: ubuntu-latest
-    # The publish step commits the rendered graphs to the gh-images branch, which
-    # needs write access to repository contents. The comparison step also lists
-    # this repository's prior performance-result artifacts to chart the trend,
-    # which needs actions:read (gh api .../actions/artifacts returns 403
-    # otherwise). An explicit permissions block defaults everything else to none,
-    # so both must be named.
     permissions:
-      contents: write
-      actions: read
+      contents: read
     env:
-      # The data files the performance examples read, one per line. The
-      # download and the check below both take this list, so they cannot
-      # drift apart.
-      _51DEGREES_DATA_FILES: |
-        51degrees-rust/cxx/data/device-detection/51Degrees-LiteV4.1.hash
-        51degrees-rust/cxx/data/device-detection/20000 Evidence Records.yml
-        51degrees-rust/cxx/data/ip-intelligence/51Degrees-IPIV4AsnIpiV41.ipi
+      RUSTFLAGS: -D warnings
+      RUSTDOCFLAGS: -D warnings
+      _51DEGREES_WARNINGS_AS_ERRORS: 'true'
     steps:
-      # 1. The Rust workspace, checked out into a subdirectory named after the
-      #    repository so the common-ci script's -RepoName convention matches the
-      #    other languages.
       - name: Checkout workspace
         uses: actions/checkout@v7
         with:
-          path: 51degrees-rust
-          # rc, the next release, unless a run by hand names another branch.
-          ref: ${{ inputs.branch || 'rc' }}
+          ref: rc
           submodules: recursive
-          # The adapter versions the crates from the release tags.
-          fetch-depth: 0
-
-      # 2. common-ci, checked out for the shared steps that publish and compare
-      #    the results (steps/publish-performance-results.ps1 and
-      #    steps/compare-performance.ps1). The Rust performance adapter lives in
-      #    this repo at ci/run-performance-tests.ps1 (see
-      #    ci/missing-ci-scripts.md), because it serves only this repository.
-      - name: Checkout common-ci
-        uses: actions/checkout@v7
-        with:
-          repository: 51Degrees/common-ci
-          path: common-ci
-          ref: ${{ inputs.common-ci-ref }}
-
-      # 3. A cxx-ref given by hand moves the C sources, and the data repository
-      #    they carry at cxx/data, to that branch, tag or commit.
-      - name: Move the C sources to the cxx-ref given
-        shell: bash
-        env:
-          _51DEGREES_CXX_REF: ${{ inputs.cxx-ref }}
-        run: |
-          if [ -n "$_51DEGREES_CXX_REF" ]; then
-            git -C 51degrees-rust/cxx fetch origin "$_51DEGREES_CXX_REF"
-            git -C 51degrees-rust/cxx checkout --detach FETCH_HEAD
-            git -C 51degrees-rust/cxx submodule update --init --recursive
-          fi
-
-      # 4. The data repository holds a link for each data file rather than the
-      #    file. As in pull-request.yml, nothing here follows those links. The
-      #    Lite Hash file and the evidence the Device Detection example reads,
-      #    and the ASN file the IP Intelligence example reads, come from the
-      #    one shared copy of the assets that common-ci's Nightly Shared
-      #    Assets workflow downloads each day.
-      - name: Put the fetched data files in place
-        uses: ./51degrees-rust/.github/actions/fetched-data-files
-        with:
-          root: 51degrees-rust
-
-      # 5. Point the examples at the Lite and ASN data files in the data
-      #    repository. A data file that is missing fails the job here.
-      - name: Configure data files
-        shell: bash
-        run: |
-          echo "_51DEGREES_DD_PATH=${GITHUB_WORKSPACE}/51degrees-rust/cxx/data/device-detection/51Degrees-LiteV4.1.hash" >> "$GITHUB_ENV"
-          echo "_51DEGREES_IPI_PATH=${GITHUB_WORKSPACE}/51degrees-rust/cxx/data/ip-intelligence/51Degrees-IPIV4AsnIpiV41.ipi" >> "$GITHUB_ENV"
-          while IFS= read -r file; do
-            if [ -n "$file" ] && [ ! -f "$file" ]; then
-              echo "::error::$file is missing, so the performance examples cannot run"
-              exit 1
-            fi
-          done <<< "$_51DEGREES_DATA_FILES"
-
-      - name: Install CMake
-        uses: lukka/get-cmake@latest
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: 51degrees-rust
-
-      # 6. Run the performance examples against this checkout's crates and
-      #    publish each results_<name>.json under
-      #    51degrees-rust/test-results/performance-summary through the shared step.
-      - name: Run performance and write results
-        shell: pwsh
-        run: ./51degrees-rust/ci/run-performance-tests.ps1 -RepoName 51degrees-rust
-
-      - name: Upload Performance Results Artifact
-        id: upload-results
-        uses: actions/upload-artifact@v6
-        with:
-          name: performance_results-publish-rust
-          path: 51degrees-rust/test-results/performance-summary/results_*.json
-
-      # 7. The performance test of the JavaScript builder's minification, which
-      #    the specification requires (javascript-builder.md, "Performance
-      #    tests MUST be in place to verify the performance impact of this
-      #    feature"). It fails when minifying adds more than its budget to a
-      #    render, in release. It runs before the comparison, because the
-      #    comparison switches this checkout to the images branch and removes
-      #    every file from it, Cargo.toml included. It runs after a failed step
-      #    too, so that failure does not hide this one, and the comparison runs
-      #    whatever this test's result, so its failure costs none of the
-      #    night's graphs. It reads no data file. Its tests use the fodid
-      #    crate, which compiles in the OWID source that
-      #    ci/copy-owid-source.ps1 copies from the owid-rust submodule into
-      #    fodid/src/owid, which git ignores, so the copy comes first.
       - name: Copy the OWID source into fodid
-        if: ${{ !cancelled() }}
         shell: pwsh
-        working-directory: 51degrees-rust
         run: ./ci/copy-owid-source.ps1
 
       - name: Minification performance test
-        if: ${{ !cancelled() }}
         shell: pwsh
-        working-directory: 51degrees-rust
         run: cargo test --release -p fiftyone-javascript-builder --test performance -- --ignored --nocapture
-
-      # 8. Compare against historic figures and render the graphs, then publish
-      #    them. `-Publish` makes the shared step render the PNG graphs and, for
-      #    rc, commit them to the `gh-images` branch, which `-ImagesBranch`
-      #    names (other branches use a `perf-images/<branch>` prefix). The documentation benchmarks page
-      #    embeds those images by raw URL, so without `-Publish` the Rust graphs
-      #    never appear. `-DryRun` still renders and commits the graphs locally
-      #    (so the full render path is exercised) but suppresses the final
-      #    `git push`, so a manually dispatched dry run leaves nothing outside
-      #    this CI job. The `dryrun` input is empty on scheduled runs, which
-      #    parse to `false`, so the nightly cron always publishes.
-      #
-      #    This step is allowed to fail the job. The shared
-      #    compare-performance.ps1 exits 0 when it succeeds (including the benign
-      #    "not enough history yet" case) and non-zero otherwise, whether that is
-      #    a genuine performance regression or an infrastructure failure such as
-      #    an inability to switch to the images branch. Neither should be
-      #    silently swallowed, so `continue-on-error` is false. It runs when
-      #    the night's figures were written and uploaded, whatever the
-      #    minification test above did.
-      - name: Compare performance and render graphs
-        if: ${{ !cancelled() && steps.upload-results.outcome == 'success' }}
-        continue-on-error: false
-        shell: pwsh
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          _51DEGREES_BRANCH: ${{ inputs.branch || 'rc' }}
-          # rc's graphs are the ones the documentation shows. Any other
-          # branch's go to perf-images/<branch>.
-          _51DEGREES_IMAGES_BRANCH: ${{ (inputs.branch || 'rc') == 'rc' && 'gh-images' || '' }}
-        run: |
-          # The dryrun input is only set on manual dispatch; default it to
-          # false so scheduled runs publish normally.
-          $DryRun = [bool]::Parse( "${{ inputs.dryrun || 'false' }}" )
-          # Committing the rendered graphs onto the gh-images branch needs a git
-          # identity, which a bare runner checkout does not configure; use the
-          # github-actions bot identity so the commit succeeds.
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # The comparison step reads the current results from the working
-          # directory, so copy them up from the summary folder it was told to
-          # write to.
-          Copy-Item 51degrees-rust/test-results/performance-summary/results_*.json . -Force
-          $options = @(
-            @{ Name = "DeviceDetection-OnPremise"; RunPerformance = $true },
-            @{ Name = "IpIntelligence-OnPremise";  RunPerformance = $true }
-          )
-          ./common-ci/steps/compare-performance.ps1 `
-            -RepoName '51degrees-rust' `
-            -OrgName '51Degrees' `
-            -AllOptions $options `
-            -Branch $env:_51DEGREES_BRANCH `
-            -ImagesBranch $env:_51DEGREES_IMAGES_BRANCH `
-            -DryRun $DryRun `
-            -Publish
-
-      # Runs even when the compare step failed. That upload is the only source
-      # of future baselines, so skipping it on a failing compare would drop the
-      # run's own figure out of history and wedge the trend (see below).
-      - name: Escape Branch Name
-        id: escape_branch
-        if: always()
-        shell: pwsh
-        env:
-          _51DEGREES_BRANCH: ${{ inputs.branch || 'rc' }}
-        run: '"name=" + ($env:_51DEGREES_BRANCH -replace ''[":<>|*?/\\\r\n]'', ''-'') | Out-File $env:GITHUB_OUTPUT -Append'
-
-      # Runs even when the compare step failed (see above), but not on a dry
-      # run: this artifact is the performance history, and a dry run must leave
-      # nothing outside its own CI job, so it must not inject a figure here.
-      - name: Upload Graphed Performance Results
-        if: always() && github.event.inputs.dryrun != 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: publish_performance_results@${{ steps.escape_branch.outputs.name }}
-          path: ${{ github.workspace }}/results_*.json
-          if-no-files-found: ignore
-          include-hidden-files: true
