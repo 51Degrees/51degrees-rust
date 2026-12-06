@@ -19,6 +19,15 @@ Write-Output "::group::Check out the cxx submodule"
 git -C $RepoName submodule update --init --recursive
 Write-Output "::endgroup::"
 
+# The fodid crate compiles in the OWID source from the owid-rust submodule,
+# which git ignores once copied, so it is put in place here. Every common-ci
+# stage that compiles the workspace runs this script first, apart from Build,
+# where build-package.ps1 copies it. Its Test stage starts from a fresh clone
+# and runs nothing else that copies it.
+Write-Output "::group::Copy the OWID source into fodid"
+& "$PSScriptRoot/copy-owid-source.ps1" -RepoRoot (Resolve-Path $RepoName).Path
+Write-Output "::endgroup::"
+
 # The data files the tests read are not needed here. common-ci's Pre Build
 # runs this script before any are fetched, and fetch-assets.ps1, which the
 # test stages run first, stops the build when one is missing.
