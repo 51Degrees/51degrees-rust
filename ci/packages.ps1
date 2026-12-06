@@ -4,10 +4,12 @@
 # version, and adds what is particular to the crates here.
 #
 # common-ci is found in the folder common-ci inside this repository, where
-# the workflows check it out, then in a checkout of common-ci beside this
-# repository.
+# the workflows check it out, then around this repository, where common-ci's
+# own workflows run its scripts with this repository checked out inside it,
+# then in a checkout of common-ci beside this repository.
 $releasePlan = @(
     (Join-Path $PSScriptRoot '..' 'common-ci'),
+    (Join-Path $PSScriptRoot '..' '..'),
     (Join-Path $PSScriptRoot '..' '..' 'common-ci')) |
     ForEach-Object { Join-Path $_ 'steps' 'release-plan.ps1' } |
     Where-Object { Test-Path $_ } |
