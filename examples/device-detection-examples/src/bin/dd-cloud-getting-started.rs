@@ -44,14 +44,11 @@ const FIND_OUT_MORE: &[(&str, &str)] = &[
     ("Documentation", "https://51degrees.com/documentation/index.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-getting-started.rs&utm_term=find-out-more"),
 ];
 
-/// The pricing message printed when one of the requested properties came back
-/// without a value, which usually means the resource key does not include that
-/// property.
-const PRICING_MESSAGE: &str =
-    "Some values were not present in the results. This is usually because the \
-     resource key in use does not include the property. A resource key that \
-     includes all the properties used by this example can be created at \
-     https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-getting-started.rs&utm_term=pricing-message.";
+/// Where to ask about a paid Resource Key.
+const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-getting-started.rs&utm_term=paid-resource-key";
+
+/// The properties the example asks for that only a paid Resource Key returns.
+const PAID_PROPERTIES: &[&str] = &["HardwareVendor"];
 
 /// Options the example runs with. Keeping the inputs in one struct lets `main`
 /// and the test feed the same `run` entry point.
@@ -71,7 +68,9 @@ pub struct ExampleOptions {
 /// representative sample evidence (a desktop and a mobile User-Agent, a full UACH
 /// header set, and a high-entropy client-hints blob) through it, printing the
 /// strongly-typed `IsMobile`, `HardwareVendor`, `BrowserName` and `PlatformName`
-/// results for each with explicit no-value handling.
+/// results for each with explicit no-value handling. Finishes by naming the
+/// properties the Resource Key does not return, with where to ask about a paid
+/// key.
 pub fn run(options: ExampleOptions) -> Result<()> {
     // Build the cloud pipeline. Usage sharing is off because this is a console
     // example, whose evidence 51Degrees already holds. In normal operation
@@ -85,10 +84,6 @@ pub fn run(options: ExampleOptions) -> Result<()> {
         .build()
         .context("failed to build the cloud device-detection pipeline")?;
 
-    // Track whether any requested property came back without a value, so the
-    // pricing message can be shown once at the end.
-    let mut any_value_missing = false;
-
     // Run each representative evidence set through the pipeline. The shared
     // sample set covers the desktop, mobile, UACH and high-entropy paths.
     for (label, pairs) in examples_shared::evidence::all_sample_evidence() {
@@ -97,22 +92,31 @@ pub fn run(options: ExampleOptions) -> Result<()> {
         if pairs.iter().all(|(key, _)| key.contains("client-ip")) {
             continue;
         }
-        any_value_missing |= analyse_evidence(&pipeline, label, &pairs)?;
+        analyse_evidence(&pipeline, label, &pairs)?;
     }
 
-    if any_value_missing {
-        println!("{PRICING_MESSAGE}");
+    // The properties the cloud engine can return are those the Resource Key
+    // grants, which it has read from the cloud by now. A free key does not
+    // grant HardwareVendor.
+    let available = examples_shared::element_properties(&pipeline, DEVICE_DATA_KEY.name());
+    if let Some(message) = available.as_deref().and_then(paid_property_message) {
+        println!("{message}");
     }
 
     Ok(())
 }
 // [example]
 
+/// The message naming the properties in [`PAID_PROPERTIES`] that `available`,
+/// the properties the Resource Key returns, does not hold, with where to ask
+/// about a paid key. `None` when the key returns them all.
+fn paid_property_message(available: &[String]) -> Option<String> {
+    let missing = examples_shared::missing_properties(PAID_PROPERTIES, available);
+    examples_shared::paid_resource_key_message(&missing, CONTACT_US_URL)
+}
+
 /// Process one evidence set and print the key device properties.
-///
-/// Returns `true` if any of the four properties came back without a value, which
-/// the caller accumulates to decide whether to print the pricing message.
-fn analyse_evidence(pipeline: &Arc<Pipeline>, label: &str, pairs: &[(&str, &str)]) -> Result<bool> {
+fn analyse_evidence(pipeline: &Arc<Pipeline>, label: &str, pairs: &[(&str, &str)]) -> Result<()> {
     // Echo the inputs so the output is self-explanatory.
     let mut message = String::new();
     let _ = writeln!(message, "--- {label} ---");
@@ -136,52 +140,46 @@ fn analyse_evidence(pipeline: &Arc<Pipeline>, label: &str, pairs: &[(&str, &str)
     // rather than unwrapping.
     let mut message = String::new();
     let _ = writeln!(message, "Results:");
-    let mut any_value_missing = false;
     match data.get(DEVICE_DATA_KEY) {
         Some(device) => {
             // Each accessor returns an AspectPropertyValue, the no-value-aware
             // wrapper the typed getters use. `output_value` prints either the
             // value or the no-value explanation.
-            any_value_missing |= output_value("Mobile Device", &device.is_mobile(), &mut message);
-            any_value_missing |=
-                output_value("Hardware Vendor", &device.hardware_vendor(), &mut message);
-            any_value_missing |= output_value("Browser Name", &device.browser_name(), &mut message);
-            any_value_missing |=
-                output_value("Platform Name", &device.platform_name(), &mut message);
+            output_value("Mobile Device", &device.is_mobile(), &mut message);
+            output_value("Hardware Vendor", &device.hardware_vendor(), &mut message);
+            output_value("Browser Name", &device.browser_name(), &mut message);
+            output_value("Platform Name", &device.platform_name(), &mut message);
         }
         None => {
             let _ = writeln!(
                 message,
                 "\tNo device data was produced (the cloud request may have failed)."
             );
-            any_value_missing = true;
         }
     }
     let _ = writeln!(message);
     print!("{message}");
 
-    Ok(any_value_missing)
+    Ok(())
 }
 
 /// Append one typed property to the output, handling the no-value case.
 ///
 /// An [`AspectPropertyValue`] behaves like a nullable type: accessing the value
 /// of a no-value instance is an error, so the no-value message is printed
-/// instead. Returns `true` when the property has no value.
+/// instead.
 fn output_value<T: std::fmt::Display>(
     name: &str,
     value: &AspectPropertyValue<T>,
     message: &mut String,
-) -> bool {
+) {
     match value.value() {
         Ok(value) => {
             let _ = writeln!(message, "\t{name}: {value}");
-            false
         }
         Err(_) => {
             let reason = value.no_value_message().unwrap_or("No value");
             let _ = writeln!(message, "\t{name}: {reason}");
-            true
         }
     }
 }
@@ -222,6 +220,24 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A free key, which does not return HardwareVendor, gets the line that
+    /// names it with the contact-us link. A key that returns it gets none.
+    #[test]
+    fn a_key_without_the_paid_property_gets_the_contact_us_link() {
+        let free = ["IsMobile", "BrowserName", "PlatformName"].map(String::from);
+        assert_eq!(
+            paid_property_message(&free).as_deref(),
+            Some(
+                "The Resource Key in use does not return HardwareVendor. It needs a \
+                 paid Resource Key. If yours is paid, add it on the configuration page. If it is free, contact us \
+                 about a paid one at \
+                 https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-getting-started.rs&utm_term=paid-resource-key"
+            )
+        );
+        let paid = ["IsMobile", "hardwarevendor"].map(String::from);
+        assert_eq!(paid_property_message(&paid), None);
+    }
+
     /// Run the example end to end against the live cloud.
     ///
     /// This is ignored by default so a plain `cargo test` stays green offline.
@@ -251,10 +267,10 @@ mod tests {
  * The example builds a cloud pipeline from a resource key with the convenience
  * `DeviceDetectionPipelineBuilder::cloud(resource_key)`. The builder assembles a
  * `CloudRequestEngine` (which makes one HTTP call per flow data to the 51Degrees
- * cloud) followed by a `DeviceDetectionCloudEngine` (which turns the cloud's JSON
- * response into the shared `DeviceData` result). Because the result type and key
- * are identical to the on-premise engine, the result-reading code below is the
- * same whichever deployment produced it.
+ * cloud) and a `DeviceDetectionCloudEngine` (which turns the cloud's JSON
+ * response into the shared `DeviceData` result). The result type and key match the
+ * on-premise engine, so the code below that reads the result is the same
+ * for either deployment.
  *
  * For each representative evidence set (a desktop User-Agent, a mobile
  * User-Agent, a full User-Agent Client Hints header set, and a base64
@@ -270,9 +286,9 @@ mod tests {
  * Each accessor returns an `AspectPropertyValue<T>`, the no-value-aware wrapper
  * the typed getters use. Rather than assuming a value is present, the example
  * prints the value when one is available and the engine's no-value explanation
- * when it is not. If any property is left without a value (usually because the
- * resource key does not grant it) a pricing message is printed once, pointing to
- * the configurator where a key with more properties can be created.
+ * when it is not. HardwareVendor is returned only with a paid Resource Key, so
+ * when the key in use does not grant it the example says so once, with a link
+ * to contact 51Degrees about a paid key.
  *
  * Usage sharing is turned off with `.share_usage(false)`, because this is a
  * console example. In normal operation leave it on, which is the builder's
