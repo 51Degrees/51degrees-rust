@@ -21,6 +21,8 @@ jobs:
       repo-name: ${{ github.event.repository.name }}
       org-name: ${{ github.event.repository.owner.login }}
       common-ci-ref: ${{ inputs.common-ci-ref || '' }}
+      # Proof only: test the proof branch, not rc.
+      branch: tmp/workflow-parity-proof
       # The data files the tests read are fetched once, through
       # ci/fetch-assets.ps1, and kept in the Actions cache for every entry.
       cache-assets: true

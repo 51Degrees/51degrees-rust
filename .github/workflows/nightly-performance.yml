@@ -29,6 +29,8 @@ jobs:
       org-name: ${{ github.event.repository.owner.login }}
       dryrun: ${{ inputs.dryrun || false }}
       common-ci-ref: ${{ inputs.common-ci-ref || '' }}
+      # Proof only: test the proof branch, not rc.
+      branch: tmp/workflow-parity-proof
       cache-assets: true
     secrets: inherit
 
