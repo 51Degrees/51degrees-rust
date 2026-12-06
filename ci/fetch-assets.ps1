@@ -18,3 +18,14 @@ $assets = [ordered]@{
 foreach ($asset in $assets.Keys) {
     Copy-Item -LiteralPath "assets/$asset" -Destination "$data/$($assets[$asset])"
 }
+
+# Nothing downloads the data files and the tests skip without them, so a
+# missing one stops the build here. common-ci runs this script before
+# setup-environment.ps1 in every stage that tests, and its Pre Build, which
+# fetches nothing, runs only setup-environment.ps1.
+foreach ($asset in $assets.Keys) {
+    $path = "$data/$($assets[$asset])/$asset"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "$path is missing after copying it from the fetched assets."
+    }
+}
