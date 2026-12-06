@@ -74,8 +74,11 @@ if (-not $Name) {
     }
 }
 
-# Absolute, because the examples run from the examples directory.
-$resultsDir = Join-Path (Resolve-Path $RepoName).Path "test-results/performance"
+# Absolute, because the examples run from the examples directory. Not under
+# test-results/performance, where common-ci's Publish Test Results step reads
+# every JSON file as a test report and fails on these.
+$resultsDir = Join-Path (Resolve-Path $RepoName).Path "target/performance"
+New-Item -ItemType Directory -Force $resultsDir | Out-Null
 foreach ($example in $performanceExamples) {
     $example.Results = Join-Path $resultsDir "results_$($example.Name).json"
     # A file left by an earlier run would otherwise pass for this run's figures.
