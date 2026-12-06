@@ -1112,11 +1112,13 @@ fn carries_identifier(json: &str) -> bool {
 
 /// Whether a response body was made for one visitor and so is never stored in
 /// the response cache or served from it: one that carries 51Did values (see
-/// [`carries_identifier`]), one that carries the browser tests, whose script
-/// holds a run issued for this request alone, or one that carries a sealed
-/// Human Confidence result. A body that is not a JSON object cannot be
-/// checked, so it counts as made for one visitor.
-fn made_for_one_visitor(json: &str) -> bool {
+/// [`carries_identifier`]), one that carries the browser tests (see
+/// [`carries_browser_tests`]), or one that carries a sealed Human Confidence
+/// result. The scripts of the browser tests hold a run issued for this
+/// request alone. A body that is not a JSON object cannot be checked and is
+/// treated as made for one visitor. `accessible` is the request engine's
+/// accessible Properties, or `None` if they have not been read yet.
+fn made_for_one_visitor(json: &str, accessible: Option<&LicensedProducts>) -> bool {
     if carries_identifier(json) {
         return true;
     }
@@ -1124,23 +1126,83 @@ fn made_for_one_visitor(json: &str) -> bool {
     else {
         return true;
     };
-    let member = |object: &serde_json::Map<String, serde_json::Value>, name: &str| {
-        object
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.clone())
-    };
     let section = |name: &str| match member(&root, name) {
         Some(serde_json::Value::Object(object)) => Some(object),
         _ => None,
     };
     let browser_tests = section(BROWSER_TESTS_SECTION)
-        .and_then(|s| member(&s, BROWSER_TESTS_PROPERTY))
-        .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+        .is_some_and(|tests| carries_browser_tests(&root, tests, accessible));
     let sealed = section(HUMAN_CONFIDENCE_SECTION)
-        .and_then(|s| member(&s, HUMAN_CONFIDENCE_PROPERTY))
+        .and_then(|s| member(s, HUMAN_CONFIDENCE_PROPERTY))
         .is_some_and(|v| v.as_str().is_some_and(is_sealed_human_confidence));
     browser_tests || sealed
+}
+
+/// Finds the member `name` of a JSON object, in any letter case.
+fn member<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    object
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value)
+}
+
+/// True if `tests`, the `browserderived` member of a response, holds a
+/// JavaScript Property that is not empty. The
+/// [caching rule](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/caching.md)
+/// says how to tell one. A Property is JavaScript if the response's
+/// `javascriptProperties` lists it as `browserderived.` and its name, or if
+/// `accessible` gives it the JavaScript type. Both checks ignore letter
+/// case. If `accessible` has no type for it and the response has no
+/// `javascriptProperties`, any Property that is not empty counts. Null
+/// reason entries are not Properties.
+fn carries_browser_tests(
+    root: &serde_json::Map<String, serde_json::Value>,
+    tests: &serde_json::Map<String, serde_json::Value>,
+    accessible: Option<&LicensedProducts>,
+) -> bool {
+    let listed: Option<Vec<&str>> = member(root, JAVASCRIPT_PROPERTIES_MEMBER)
+        .and_then(serde_json::Value::as_array)
+        .map(|paths| paths.iter().filter_map(serde_json::Value::as_str).collect());
+    let typed: &[crate::CloudPropertyMetaData] = accessible
+        .and_then(|products| {
+            products
+                .products
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(BROWSER_TESTS_SECTION))
+        })
+        .map(|(_, product)| product.properties.as_slice())
+        .unwrap_or_default();
+    tests
+        .iter()
+        .filter(|(name, value)| !crate::aspect::is_reason_entry(name) && is_not_empty(value))
+        .any(|(name, _)| {
+            let path = format!("{BROWSER_TESTS_SECTION}.{name}");
+            let type_of = typed
+                .iter()
+                .find(|property| property.name.eq_ignore_ascii_case(name))
+                .map(|property| property.value_type.as_str())
+                .filter(|value_type| !value_type.is_empty());
+            listed
+                .iter()
+                .flatten()
+                .any(|listed| listed.eq_ignore_ascii_case(&path))
+                || type_of.is_some_and(|value_type| {
+                    value_type.eq_ignore_ascii_case(crate::browser_derived::JAVASCRIPT_TYPE)
+                })
+                || (type_of.is_none() && listed.is_none())
+        })
+}
+
+/// True if a response value is neither null nor empty text.
+fn is_not_empty(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::String(text) => !text.is_empty(),
+        _ => true,
+    }
 }
 
 /// Whether a response's HumanConfidence is a sealed result, being text that
@@ -1160,10 +1222,12 @@ fn is_sealed_human_confidence(value: &str) -> bool {
         .any(|known| value.eq_ignore_ascii_case(known.as_str()))
 }
 
-/// The response member that carries the browser tests, and the property in
-/// it that holds their script.
+/// Name of the response member with the browser tests.
 const BROWSER_TESTS_SECTION: &str = "browserderived";
-const BROWSER_TESTS_PROPERTY: &str = "browsertestsjavascript";
+
+/// Name of the response member listing the JavaScript Properties. Each
+/// entry is the element and the Property name joined by a dot.
+const JAVASCRIPT_PROPERTIES_MEMBER: &str = "javascriptProperties";
 
 /// The response member that carries Human Confidence, and the property in it
 /// that holds the Value, or the sealed result where the service sealed it.
@@ -1390,7 +1454,10 @@ impl CloudRequestEngine {
                 cache_key(&accepted)
             });
         if let (Some(cache), Some(key)) = (&self.response_cache, &cache_key) {
-            if let Some(body) = cache.get(key).filter(|body| !made_for_one_visitor(body)) {
+            if let Some(body) = cache
+                .get(key)
+                .filter(|body| !made_for_one_visitor(body, self.public_properties().ok()))
+            {
                 // The body validated when it was stored, so re-validating it
                 // reproduces the same JSON and warnings a live response would,
                 // without a network call.
@@ -1490,7 +1557,7 @@ impl CloudRequestEngine {
         // Store the successful response so the next identical request is a hit,
         // unless it was made for this request's visitor alone.
         if let (Some(cache), Some(key)) = (&self.response_cache, cache_key) {
-            if !made_for_one_visitor(&parsed.json) {
+            if !made_for_one_visitor(&parsed.json, self.public_properties().ok()) {
                 cache.put(key, parsed.json.clone());
             }
         }
@@ -1796,9 +1863,9 @@ impl CloudRequestEngineBuilder {
     /// request that carries no `id.usage` evidence asks for no 51Did, so in a
     /// pipeline that asks for one on some requests the cache still serves the
     /// others, while each request that asks for one reaches the cloud. A
-    /// response carrying the browser tests, whose script holds a run issued
-    /// for that request, or a sealed Human Confidence result, is treated the
-    /// same way.
+    /// response with a non-empty JavaScript Property of `browserderived` (a
+    /// browser test issued for that request) or with a sealed Human
+    /// Confidence result is treated the same way.
     ///
     /// A request carrying a session id, a sequence, a JA4 or HTTP/2 settings,
     /// under any prefix, is neither served from the cache nor stored in it.
@@ -2778,7 +2845,7 @@ mod tests {
     fn a_page_scripts_answer_is_accepted_under_query_or_cookie() {
         for key in [
             "query.51d_q7hx2b",
-            "cookie.51d_browsertests",
+            "cookie.51d_w4tl8n",
             "Query.51D_Q7Hx2b",
             "COOKIE.51D_x",
             "query.51d_",
@@ -2807,8 +2874,8 @@ mod tests {
         assert_eq!(accepted.named_keys(), Some(Vec::new()));
         let _ = accepted.set(EvidenceKeyFilterWhitelist::new(["header.user-agent"]));
         assert!(accepted.include("header.user-agent"));
-        assert!(accepted.include("cookie.51d_browsertests"));
-        assert_eq!(accepted.order("cookie.51d_browsertests"), Some(0));
+        assert!(accepted.include("cookie.51d_w4tl8n"));
+        assert_eq!(accepted.order("cookie.51d_w4tl8n"), Some(0));
         assert!(!accepted.include("query.other"));
         assert_eq!(accepted.order("query.other"), None);
         assert_eq!(
@@ -3161,47 +3228,112 @@ mod tests {
 
     #[test]
     fn a_body_with_the_browser_tests_or_a_sealed_value_is_for_one_visitor() {
-        assert!(made_for_one_visitor(
-            r#"{"device":{},"browserderived":{"browsertestsjavascript":"run()"}}"#
+        let unread = |body: &str| made_for_one_visitor(body, None);
+        // No accessible Properties have been read and the responses list no
+        // JavaScript Properties. Any browserderived Property counts here.
+        assert!(unread(
+            r#"{"device":{},"browserderived":{"q7hx2bjavascript":"run()"}}"#
         ));
-        assert!(made_for_one_visitor(
-            r#"{"BrowserDerived":{"BrowserTestsJavaScript":"run()"}}"#
-        ));
-        assert!(made_for_one_visitor(
+        assert!(unread(r#"{"BrowserDerived":{"Q7Hx2bJavaScript":"run()"}}"#));
+        assert!(unread(
             r#"{"derived":{"humanconfidence":"sealed","humanconfidencesource":"Active"}}"#
         ));
-        assert!(made_for_one_visitor(
+        assert!(unread(
             r#"{"Derived":{"HumanConfidence":"sealed","HumanConfidenceSource":"Passive"}}"#
         ));
-        assert!(made_for_one_visitor(
+        assert!(unread(
             r#"{"derived":{"humanconfidence":"x9Qk2.sealed","humanconfidencesource":"Passive"}}"#
         ));
-        assert!(made_for_one_visitor(r#"{"fodid":{"idprobglobal":"x"}}"#));
-        assert!(made_for_one_visitor("not json"));
-        assert!(!made_for_one_visitor(
+        assert!(unread(r#"{"fodid":{"idprobglobal":"x"}}"#));
+        assert!(unread("not json"));
+        assert!(!unread(
             r#"{"derived":{"humanconfidence":"Medium","humanconfidencesource":"Passive"}}"#
         ));
-        assert!(!made_for_one_visitor(
+        assert!(!unread(
             r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#
         ));
         for value in ["HIGH", "high"] {
             let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
-            assert!(!made_for_one_visitor(&body), "{value}");
+            assert!(!unread(&body), "{value}");
         }
         for value in ["Unknown", "unknown"] {
             let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
-            assert!(made_for_one_visitor(&body), "{value}");
+            assert!(unread(&body), "{value}");
         }
-        assert!(!made_for_one_visitor(
+        assert!(!unread(
             r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"none"}}"#
         ));
-        assert!(!made_for_one_visitor(
-            r#"{"derived":{"humanconfidence":" "}}"#
+        assert!(!unread(r#"{"derived":{"humanconfidence":" "}}"#));
+        assert!(!unread(
+            r#"{"browserderived":{"q7hx2bjavascript":"","q7hx2bjavascriptnullreason":"off"}}"#
         ));
-        assert!(!made_for_one_visitor(
-            r#"{"browserderived":{"browsertestsjavascript":"","browsertestsjavascriptnullreason":"off"}}"#
+        assert!(!unread(r#"{"browserderived":{"q7hx2bjavascript":null}}"#));
+        assert!(!unread(r#"{"device":{"ismobile":true}}"#));
+    }
+
+    /// Accessible Properties with a `browserderived` product that lists
+    /// each name and its type.
+    fn accessible(properties: &[(&str, &str)]) -> LicensedProducts {
+        let properties: Vec<String> = properties
+            .iter()
+            .map(|(name, value_type)| format!(r#"{{"Name":"{name}","Type":"{value_type}"}}"#))
+            .collect();
+        LicensedProducts::parse(&format!(
+            r#"{{"Products":{{"browserderived":{{"Properties":[{}]}}}}}}"#,
+            properties.join(",")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_body_with_a_javascript_property_of_browserderived_is_for_one_visitor() {
+        let typed = accessible(&[("Q7Hx2b", "JavaScript"), ("W4tLabel", "String")]);
+        let untyped = accessible(&[]);
+        // The accessible Properties say text, which leaves
+        // javascriptProperties as the only way to make it JavaScript.
+        let text_typed = accessible(&[("K2Mz9P", "String"), ("W4tLabel", "String")]);
+        // The type comes from the accessible Properties alone, where the
+        // name is in a different letter case from the response.
+        assert!(made_for_one_visitor(
+            r#"{"browserderived":{"Q7HX2B":"run()"}}"#,
+            Some(&typed)
         ));
-        assert!(!made_for_one_visitor(r#"{"device":{"ismobile":true}}"#));
+        // Listed in the response's javascriptProperties and nowhere else.
+        assert!(made_for_one_visitor(
+            r#"{"browserderived":{"k2mz9p":"run()","w4tlabel":"x"},
+                "javascriptProperties":["browserderived.k2mz9p"]}"#,
+            Some(&text_typed)
+        ));
+        // Same again, with javascriptProperties in a different letter case.
+        assert!(made_for_one_visitor(
+            r#"{"browserderived":{"k2mz9p":"run()"},
+                "javascriptProperties":["BrowserDerived.K2Mz9P"]}"#,
+            Some(&text_typed)
+        ));
+        // No type in the accessible Properties, and no javascriptProperties
+        // in the response.
+        assert!(made_for_one_visitor(
+            r#"{"browserderived":{"k2mz9p":"run()"}}"#,
+            Some(&untyped)
+        ));
+        // Text in the accessible Properties, and not listed anywhere.
+        assert!(!made_for_one_visitor(
+            r#"{"browserderived":{"w4tlabel":"x"}}"#,
+            Some(&typed)
+        ));
+        // The one Property javascriptProperties lists is a different one,
+        // and it is empty.
+        assert!(!made_for_one_visitor(
+            r#"{"browserderived":{"k2mz9p":"x","q7hx2bjavascript":""},
+                "javascriptProperties":["browserderived.q7hx2bjavascript"]}"#,
+            Some(&untyped)
+        ));
+        // A JavaScript Property on another element is not a browser test.
+        assert!(!made_for_one_visitor(
+            r#"{"device":{"q7hx2bjavascript":"run()"},
+                "javascriptProperties":["device.q7hx2bjavascript"]}"#,
+            Some(&typed)
+        ));
     }
 
     #[test]

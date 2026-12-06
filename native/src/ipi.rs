@@ -3539,14 +3539,28 @@ mod tests {
         assert_eq!(all.len() as u32, asn.value_count);
         let all_first: Vec<&str> = all[..3].iter().map(|value| value.name.as_str()).collect();
         assert_eq!(first, all_first);
-        // The ASN file in the data repository changes only when the submodule
-        // moves, so its first values are known. Other files gain values.
-        if data_file
-            .file_name()
-            .is_some_and(|name| name == ASN_FILE_NAME)
-        {
-            assert_eq!(first, ["AS0", "AS1", "AS1000"]);
-        }
+        // The ASN file is downloaded again each day, so its values change. The
+        // file keeps them in order with none repeated, whichever day it is from.
+        let names: Vec<&str> = all.iter().map(|value| value.name.as_str()).collect();
+        assert!(
+            names.windows(2).all(|pair| pair[0] < pair[1]),
+            "Asn values are in order with none repeated"
+        );
+        let unknown = asn
+            .default_value
+            .as_ref()
+            .map(|value| value.name.as_str())
+            .expect("Asn has a default");
+        assert!(
+            names
+                .iter()
+                .filter(|name| **name != unknown)
+                .all(|name| name.strip_prefix("AS").is_some_and(|number| {
+                    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+                })),
+            "every Asn value but the default is AS and a number"
+        );
+        assert!(names.contains(&"AS13335"));
         assert_eq!(
             manager
                 .data_file_property_value_range(asn.index, 1..3)

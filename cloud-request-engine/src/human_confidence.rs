@@ -232,8 +232,7 @@ pub(crate) const TRANSACTION_FIELD: &str = "transaction";
 pub enum HumanConfidence {
     /// High confidence.
     High,
-    /// Medium confidence, which is also the Value of every sealed result
-    /// that was not redeemed.
+    /// Medium confidence.
     Medium,
     /// Low confidence.
     Low,

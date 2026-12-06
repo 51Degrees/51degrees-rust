@@ -1,0 +1,38 @@
+name: Nightly Release Candidate
+
+# Builds and tests rc, the next release, every night, with the Pull Request
+# workflow, which is this repository's full build. A run started by hand
+# builds every member on every platform, macOS included. This starts one on
+# rc and waits for it, so this workflow's result is that build's result.
+# Nothing is published.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '25 19 * * *'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  ReleaseCandidate:
+    name: Nightly Release Candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Build and test rc
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # gh prints the URL of the run it starts, which ends in its id.
+          # Read from both streams, as gh's versions differ in which it uses.
+          $url = gh workflow run pull-request.yml --ref rc -f macos=true 2>&1 |
+            ForEach-Object { "$_" } | Select-String -Pattern '/actions/runs/(\d+)' | Select-Object -Last 1
+          if (-not $url) { throw 'gh did not give the Pull Request run it started on rc' }
+          $id = $url.Matches[0].Groups[1].Value
+          Write-Output "Pull Request run on rc: $env:GITHUB_SERVER_URL/$env:GH_REPO/actions/runs/$id"
+          gh run watch $id --interval 60 --exit-status

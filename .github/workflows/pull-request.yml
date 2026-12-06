@@ -31,9 +31,11 @@ on:
         default: true
 
 # A newer push to the same ref cancels an in-flight run so the queue stays short.
+# A run started by hand, such as Nightly Release Candidate's run on rc, waits
+# its turn instead, so it neither cancels nor is cancelled by another.
 concurrency:
   group: pull-request-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
   # Make every C compiler warning in the -sys crates' build scripts an error.
