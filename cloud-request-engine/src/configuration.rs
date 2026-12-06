@@ -28,7 +28,9 @@
 //! can also name `CloudRequestEngine`, and `DerivedCloudEngineBuilder` for
 //! the [`DerivedCloudEngine`], which reads the cloud request engine made
 //! before it, where there is one, and takes the settings
-//! [`add_aspect_engine_settings`] adds.
+//! [`add_aspect_engine_settings`] adds. `BrowserDerivedCloudEngineBuilder`
+//! makes the [`BrowserDerivedCloudEngine`]. It takes the same settings, and
+//! a cloud request engine has to be made before it.
 //! The cloud request engine's builder takes the 22 settings of .NET's
 //! builder, read and checked as .NET reads and checks them:
 //!
@@ -135,8 +137,8 @@ use crate::constants::{
     FAILURES_TO_ENTER_RECOVERY_MIN, PROPERTIES_FILENAME,
 };
 use crate::{
-    CloudHttpClient, CloudRequestEngine, CloudRequestEngineBuilder, DerivedCloudEngine,
-    DerivedCloudEngineBuilder,
+    BrowserDerivedCloudEngine, BrowserDerivedCloudEngineBuilder, CloudHttpClient,
+    CloudRequestEngine, CloudRequestEngineBuilder, DerivedCloudEngine, DerivedCloudEngineBuilder,
 };
 
 /// The most failures to enter recovery that .NET's builder accepts.
@@ -169,6 +171,28 @@ pub fn add_builders(registry: &mut BuilderRegistry) -> &mut BuilderRegistry {
     registry
         .add(cloud_request_engine_builder())
         .add(derived_cloud_engine_builder())
+        .add(browser_derived_cloud_engine_builder())
+}
+
+/// Builder for the `browserderived` cloud engine, under the name
+/// `BrowserDerivedCloudEngineBuilder`. It reads the cloud request engine
+/// made before it.
+fn browser_derived_cloud_engine_builder() -> BuilderDefinition<BrowserDerivedCloudEngineBuilder> {
+    const ENGINE_NAME: &str = "BrowserDerivedCloudEngine";
+    let definition = BuilderDefinition::new(
+        "BrowserDerivedCloudEngineBuilder",
+        |builder: BrowserDerivedCloudEngineBuilder, context: &mut BuildContext| {
+            let engine = Arc::new(
+                builder
+                    .cloud_request_engine(request_engine(context, ENGINE_NAME)?)
+                    .build()?,
+            );
+            context.add_resource(Arc::clone(&engine) as _);
+            Ok(engine as Arc<dyn FlowElement>)
+        },
+    );
+    add_aspect_engine_settings(definition, ENGINE_NAME)
+        .build_method(Vec::new(), |_, _| Ok(BrowserDerivedCloudEngine::builder()))
 }
 
 /// The derived cloud engine's builder, as `DerivedCloudEngineBuilder`,

@@ -227,6 +227,16 @@
 //! a request that carries a sealed result gives `Medium` and no source, and
 //! any other request gives both Properties no value with the reason.
 //!
+//! ## The browser tests as Element Data
+//!
+//! Add a [`BrowserDerivedCloudEngine`] after the engine to get the
+//! `browserderived` member of the response as [`BrowserDerivedData`], under
+//! [`BROWSER_DERIVED_DATA_KEY`]. The browser tests are the Properties in it
+//! that have the JavaScript type in the accessible Properties metadata.
+//! Each test is held as a JavaScript value. In a web Pipeline the JSON
+//! Builder lists the tests, and the package's own client script runs them
+//! and sends the answers with its next request.
+//!
 //! ## Testing
 //!
 //! The HTTP transport is abstracted behind [`CloudHttpClient`], so the engine
@@ -290,6 +300,7 @@
 #![warn(missing_docs)]
 
 pub mod aspect;
+mod browser_derived;
 #[cfg(all(feature = "cloudflare", target_arch = "wasm32", target_os = "unknown"))]
 pub mod cloudflare;
 pub mod configuration;
@@ -305,6 +316,10 @@ mod response;
 mod state;
 mod transaction;
 
+pub use browser_derived::{
+    BrowserDerivedCloudEngine, BrowserDerivedCloudEngineBuilder, BrowserDerivedData,
+    BROWSER_DERIVED_DATA_KEY, BROWSER_DERIVED_ELEMENT_DATA_KEY,
+};
 pub use constants::{
     CLOUD_ENDPOINT_VARIABLE, CLOUD_URI_DEFAULT, ELEMENT_DATA_KEY, EVIDENCE_KEYS_FILENAME,
     FAILURES_TO_ENTER_RECOVERY_DEFAULT, FAILURES_WINDOW_SECONDS_DEFAULT, JSON_RESPONSE_KEY,

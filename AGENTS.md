@@ -512,8 +512,11 @@ submodule is checked out and from that file otherwise.
   `parity/allowed-differences.json` does not list with its reason. See
   [parity/README.md](parity/README.md). It runs on pushes to `main` and on
   pull requests into `main` and `release/**`.
+- `nightly-release-candidate.yml` starts `pull-request.yml` on rc by hand
+  each night, which builds everything, macOS included, and waits for it, so
+  its badge on common-ci's dashboard shows whether the next release builds.
 - `nightly-performance.yml` is the nightly (and on-demand) on-premise
-  throughput run that feeds the documentation performance graphs. Its adapter,
+  throughput run on rc that feeds the documentation performance graphs. Its adapter,
   `ci/run-performance-tests.ps1`, runs the performance examples against this
   checkout's crates through `ci/test-examples-against-source.ps1`. Each
   example writes its own results JSON, and common-ci provides the steps that

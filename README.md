@@ -55,7 +55,7 @@ Our libraries form a Cargo workspace for console and axum web applications, with
 The
 [specification](https://github.com/51Degrees/specifications)
 is the source of truth for the concepts and design of this API and is recommended
-reading. See [ARCHITECTURE.md](ARCHITECTURE.md) for the layering, the native
+reading. See [ARCHITECTURE.md](https://github.com/51Degrees/51degrees-rust/blob/main/ARCHITECTURE.md) for the layering, the native
 co-link symbol-namespacing, the IP Intelligence data strategy and the
 minification opt-in.
 
@@ -225,6 +225,12 @@ if let Some(device) = data.get(DEVICE_DATA_KEY) {
 }
 ```
 
+The cloud builder also adds the `browserderived` cloud engine, after the
+cloud request engine. HumanConfidence comes with browser tests, and this
+engine holds them in the flow data as JavaScript Properties. A web pipeline
+built from the builder's elements then lists the tests and its client
+script runs them. The engine makes no request of its own.
+
 ### On-premise Device Detection
 
 ```rust
@@ -318,7 +324,8 @@ let elements: Vec<Arc<dyn FlowElement>> =
         .flow_elements()
         .to_vec();
 
-// Hand the facade's elements to the web pipeline, which adds the sequence,
+// Hand the facade's elements (the browserderived engine with the browser
+// tests is one of them) to the web pipeline, which adds the sequence,
 // set-headers, JSON and JavaScript elements on top.
 let web = WebPipeline::build(elements, WebIntegrationOptions::default())?;
 let state = FiftyOneState::from_web_pipeline(&web);
@@ -416,7 +423,7 @@ cargo run -p human-confidence-examples --bin human-confidence-web
 ```
 
 Every environment variable name that the crates, tests, examples, scripts and
-workflows read is in [`environment-variables.md`](environment-variables.md).
+workflows read is in [`environment-variables.md`](https://github.com/51Degrees/51degrees-rust/blob/main/environment-variables.md).
 
 The free data files carry a small set of properties. Each on-premise example
 also asks for properties only the Enterprise data file carries, such as
