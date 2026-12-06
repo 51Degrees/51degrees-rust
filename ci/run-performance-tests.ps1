@@ -25,19 +25,24 @@ if (!(Test-Path -Path $publishStep -PathType Leaf)) {
     Write-Error "'$publishStep' was not found. Check out 51Degrees/common-ci beside this repository, or pass -CommonCi."
 }
 
-# The IP Intelligence performance example reads the ASN file from the data
-# repository in the cxx submodule (_51DEGREES_IPI_PATH), and the Device
-# Detection one reads the evidence file beside the Lite hash file. In CI both
-# are already there, put in place from the assets common-ci fetches by
-# ci/fetch-assets.ps1, and nothing downloads them, so a missing file stops the
-# run. On a first local run the data repository's script downloads the ASN
-# file, and the example the evidence. The paths are resolved against
-# $RepoName rather than the caller's current directory, so a CI run from the
-# folder above the checkout and a local run from the repo root both find them.
-$asn = Join-Path $RepoName "cxx/data/ip-intelligence/51Degrees-IPIV4AsnIpiV41.ipi"
-$evidence = Join-Path $RepoName "cxx/data/device-detection/20000 Evidence Records.yml"
+# In CI the graphs measure the Enterprise files, the TAC hash file for Device
+# Detection and the Enterprise IP Intelligence file, named as such in
+# _51DEGREES_DD_PATH and _51DEGREES_IPI_PATH, which the examples read before
+# any free file. common-ci restores and decrypts them from the shared assets,
+# and ci/fetch-assets.ps1 puts them in the data repository in the cxx
+# submodule beside the evidence file the Device Detection example reads.
+# Nothing downloads them, so a missing file stops the run. A local run without
+# the licensed files reads the free ones: the data repository's script
+# downloads the ASN file on a first run, and the example the evidence. The
+# paths are resolved against $RepoName rather than the caller's current
+# directory, and are absolute, because the examples run from the examples
+# directory.
+$data = Join-Path (Resolve-Path $RepoName).Path "cxx/data"
+$evidence = Join-Path $data "device-detection/20000 Evidence Records.yml"
 if ($env:GITHUB_ACTIONS -eq 'true') {
-    foreach ($file in $asn, $evidence) {
+    $env:_51DEGREES_DD_PATH = Join-Path $data "device-detection/TAC-HashV41.hash"
+    $env:_51DEGREES_IPI_PATH = Join-Path $data "ip-intelligence/51Degrees-EnterpriseIpiV41.ipi"
+    foreach ($file in $env:_51DEGREES_DD_PATH, $env:_51DEGREES_IPI_PATH, $evidence) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
             throw "$file is missing. In CI it comes from the fetched assets, and nothing downloads it."
         }
