@@ -108,9 +108,10 @@ pub fn build_app(
         builder = builder.endpoint(endpoint);
     }
     // WebPipeline wants the application's own elements in order. The facade has
-    // already wired them (share-usage, the cloud request engine and the cloud
-    // device engine), so its flow_elements are handed straight across; the web
-    // layer then adds the sequence, set-headers, JSON and JavaScript elements.
+    // already wired them (share-usage, the cloud request engine, the
+    // browserderived engine and the cloud device engine). Its flow_elements
+    // are handed straight across, and the web layer then adds the sequence,
+    // set-headers, JSON and JavaScript elements.
     // The facade's pipeline is dropped at the end of this statement, because a
     // usage sharing element can be in only one pipeline at a time.
     let elements: Vec<Arc<dyn FlowElement>> = builder
