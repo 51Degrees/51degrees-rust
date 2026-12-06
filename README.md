@@ -225,6 +225,12 @@ if let Some(device) = data.get(DEVICE_DATA_KEY) {
 }
 ```
 
+The cloud builder also adds the `browserderived` cloud engine, after the
+cloud request engine. HumanConfidence comes with browser tests, and this
+engine holds them in the flow data as JavaScript Properties. A web pipeline
+built from the builder's elements then lists the tests and its client
+script runs them. The engine makes no request of its own.
+
 ### On-premise Device Detection
 
 ```rust
@@ -318,7 +324,8 @@ let elements: Vec<Arc<dyn FlowElement>> =
         .flow_elements()
         .to_vec();
 
-// Hand the facade's elements to the web pipeline, which adds the sequence,
+// Hand the facade's elements (the browserderived engine with the browser
+// tests is one of them) to the web pipeline, which adds the sequence,
 // set-headers, JSON and JavaScript elements on top.
 let web = WebPipeline::build(elements, WebIntegrationOptions::default())?;
 let state = FiftyOneState::from_web_pipeline(&web);

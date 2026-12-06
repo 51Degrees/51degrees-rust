@@ -112,6 +112,7 @@ that ends with `*` stands for every name that starts that way.
 | `RUSTDOCFLAGS` | Cargo |
 | `GITHUB_*` | GitHub Actions |
 | `RUNNER_*` | GitHub Actions |
+| `CI` | GitHub Actions, which sets it on every runner |
 | `GH_TOKEN` | The GitHub command line tool |
 | `GH_REPO` | The GitHub command line tool, naming the repository it acts on |
 | `PATH` | The operating system |

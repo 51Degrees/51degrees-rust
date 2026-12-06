@@ -267,10 +267,12 @@ mod tests {
  * The example builds a cloud pipeline from a resource key with the convenience
  * `DeviceDetectionPipelineBuilder::cloud(resource_key)`. The builder assembles a
  * `CloudRequestEngine` (which makes one HTTP call per flow data to the 51Degrees
- * cloud) followed by a `DeviceDetectionCloudEngine` (which turns the cloud's JSON
- * response into the shared `DeviceData` result). Because the result type and key
- * are identical to the on-premise engine, the result-reading code below is the
- * same whichever deployment produced it.
+ * cloud), a `BrowserDerivedCloudEngine` (which adds the browser tests to the
+ * flow data for a web page's client script) and a
+ * `DeviceDetectionCloudEngine` (which turns the cloud's JSON response into
+ * the shared `DeviceData` result). The result type and key match the
+ * on-premise engine, so the code below that reads the result is the same
+ * for either deployment.
  *
  * For each representative evidence set (a desktop User-Agent, a mobile
  * User-Agent, a full User-Agent Client Hints header set, and a base64

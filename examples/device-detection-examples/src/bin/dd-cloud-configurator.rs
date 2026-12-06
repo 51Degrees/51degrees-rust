@@ -155,8 +155,9 @@ fn paid_property_message(available: &[String]) -> Option<String> {
 /// so every piece of the resource-key configuration is explicit: the resource
 /// key and endpoint on the request engine, the cloud request origin, and the
 /// device engine that turns the response into a result. The convenience
-/// `DeviceDetectionPipelineBuilder::cloud` does the same wiring but does not
-/// expose the origin, which this example specifically illustrates.
+/// `DeviceDetectionPipelineBuilder::cloud` does this wiring and adds the
+/// browserderived engine too. It does not expose the origin, though, and the
+/// origin is what this example is about.
 fn build_pipeline(options: &ExampleOptions) -> Result<Arc<Pipeline>> {
     let mut request_builder =
         CloudRequestEngine::builder().resource_key(options.resource_key.clone());
@@ -294,8 +295,9 @@ mod tests {
  * - the two are added to a `Pipeline` in order.
  *
  * The convenience `DeviceDetectionPipelineBuilder::cloud(resource_key)` performs
- * the same wiring for the common case, but it does not expose the request
- * origin, which is the piece this example exists to show.
+ * this wiring for the common case, browserderived engine included. It does
+ * not expose the request origin, which is the piece this example exists to
+ * show.
  *
  * A single User-Agent Client Hints detection is then run through the pipeline
  * and `IsMobile` and `HardwareVendor` are printed, with the no-value case

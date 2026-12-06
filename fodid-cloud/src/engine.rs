@@ -79,14 +79,15 @@ const ENGINE_NAME: &str = "FodIdCloudEngine";
 ///
 /// The request engine never stores a response made for one visitor in its
 /// response cache, and never serves one from it. A response is made for one
-/// visitor when it carries a 51Did, the browser tests' script or a sealed
-/// HumanConfidence result, or when it answers a request that carries a
-/// session id, a sequence, a JA4, HTTP/2 settings or a sealed HumanConfidence
-/// result to redeem. The cloud creates the 51Did values afresh for each
-/// request that asks for them, so each visitor receives the 51Did created for
-/// their own request. A web pipeline adds a session id and sequence to every
-/// request unless its sequence element is turned off, so there the cache
-/// rarely answers.
+/// visitor when it carries a 51Did, a non-empty JavaScript Property of
+/// `browserderived` or a sealed HumanConfidence result. The same applies
+/// when it answers a request that carries a session id, a sequence, a JA4,
+/// HTTP/2 settings or a sealed HumanConfidence result to redeem. The cloud
+/// creates new 51Did values for every request that asks for them, and each
+/// visitor receives the 51Did created for their own request. The cache
+/// rarely answers in a web pipeline, because a web pipeline adds a session
+/// id and sequence to every request unless its sequence element is turned
+/// off.
 ///
 /// # Metadata
 ///
