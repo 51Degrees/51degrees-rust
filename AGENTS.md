@@ -279,10 +279,14 @@ into `main` from any other branch.
 
 ## Releasing to crates.io
 
-Releases are automated, and every push to `main` publishes the crates that
-changed. Each crate has its own version, tagged `<crate>/<version>` (for
+Releases are automated. The Nightly Pipeline publishes the crates that
+changed on `main` each night, through `publish.yml` and common-ci's
+nightly-publish, as the other languages do. Only `main` publishes. common-ci also refuses a
+release less than a week after the last crate release, from the date the
+`_51DEGREES_WEEKLY_RELEASES_FROM` variable sets, unless a person runs
+`publish.yml` with `allow-early-release`. Each crate has its own version, tagged `<crate>/<version>` (for
 example `fodid/4.5.19`), and no version is committed.
-`.github/workflows/publish.yml` runs `ci/get-release-plan.ps1`, which applies
+`ci/build-package.ps1` runs `ci/get-release-plan.ps1`, which applies
 common-ci's `steps/release-plan.ps1` to `ci/packages.json`. A crate is
 released at its last tag plus one patch when a file that counts changed since
 that tag, under its folder or a path named in its `ExtraPaths`, and every
@@ -358,10 +362,15 @@ of one, or stops with an error when the project's requirements allow none.
 Crates that share nothing beneath them, such as `fodid` and
 `fiftyone-device-detection`, can still come from different releases.
 
-Authentication uses crates.io **Trusted Publishing**, where the publish workflow
-exchanges the run's GitHub OIDC identity for a short-lived token, so no API
-token is stored. Each crate has this repository and `publish.yml` registered as
-a trusted publisher (one-time setup in `ci/setup-trusted-publishing.sh`).
+Authentication uses crates.io **Trusted Publishing**, where the Package job of
+`publish.yml` exchanges the run's GitHub OIDC identity for a short-lived token,
+so no API token is stored. crates.io matches the workflow file the run started
+from, so each crate has this repository registered as a trusted publisher
+twice, with `publish.yml` for a run by hand and with `nightly-pipeline.yml`
+for the nightly (one-time setup in `ci/setup-trusted-publishing.sh`).
+`ci/build-package.ps1` keeps the plan and the commit with the packages, and
+`ci/publish-package.ps1` publishes the crates from that commit, with that
+plan, once the tests of the packages have passed on every platform.
 
 The OWID library the `fodid` crates build on is not a crates.io dependency.
 Its source is compiled into `fodid` as a private module from the `owid-rust`
@@ -492,7 +501,9 @@ submodule is checked out and from that file otherwise.
   session in Chrome and one in Firefox through the drivers the suite uses,
   because the first session of a browser on a fresh runner can take longer
   than the suite allows one WebDriver command. Runs on every PR.
-- `publish.yml` publishes the crates that changed on push to `main`, then a
+- `publish.yml` publishes the crates that changed on `main`, when the Nightly
+  Pipeline calls it or a person runs it, through common-ci's nightly-publish,
+  then a
   `verify-published` job builds and tests `examples/` against the
   just-released crates.io packages. That job runs whenever a crate is tagged
   at the commit, so a rerun whose plan is empty, after a GitHub release

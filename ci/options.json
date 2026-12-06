@@ -1,22 +1,26 @@
 [
     {
         "Name": "Windows",
+        "Language": "rust",
         "Image": "windows-latest",
         "PackageRequirement": true
     },
     {
         "Name": "Ubuntu_22.04",
+        "Language": "rust",
         "Image": "ubuntu-22.04",
         "PackageRequirement": true
     },
     {
         "Name": "Ubuntu_24.04",
+        "Language": "rust",
         "Image": "ubuntu-24.04",
         "PackageRequirement": true,
         "RunPerformance": true
     },
     {
         "Name": "macOS",
+        "Language": "rust",
         "Image": "macos-latest",
         "PackageRequirement": true
     }

@@ -69,7 +69,8 @@ above fails on a call that passes a secret any other way.
 | `_51DEGREES_IPI_MEMORY_PROFILES` | The performance profiles the IP Intelligence memory test measures. |
 | `_51DEGREES_SPIN` | The Spin program the caching host test starts, in place of `spin` on the path. |
 | `_51DEGREES_WARNINGS_AS_ERRORS` | `true`, in any case, turns on the C compiler's warnings in the -sys crates' build scripts and makes each an error (`-Wall -Wextra -Werror`, or `/W4 /WX` with MSVC). Any other value, or none, turns them off (`-w`, or `/W0`), which is how a user's build compiles the published crates. Every workflow here that builds the crates, and `ci/setup-environment.ps1`, set it to `true`. |
-| `_51DEGREES_ALLOW_VERSION_BUMP` | `true` lets a publish move the major or minor version. The publish workflow sets it from its input. |
+| `_51DEGREES_ALLOW_VERSION_BUMP` | `true` lets a publish move the major or minor version. common-ci's publish sets it from the publish workflow's input. |
+| `_51DEGREES_WEEKLY_RELEASES_FROM` | An organization variable, the date, such as 2026-11-03, from which common-ci's publish refuses a release less than a week after the last unless the publish workflow is run with `allow-early-release`. |
 
 ## Names a build or a test sets for itself
 
@@ -95,6 +96,7 @@ the step runs reads it.
 | Name | What it holds |
 | --- | --- |
 | `CACHE_ENCRYPTION_KEY` | The key the TAC and Enterprise data files are encrypted with in the one shared copy of the data files that common-ci's Nightly Shared Assets workflow makes each day. The steps that restore those files set it for common-ci's fetch-assets step, and the steps that check it is there read it. |
+| `CI_ACCESS_TOKEN` | The automation account's GitHub token. The Package job of the publish workflow gives it to common-ci's steps, which push each crate's tag and create its GitHub release with it. |
 | `CLOUD_STAGING_ENDPOINT` | An organization variable naming the staging cloud, the API base including `/api/v4/`. The production cloud does not serve `HumanConfidenceSource` yet, so the Human Confidence examples' tests on the staging cloud read the cloud from it, and skip without it. It has no default address. |
 | `RESOURCE_KEY_BESPOKE_STAGING` | A Bespoke Resource Key the staging cloud resolves, which the Human Confidence examples' tests on the staging cloud read. |
 

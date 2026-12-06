@@ -93,9 +93,12 @@ common-ci's shared workflows drive most of its CI:
   entry that sets `RunPerformance`, in the performance nightly and in the
   pull request builds.
 
-What remains is publishing. `publish.yml` still publishes to crates.io on a
-push to main. Moving it to common-ci's nightly-publish needs the push to stay
-in a job of this repository's own workflow file, as dotnet does for nuget.org,
-because crates.io's trusted publisher names that file, and changing the file
-it names is a setting outside the repository. `pull-request.yml` also stays,
-and builds each pull request and each push to main as it happens.
+`publish.yml` publishes through common-ci's nightly-publish too, when the
+Nightly Pipeline calls it each night or a person runs it.
+`ci/check-version-bump.ps1` refuses a major or minor move,
+`ci/build-package.ps1` keeps the plan and the commit with the packages, and
+`ci/publish-package.ps1` publishes the crates from that commit. The push to
+crates.io stays in a job of `publish.yml`, as dotnet's does for nuget.org,
+because crates.io trusted publishing gives a token only to a job of this
+repository's workflows. `pull-request.yml` also stays, and builds each pull
+request and each push to main as it happens.
