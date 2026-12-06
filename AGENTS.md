@@ -421,8 +421,9 @@ submodule is checked out and from that file otherwise.
   `fetch-assets` action, which restores them, and copies each asset into
   `cxx/data` under the name the data repository gives it. A file that is
   missing fails the job. `ci/run-examples-on-free-data.ps1`,
-  `ci/setup-environment.ps1` and `ci/run-performance-tests.ps1` check the
-  files are there in CI rather than downloading them.
+  `ci/fetch-assets.ps1` and `ci/run-performance-tests.ps1` check the
+  files are there in CI rather than downloading them. `ci/setup-environment.ps1`
+  doesn't, because common-ci's Pre Build runs it before anything is fetched.
   The licensed data files are not kept in the Actions cache or an artifact.
   Each job that reads one restores it from the shared copy through
   common-ci's fetch step, decrypted with `CACHE_ENCRYPTION_KEY`, and no cache
