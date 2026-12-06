@@ -30,7 +30,7 @@ jobs:
       dryrun: ${{ inputs.dryrun || false }}
       common-ci-ref: ${{ inputs.common-ci-ref || '' }}
       # Proof only: test the proof branch, not rc.
-      branch: tmp/workflow-parity-proof
+      branch: tmp/workflow-parity-proof-dispatch
       cache-assets: true
     secrets: inherit
 
