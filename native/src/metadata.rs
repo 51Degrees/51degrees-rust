@@ -56,9 +56,10 @@ pub struct DataFileValue {
     pub url: String,
 }
 
-/// Take one string of a property value from a shim's value reader into the
-/// `Vec<DataFileValue>` that `context` points to. The shim gives each value's
-/// text first, which starts a new value, then its description and URL.
+/// Take one string of a property value from the C library's value reader
+/// into the `Vec<DataFileValue>` that `context` points to. It gives each
+/// value's text first, which starts a new value, then its description and
+/// URL.
 ///
 /// # Safety
 /// `context` must point to a `Vec<DataFileValue>` that nothing else uses
@@ -116,6 +117,36 @@ pub(crate) fn read_metadata_string(
     }
     let end = length.min(buffer.len() - 1);
     Some(String::from_utf8_lossy(&buffer[..end]).into_owned())
+}
+
+/// Read a text a C library metadata function writes, or [`None`] when it
+/// gives none or `read` reports it failed. `read` is given a buffer and its
+/// length, and returns the text, which is the buffer when the text fits and
+/// otherwise memory the C library allocated, with whether its exception is
+/// clear. `free` frees that memory.
+///
+/// # Safety
+/// The pointer `read` returns must be null, the buffer it was given, or a
+/// null terminated text that `free` frees.
+pub(crate) unsafe fn read_c_text(
+    read: impl FnOnce(*mut c_char, usize) -> (*mut c_char, bool),
+    free: impl FnOnce(*mut c_void),
+) -> Option<String> {
+    let mut buffer = [0 as c_char; METADATA_STRING_BUFFER_LENGTH];
+    let (text, okay) = read(buffer.as_mut_ptr(), buffer.len());
+    if text.is_null() {
+        return None;
+    }
+    // Safety: the caller's contract above.
+    let owned = okay.then(|| {
+        unsafe { CStr::from_ptr(text) }
+            .to_string_lossy()
+            .into_owned()
+    });
+    if text != buffer.as_mut_ptr() {
+        free(text.cast::<c_void>());
+    }
+    owned
 }
 
 /// The error for a part of the data file's metadata that could not be read.
