@@ -413,13 +413,18 @@ submodule is checked out and from that file otherwise.
   `ci/measure-wasm-size.sh` over the separate `ci/wasm-size` workspace, which
   gives the module size in `ip-intelligence-translation/README.md`.
 - No test or example run downloads a data file from the data repository's
-  links. `pull-request.yml`, `examples.yml`, `nightly-performance.yml`,
+  links. `pull-request.yml`, `examples.yml`,
   `dotnet-comparison.yml`, `release-timing.yml` and both jobs of
   `publish.yml` take the free data files from the one shared copy of the
   assets that common-ci's Nightly Shared Assets workflow downloads each day,
   through `.github/actions/fetched-data-files`. That action runs common-ci's
   `fetch-assets` action, which restores them, and copies each asset into
-  `cxx/data` under the name the data repository gives it. A file that is
+  `cxx/data` under the name the data repository gives it. The builds that
+  run through common-ci's workflows, the release candidate, the performance
+  nightly and the pull request builds, take them through
+  `ci/fetch-assets.ps1` instead, from the same shared copy. It also copies
+  the licensed `TAC-HashV41.hash` and `51Degrees-EnterpriseIpiV41.ipi`, which
+  the performance graphs measure. A file that is
   missing fails the job. `ci/run-examples-on-free-data.ps1`,
   `ci/fetch-assets.ps1` and `ci/run-performance-tests.ps1` check the
   files are there in CI rather than downloading them. `ci/setup-environment.ps1`
@@ -527,7 +532,12 @@ submodule is checked out and from that file otherwise.
   `ci/run-performance-tests.ps1`, runs the performance examples against this
   checkout's crates through `ci/test-examples-against-source.ps1` and writes
   one results file for the entry, with each metric prefixed by its product,
-  as java does. common-ci compares and draws the results. The
+  as java does. In CI the examples read the Enterprise files,
+  `TAC-HashV41.hash` and `51Degrees-EnterpriseIpiV41.ipi`, which
+  `ci/fetch-assets.ps1` puts in `cxx/data` from the shared copy and the
+  adapter names in `_51DEGREES_DD_PATH` and `_51DEGREES_IPI_PATH`, so the
+  graphs measure Enterprise. A local run without them reads the free files.
+  common-ci compares and draws the results. The
   graph history starts again under those names from the move onto common-ci,
   and the documentation's nightly benchmarks page names the new graphs. As in
   the other languages, common-ci's pull request builds also run the adapter
