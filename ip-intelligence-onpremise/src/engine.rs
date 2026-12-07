@@ -551,7 +551,7 @@ impl IpIntelligenceOnPremiseEngine {
         let loaded = self.loaded.load_full();
         let mut results = loaded.manager.create_results()?;
         let client_ip = results.process_client_ip_evidence(data.evidence())?;
-        let mut ip = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME);
+        let mut ip = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME).with_values_as_strings();
         ip.base_mut()
             .add_missing_property_source(Arc::clone(&loaded.missing));
         Ok(ip.with_reader(LookupReader {
@@ -1117,7 +1117,12 @@ fn populate_property(
         return Ok(());
     }
 
-    match results.read_property_by_index(index)? {
+    let (read, stored) = results.read_property_and_text_by_index(index)?;
+    // The string the data file stores, before it is parsed below.
+    if let Some(stored) = stored {
+        ip_data.set_stored_string(name, stored);
+    }
+    match read {
         PropertyRead::Absent => {
             let message = results.no_value_message_by_index(index)?;
             set_no_value(ip_data, name, declared, message);
