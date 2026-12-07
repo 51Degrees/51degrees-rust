@@ -204,7 +204,7 @@ mod tests {
     /// gets none.
     #[test]
     fn a_key_without_the_paid_properties_gets_the_contact_us_link() {
-        let free = ["IsMobile", "BrowserName", "PlatformName"].map(String::from);
+        let free = ["IsMobile"].map(String::from);
         assert_eq!(
             paid_property_message(&free).as_deref(),
             Some(

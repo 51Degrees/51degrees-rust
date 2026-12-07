@@ -232,22 +232,23 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A free key, which does not return HardwareVendor, is told to create a
-    /// new Resource Key that includes it and where to ask about a paid one,
-    /// because a Resource Key's properties cannot be changed once it is created.
-    /// A key that returns every shown property gets no message.
+    /// A free key, which returns IsMobile but not HardwareVendor, BrowserName
+    /// or PlatformName, is told to create a new Resource Key that includes them
+    /// and where to ask about a paid one, because a Resource Key's properties
+    /// cannot be changed once it is created. A key that returns every shown
+    /// property gets no message.
     #[test]
     fn a_free_key_is_told_to_create_a_new_key_and_where_to_ask_about_a_paid_one() {
-        let free = ["IsMobile", "BrowserName", "PlatformName"].map(String::from);
+        let free = ["IsMobile"].map(String::from);
         assert_eq!(
             paid_property_message(&free),
             Some(format!(
-                "The Resource Key in use does not return HardwareVendor. It needs \
-                 a paid Resource Key. A Resource Key's properties are chosen when \
-                 it is created and cannot be changed, so create a new Resource \
-                 Key that includes it at {CONFIGURE_URL}. A paid Resource Key \
-                 needs a paid License Key. If you do not have one, contact us at \
-                 {CONTACT_US_URL}"
+                "The Resource Key in use does not return HardwareVendor, \
+                 BrowserName and PlatformName. They need a paid Resource Key. A \
+                 Resource Key's properties are chosen when it is created and \
+                 cannot be changed, so create a new Resource Key that includes \
+                 them at {CONFIGURE_URL}. A paid Resource Key needs a paid License \
+                 Key. If you do not have one, contact us at {CONTACT_US_URL}"
             ))
         );
         let paid = ["IsMobile", "hardwarevendor", "browsername", "platformname"].map(String::from);
@@ -322,8 +323,9 @@ mod tests {
  * Each accessor returns an `AspectPropertyValue<T>`, the no-value-aware wrapper
  * the typed getters use. Rather than assuming a value is present, the example
  * prints the value when one is available and the engine's no-value explanation
- * when it is not. HardwareVendor is returned only with a paid Resource Key, so
- * when the key in use does not grant it the example says so once. A Resource
+ * when it is not. HardwareVendor, BrowserName and PlatformName are returned
+ * only with a paid Resource Key, so when the key in use does not grant one of
+ * them the example says so once. A Resource
  * Key's properties are chosen when it is created and cannot be changed
  * afterwards, so the example gives a link to create a new Resource Key that
  * includes the missing properties and a link to contact 51Degrees about the

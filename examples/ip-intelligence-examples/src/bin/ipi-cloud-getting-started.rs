@@ -74,8 +74,9 @@ pub struct Options {
 // [example]
 /// The example logic: build a cloud IP-intelligence pipeline from a resource
 /// key, then analyse an IPv4 and an IPv6 address, printing the network and
-/// location properties for each. Finishes by naming the location properties
-/// the Resource Key does not return, with where to ask about a paid key.
+/// location properties for each. Finishes by naming the properties that need a
+/// paid Resource Key and that the key in use does not return, with where to ask
+/// about a paid key.
 pub fn run(options: Options) -> Result<()> {
     // Build the cloud pipeline. This is the only crate an application needs to
     // depend on to talk to the 51Degrees cloud service. A console example never
@@ -96,8 +97,8 @@ pub fn run(options: Options) -> Result<()> {
     analyse_ip(&pipeline, "2001:4860:4860::8888")?;
 
     // The properties the cloud engine can return are those the Resource Key
-    // grants, which it has read from the cloud by now. A free key does not
-    // grant the location properties.
+    // grants, which it has read from the cloud by now. Of the properties shown,
+    // a free key grants only Country.
     let available = examples_shared::element_properties(&pipeline, IP_DATA_KEY.name());
     if let Some(message) = available.as_deref().and_then(paid_property_message) {
         println!("{message}");
@@ -256,18 +257,22 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A free key, which returns none of the paid properties, is told to create
-    /// a new Resource Key that includes them and that several are only in the
-    /// Pro and Bespoke Resource Keys, because a Resource Key's properties cannot
-    /// be changed once it is created. A key that returns them all gets none.
+    /// A free key, which returns Country and none of the paid properties, is
+    /// told to create a new Resource Key that includes them and that several
+    /// are only in the Pro and Bespoke Resource Keys, because a Resource Key's
+    /// properties cannot be changed once it is created. A key that returns them
+    /// all gets none.
     #[test]
     fn a_free_key_is_told_to_create_a_new_key_and_notes_pro_and_bespoke() {
-        let free = ["RegisteredName", "RegisteredOwner", "RegisteredCountry"].map(String::from);
+        let free = ["Country"].map(String::from);
         assert_eq!(
             paid_property_message(&free),
             Some(format!(
-                "The Resource Key in use does not return Region, State, Town, \
-                 Latitude, Longitude, AccuracyRadiusMin and TimeZoneOffset. A \
+                "The Resource Key in use does not return RegisteredName, \
+                 RegisteredOwner, RegisteredCountry, IpRangeStart, IpRangeEnd, \
+                 CountryCode, CountryCode3, Region, State, Town, Latitude, \
+                 Longitude, AccuracyRadiusMin, TimeZoneOffset, IsHosted, IsVPN, \
+                 CountryCodesGeographical, CountryCodesPopulation and Mcc. A \
                  Resource Key's properties cannot be changed after it is created, \
                  so create a new Resource Key that includes the ones you need at \
                  {CONFIGURE_URL}. Several of them are only in the Pro and Bespoke \
@@ -318,10 +323,12 @@ mod tests {
  * The example processes one IPv4 and one IPv6 address and prints the registered
  * network properties (RegisteredName, RegisteredOwner, RegisteredCountry, the IP
  * range bounds) and the location properties (Country, CountryCode, CountryCode3,
- * Region, State, Town, Latitude, Longitude, AccuracyRadiusMin, TimeZoneOffset).
- * The location properties from Region to TimeZoneOffset are returned only
- * with a paid Resource Key. When the key in use does not grant them the
- * example names them once, with a link to contact 51Degrees about a paid key.
+ * Region, State, Town, Latitude, Longitude, AccuracyRadiusMin, TimeZoneOffset),
+ * then IsHosted, IsVPN, CountryCodesGeographical, CountryCodesPopulation and
+ * Mcc. Of these, only Country is returned with a free Resource Key. The rest are
+ * returned only with a paid one, and several only with a Pro or Bespoke
+ * Resource Key. When the key in use does not grant them the example names
+ * them once, with a link to contact 51Degrees about a paid key.
  *
  * This is a console example, so it does not add the ShareUsageElement. A
  * production deployment should enable usage sharing so the data behind these
