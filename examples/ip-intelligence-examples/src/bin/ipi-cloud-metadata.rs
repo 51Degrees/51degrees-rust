@@ -96,8 +96,8 @@ pub fn run(options: Options) -> Result<()> {
     output_properties(&pipeline);
     output_evidence_keys(&pipeline);
 
-    // The properties listed are those the Resource Key grants. A free key does
-    // not grant the location properties.
+    // The properties listed are those the Resource Key grants. Of the
+    // properties the examples show, a free key grants only Country.
     let available = examples_shared::element_properties(&pipeline, IP_DATA_KEY.name());
     if let Some(message) = available.as_deref().and_then(paid_property_message) {
         println!();
@@ -206,17 +206,21 @@ mod tests {
     /// gets none.
     #[test]
     fn a_key_without_the_paid_properties_gets_the_contact_us_link() {
-        let free = ["RegisteredName", "RegisteredOwner", "RegisteredCountry"].map(String::from);
+        let free = ["Country"].map(String::from);
         assert_eq!(
             paid_property_message(&free).as_deref(),
             Some(
                 format!(
-                    "The Resource Key in use does not return Region, State, Town, \
-                     Latitude, Longitude, AccuracyRadiusMin and TimeZoneOffset. A \
-                     Resource Key's properties cannot be changed after it is \
-                     created, so create a new Resource Key that includes the ones \
-                     you need at {CONFIGURE_URL}. Several of them are only in the \
-                     Pro and Bespoke Resource Keys, so contact us about one at \
+                    "The Resource Key in use does not return RegisteredName, \
+                     RegisteredOwner, RegisteredCountry, IpRangeStart, \
+                     IpRangeEnd, CountryCode, CountryCode3, Region, State, Town, \
+                     Latitude, Longitude, AccuracyRadiusMin, TimeZoneOffset, \
+                     IsHosted, IsVPN, CountryCodesGeographical, \
+                     CountryCodesPopulation and Mcc. A Resource Key's properties \
+                     cannot be changed after it is created, so create a new \
+                     Resource Key that includes the ones you need at \
+                     {CONFIGURE_URL}. Several of them are only in the Pro and \
+                     Bespoke Resource Keys, so contact us about one at \
                      {CONTACT_US_URL}"
                 )
                 .as_str()
@@ -268,10 +272,10 @@ mod tests {
  * The property list reflects the resource key, not the full cloud catalogue, so
  * it is the set this particular key returns.
  *
- * Region, State, Town, Latitude, Longitude, AccuracyRadiusMin and
- * TimeZoneOffset are returned only with a paid Resource Key. When the key in
- * use does not grant them the example names them, with a link to contact
- * 51Degrees about a paid key.
+ * Of the properties shown, only Country is returned with a free Resource Key.
+ * The rest are returned only with a paid one, and several only with a Pro or
+ * Bespoke Resource Key. When the key in use does not grant them the example
+ * names them, with a link to contact 51Degrees about a paid key.
  *
  * This is a console example, so it does not add the ShareUsageElement. A
  * production deployment should enable usage sharing.
