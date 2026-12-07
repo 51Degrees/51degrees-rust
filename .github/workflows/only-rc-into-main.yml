@@ -1,7 +1,10 @@
 name: Only rc into main
 
-# A pull request into the default branch must come from rc. See
-# 51Degrees/common-ci .github/workflows/only-rc-into-main.yml.
+# A pull request into the default branch must come from rc. This repository
+# publishes packages, so a release from rc into main is also held until the
+# interval common-ci's release rule sets has passed since the last one, unless
+# it carries the early-release label. See 51Degrees/common-ci
+# .github/workflows/only-rc-into-main.yml.
 on:
   pull_request:
 
