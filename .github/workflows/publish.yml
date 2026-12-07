@@ -1,6 +1,6 @@
 name: Publish
 
-# Publish the 51Degrees crates that changed to crates.io when main changes,
+# Publish the 51Degrees crates that changed to crates.io, run by hand on main,
 # each at its own version. A crate is released when a file that counts
 # changed since its last tag '<crate>/<version>', under its folder or a path
 # ci/packages.json names in its ExtraPaths (the workspace Cargo.toml, and a
@@ -18,12 +18,10 @@ name: Publish
 # registered as a trusted publisher on crates.io (one-time setup, see
 # ci/setup-trusted-publishing.sh and https://crates.io/docs/trusted-publishing).
 
+# Run by hand only, so that a merge to main never publishes a release and each
+# release is a person's decision with their name on the run.
+# allow-version-bump is the only way to allow a major or minor bump.
 on:
-  push:
-    branches: [main]
-  # The only route that can allow a major or minor bump, so that releasing one
-  # is a person dispatching this workflow with their name on the run rather
-  # than something a commit message does quietly.
   workflow_dispatch:
     inputs:
       allow-version-bump:
@@ -31,7 +29,7 @@ on:
         type: boolean
         default: false
 
-# Never let two publish runs race; a second push waits for the first to finish.
+# Two publish runs never race, because a second run waits for the first.
 concurrency:
   group: publish-crates-io
   cancel-in-progress: false
@@ -95,11 +93,9 @@ jobs:
       # Refuses a crate whose version moves the major or minor place against
       # its own tags, or against its highest version on crates.io that is not
       # yanked (for a crate crates.io does not have, the major and minor the
-      # others share), unless this run was dispatched by someone who asked
-      # for it. A push to main carries no inputs, so that route can never
-      # allow one. This runs before any version is written into the
-      # manifests, so a refused run leaves the tree alone as well as
-      # publishing nothing.
+      # others share), unless the person who started this run asked for it.
+      # This runs before any version is written into the manifests, so a
+      # refused run leaves the tree alone as well as publishing nothing.
       - name: Refuse a major or minor bump nobody approved
         if: steps.plan.outputs.count != '0'
         shell: pwsh
