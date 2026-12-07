@@ -24,11 +24,11 @@ name: Cloud 51Did Tests
 # no license key stops once any identifier it was given is read back.
 #
 # Both tests carry #[ignore] so a plain `cargo test` leaves them alone, which
-# is why the runs below pass --include-ignored. Each skips itself when no key
-# is set, so a run with no keys would be green and prove nothing. A pull
-# request from a fork has no secrets and is the one run allowed to skip.
-# Anywhere else the step fails, naming each missing key, because a secret
-# that does not exist reaches the step as an empty value.
+# is why the runs below pass --ignored, running only them. Each skips itself
+# when no key is set, so a run with no keys would be green and prove nothing.
+# A pull request from a fork has no secrets and is the one run allowed to
+# skip. Anywhere else the step fails, naming each missing key, because a
+# secret that does not exist reaches the step as an empty value.
 #
 # The tests ask the staging cloud that the organization variable
 # CLOUD_STAGING_ENDPOINT names, because they check what the staging cloud
@@ -47,9 +47,9 @@ on:
   # writing the Terms byte. The six 51Did packages are
   # staggered ten minutes apart so they do not all ask the cloud at once.
   schedule:
-    - cron: '50 5 * * *'
+    - cron: '0 6 * * *'
   pull_request:
-    branches: [main, rc, 'release/**']
+    branches: [main, rc]
     paths:
       - 'fodid/**'
       - 'fodid-client/**'
@@ -114,8 +114,25 @@ jobs:
           Write-Host "Keys set: $(@($names.Keys | Where-Object { $_ -like '*_KEY_*' }) -join ', ')"
           Write-Host "Cloud: $env:_51DEGREES_CLOUD_ENDPOINT"
           $failed = $false
-          cargo test -p fodid --test cloud_51did -- --include-ignored --nocapture
-          if ($LASTEXITCODE -ne 0) { $failed = $true }
-          cargo test -p fodid-client --test live_cloud -- --include-ignored --nocapture
-          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          # Only the live tests run here, with --ignored, as the offline
+          # tests in the same files run in every build and would pass
+          # whatever the cloud said. Every name is set, so a live test that
+          # returns early, saying so, does it by design, and is shown as a
+          # warning. cargo test passes when no test runs, so each run must
+          # pass at least one live test.
+          foreach ($run in @('fodid', 'cloud_51did'), @('fodid-client', 'live_cloud')) {
+            $log = Join-Path '${{ runner.temp }}' "$($run[1]).log"
+            cargo test -p $run[0] --test $run[1] -- --ignored --nocapture 2>&1 |
+              Tee-Object -FilePath $log
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+            $output = Get-Content -Raw $log
+            foreach ($line in $output -split "`n" |
+                Where-Object { $_ -match 'NOTHING CHECKED|is skipped|not checked|isn.t entitled' }) {
+              Write-Host "::warning::$($run[0]): $($line.Trim())"
+            }
+            if ($output -notmatch 'test result: ok\. [1-9][0-9]* passed') {
+              Write-Host "::error::No live $($run[0]) $($run[1]) test passed."
+              $failed = $true
+            }
+          }
           if ($failed) { exit 1 }

@@ -74,9 +74,18 @@ pub const ENTERPRISE_PROPERTIES: &[&str] = &[
 ];
 
 /// Properties only a paid Resource Key returns, in the order the examples
-/// show them. The cloud examples ask for these, and say where to ask about a
-/// paid key when the key in use does not return them.
+/// show them. Of the properties the cloud examples show, only Country is
+/// returned with a free Resource Key, so it is the one left out here. The
+/// cloud examples ask for these, and say where to ask about a paid key when
+/// the key in use does not return them.
 pub const PAID_RESOURCE_KEY_PROPERTIES: &[&str] = &[
+    "RegisteredName",
+    "RegisteredOwner",
+    "RegisteredCountry",
+    "IpRangeStart",
+    "IpRangeEnd",
+    "CountryCode",
+    "CountryCode3",
     "Region",
     "State",
     "Town",
@@ -84,6 +93,11 @@ pub const PAID_RESOURCE_KEY_PROPERTIES: &[&str] = &[
     "Longitude",
     "AccuracyRadiusMin",
     "TimeZoneOffset",
+    "IsHosted",
+    "IsVPN",
+    "CountryCodesGeographical",
+    "CountryCodesPopulation",
+    "Mcc",
 ];
 
 /// The names of the properties the data file at `data_file` carries.

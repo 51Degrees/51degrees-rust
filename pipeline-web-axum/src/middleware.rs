@@ -98,15 +98,19 @@ pub async fn fiftyone_middleware(
             .map(|connect_info| connect_info.0),
     };
     let method = Some(request.method().clone());
+    let (parts, body) = request.into_parts();
+    let added = state.added_evidence(&parts);
+    let request = Request::from_parts(parts, body);
 
-    let flow_data = match process_then(&state, captured, method, |flow_data, _| flow_data).await {
-        Ok(flow_data) => flow_data,
-        Err(_) => {
-            // A panic in processing must not take the whole request down; pass it
-            // through to the application without 51Degrees results.
-            return next.run(request).await;
-        }
-    };
+    let flow_data =
+        match process_then(&state, captured, method, added, |flow_data, _| flow_data).await {
+            Ok(flow_data) => flow_data,
+            Err(_) => {
+                // A panic in processing must not take the whole request down; pass it
+                // through to the application without 51Degrees results.
+                return next.run(request).await;
+            }
+        };
 
     // Read the set-headers output before the flow data is moved into the result
     // handle and locked away for the downstream handler. With

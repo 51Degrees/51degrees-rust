@@ -39,8 +39,14 @@ use fiftyone_pipeline_core::{Evidence, Pipeline};
 
 use ip_intelligence_examples::PAID_RESOURCE_KEY_PROPERTIES;
 
-/// Where to ask about a paid Resource Key.
+/// Where to ask about a paid Resource Key. Some of the properties are only in
+/// the Pro and Bespoke Resource Keys.
 const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-getting-started.rs&utm_term=paid-resource-key";
+
+/// Where to create a new Resource Key. A Resource Key's properties cannot be
+/// changed after it is created, so a missing property needs a new key rather
+/// than a change to the one in use.
+const CONFIGURE_URL: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-getting-started.rs&utm_term=resource-key-required";
 
 /// The links the example's output ends with.
 const FIND_OUT_MORE: &[(&str, &str)] = &[
@@ -68,8 +74,9 @@ pub struct Options {
 // [example]
 /// The example logic: build a cloud IP-intelligence pipeline from a resource
 /// key, then analyse an IPv4 and an IPv6 address, printing the network and
-/// location properties for each. Finishes by naming the location properties
-/// the Resource Key does not return, with where to ask about a paid key.
+/// location properties for each. Finishes by naming the properties that need a
+/// paid Resource Key and that the key in use does not return, with where to ask
+/// about a paid key.
 pub fn run(options: Options) -> Result<()> {
     // Build the cloud pipeline. This is the only crate an application needs to
     // depend on to talk to the 51Degrees cloud service. A console example never
@@ -90,8 +97,8 @@ pub fn run(options: Options) -> Result<()> {
     analyse_ip(&pipeline, "2001:4860:4860::8888")?;
 
     // The properties the cloud engine can return are those the Resource Key
-    // grants, which it has read from the cloud by now. A free key does not
-    // grant the location properties.
+    // grants, which it has read from the cloud by now. Of the properties shown,
+    // a free key grants only Country.
     let available = examples_shared::element_properties(&pipeline, IP_DATA_KEY.name());
     if let Some(message) = available.as_deref().and_then(paid_property_message) {
         println!("{message}");
@@ -103,10 +110,12 @@ pub fn run(options: Options) -> Result<()> {
 
 /// The message naming the properties in [`PAID_RESOURCE_KEY_PROPERTIES`] that
 /// `available`, the properties the Resource Key returns, does not hold, with
-/// where to ask about a paid key. `None` when the key returns them all.
+/// where to create a new key that includes them and where to ask about a paid
+/// Resource Key, naming the missing properties that are only in the Pro and
+/// Bespoke Resource Keys. `None` when the key returns them all.
 fn paid_property_message(available: &[String]) -> Option<String> {
     let missing = examples_shared::missing_properties(PAID_RESOURCE_KEY_PROPERTIES, available);
-    examples_shared::paid_resource_key_message(&missing, CONTACT_US_URL)
+    examples_shared::paid_resource_key_message_ip(&missing, CONFIGURE_URL, CONTACT_US_URL)
 }
 
 /// Process a single IP address and print the IP-intelligence results.
@@ -249,27 +258,72 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A free key, which returns none of the paid properties, gets the line
-    /// that names them with the contact-us link. A key that returns them all
-    /// gets none.
+    /// A free key, which returns Country and none of the paid properties, is
+    /// told to create a new Resource Key that includes them and which of them
+    /// are only in the Pro and Bespoke Resource Keys, because a Resource Key's
+    /// properties cannot be changed once it is created. A key that returns them
+    /// all gets none.
     #[test]
-    fn a_key_without_the_paid_properties_gets_the_contact_us_link() {
-        let free = ["RegisteredName", "RegisteredOwner", "RegisteredCountry"].map(String::from);
+    fn a_free_key_is_told_to_create_a_new_key_and_notes_pro_and_bespoke() {
+        let free = ["Country"].map(String::from);
         assert_eq!(
-            paid_property_message(&free).as_deref(),
-            Some(
-                "The Resource Key in use does not return Region, State, Town, Latitude, \
-                 Longitude, AccuracyRadiusMin and TimeZoneOffset. They need a paid \
-                 Resource Key. If yours is paid, add them on the configuration page. If it is free, contact us \
-                 about a paid one at \
-                 https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-getting-started.rs&utm_term=paid-resource-key"
-            )
+            paid_property_message(&free),
+            Some(format!(
+                "The Resource Key in use does not return RegisteredName, \
+                 RegisteredOwner, RegisteredCountry, IpRangeStart, IpRangeEnd, \
+                 CountryCode, CountryCode3, Region, State, Town, Latitude, \
+                 Longitude, AccuracyRadiusMin, TimeZoneOffset, IsHosted, IsVPN, \
+                 CountryCodesGeographical, CountryCodesPopulation and Mcc. A \
+                 Resource Key's properties cannot be changed after it is created, \
+                 so create a new Resource Key that includes the ones you need at \
+                 {CONFIGURE_URL}. RegisteredName, RegisteredOwner, \
+                 RegisteredCountry, IpRangeStart, IpRangeEnd, CountryCode, \
+                 Region, State, IsHosted, IsVPN and Mcc are only in the Pro \
+                 and Bespoke Resource Keys, so contact us about one at \
+                 {CONTACT_US_URL}"
+            ))
         );
         let paid: Vec<String> = PAID_RESOURCE_KEY_PROPERTIES
             .iter()
             .map(|name| name.to_ascii_lowercase())
             .collect();
         assert_eq!(paid_property_message(&paid), None);
+    }
+
+    /// A key that returns every Pro-only property but lacks properties an
+    /// Essentials key has is told any paid key will do, with no mention of Pro
+    /// or Bespoke.
+    #[test]
+    fn an_essentials_only_gap_is_told_any_paid_key() {
+        let essentials = [
+            "CountryCode3",
+            "Town",
+            "Latitude",
+            "Longitude",
+            "AccuracyRadiusMin",
+            "TimeZoneOffset",
+            "CountryCodesGeographical",
+            "CountryCodesPopulation",
+        ];
+        let available: Vec<String> = PAID_RESOURCE_KEY_PROPERTIES
+            .iter()
+            .filter(|name| !essentials.contains(name))
+            .map(|name| (*name).to_owned())
+            .collect();
+        let message = paid_property_message(&available).unwrap();
+        assert_eq!(
+            message,
+            format!(
+                "The Resource Key in use does not return CountryCode3, Town, \
+                 Latitude, Longitude, AccuracyRadiusMin, TimeZoneOffset, \
+                 CountryCodesGeographical and CountryCodesPopulation. A Resource \
+                 Key's properties cannot be changed after it is created, so \
+                 create a new Resource Key that includes the ones you need at \
+                 {CONFIGURE_URL}. Any paid Resource Key includes them, so \
+                 contact us about one at {CONTACT_US_URL}"
+            )
+        );
+        assert!(!message.contains("Pro"));
     }
 
     /// The example runs end to end when a resource key is available. It is
@@ -309,10 +363,12 @@ mod tests {
  * The example processes one IPv4 and one IPv6 address and prints the registered
  * network properties (RegisteredName, RegisteredOwner, RegisteredCountry, the IP
  * range bounds) and the location properties (Country, CountryCode, CountryCode3,
- * Region, State, Town, Latitude, Longitude, AccuracyRadiusMin, TimeZoneOffset).
- * The location properties from Region to TimeZoneOffset are returned only
- * with a paid Resource Key. When the key in use does not grant them the
- * example names them once, with a link to contact 51Degrees about a paid key.
+ * Region, State, Town, Latitude, Longitude, AccuracyRadiusMin, TimeZoneOffset),
+ * then IsHosted, IsVPN, CountryCodesGeographical, CountryCodesPopulation and
+ * Mcc. Of these, only Country is returned with a free Resource Key. The rest are
+ * returned only with a paid one, and several only with a Pro or Bespoke
+ * Resource Key. When the key in use does not grant them the example names
+ * them once, with a link to contact 51Degrees about a paid key.
  *
  * This is a console example, so it does not add the ShareUsageElement. A
  * production deployment should enable usage sharing so the data behind these

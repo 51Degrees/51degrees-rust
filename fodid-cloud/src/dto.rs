@@ -25,76 +25,62 @@
 //! The cloud service returns the identifier values under its `fodid` member,
 //! each a base64-encoded OWID envelope string, for example
 //! `"idprobglobal": "AzUxZC5lcwBzGTMA..."`. When a value cannot be issued the
-//! cloud sends JSON `null` paired with a sibling `<property>nullreason` entry
-//! explaining why, exactly as the device and IP blocks do.
+//! cloud sends JSON `null` with the reason it has none.
 //!
-//! [`map_fodid_object`] writes each non-null identifier string into the bag
-//! under its cloud name (lower case, which the case-folding bag still resolves
-//! to the canonical `IdProbGlobal` / `IdProbLic` accessors) and preserves any
-//! `nullreason` sibling so a no-value keeps the cloud's explanation.
+//! [`map_fodid_portion`] reads the object through the shared Cloud Aspect
+//! Engine processing in [`fiftyone_cloud_request_engine::aspect`]. It writes
+//! each identifier string into the bag under its cloud name (lower case,
+//! which the case-folding bag still resolves to the canonical `IdProbGlobal`
+//! / `IdProbLic` accessors). A null identifier is left out, and the reason
+//! [`aspect_values`] gives it is written under the identifier's name with
+//! the suffix `nullreason`, so a no-value keeps the cloud's explanation.
 
+use fiftyone_cloud_request_engine::aspect::{aspect_values, AspectValue, NULL_REASON_SUFFIX};
 use fiftyone_fodid_core::FodIdDataBase;
 use fiftyone_pipeline_core::PropertyValue;
-use serde_json::Value;
-
-/// The case-insensitive suffix the cloud uses for the sibling entry that
-/// explains why a property has no value.
-pub(crate) const NULL_REASON_SUFFIX: &str = "nullreason";
+use serde_json::{Map, Value};
 
 /// Build a [`FodIdDataBase`] from the cloud `fodid` JSON object.
 ///
-/// `fodid` is the `fodid` member of the cloud response, already isolated from
-/// the surrounding document. Each non-null identifier string is written into the
-/// data's dynamic bag; null values are skipped but their `<property>nullreason`
-/// sibling is preserved so the no-value explanation is not lost.
-///
 /// Returns an empty [`FodIdDataBase`] if `fodid` is not a JSON object, which
 /// keeps a malformed or unexpected payload from panicking.
+#[cfg(test)]
 pub(crate) fn map_fodid_object(fodid: &Value) -> FodIdDataBase {
-    let mut data = FodIdDataBase::new();
-
-    let object = match fodid.as_object() {
-        Some(object) => object,
-        None => return data,
-    };
-
-    for (name, value) in object {
-        // The nullreason siblings are stored verbatim so a no-value identifier
-        // keeps its cloud message; they are not identifiers in their own right.
-        if is_null_reason_key(name) {
-            if let Value::String(message) = value {
-                data.insert(name, message.clone());
-            }
-            continue;
-        }
-
-        // A null value carries no identifier: leave it absent so the typed
-        // accessor reports a no-value. The paired nullreason (handled above)
-        // keeps the reason.
-        if value.is_null() {
-            continue;
-        }
-
-        // The identifiers are base64 strings. A string maps straight through;
-        // any other scalar is stringified defensively so nothing is silently
-        // lost, while a structural value (array or object) is not an identifier
-        // and is skipped.
-        match value {
-            Value::String(s) => data.insert(name, PropertyValue::String(s.clone())),
-            Value::Bool(b) => data.insert(name, PropertyValue::String(b.to_string())),
-            Value::Number(n) => data.insert(name, PropertyValue::String(n.to_string())),
-            Value::Array(_) | Value::Object(_) | Value::Null => {}
-        }
+    match fodid.as_object() {
+        Some(object) => map_fodid_portion(object),
+        None => FodIdDataBase::new(),
     }
-
-    data
 }
 
-/// True if `name` is a `<property>nullreason` sibling key, matched
-/// case-insensitively as the cloud may use any casing.
-fn is_null_reason_key(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.len() > NULL_REASON_SUFFIX.len() && name.ends_with(NULL_REASON_SUFFIX)
+/// Build a [`FodIdDataBase`] from the `fodid` portion of the cloud
+/// response.
+///
+/// Each identifier string is written into the data's dynamic bag. A null
+/// identifier is left absent, and its reason is written under its name with
+/// the suffix [`NULL_REASON_SUFFIX`].
+pub(crate) fn map_fodid_portion(portion: &Map<String, Value>) -> FodIdDataBase {
+    let mut data = FodIdDataBase::new();
+    for (name, value) in aspect_values(portion) {
+        match value {
+            AspectValue::NoValue(reason) => {
+                data.insert(format!("{name}{NULL_REASON_SUFFIX}"), reason);
+            }
+            // The identifiers are base64 strings. A string maps straight
+            // through, any other scalar is held as its text, and a list or
+            // object is not an identifier and is left out.
+            AspectValue::Value(Value::String(s)) => {
+                data.insert(name, PropertyValue::String(s.clone()));
+            }
+            AspectValue::Value(Value::Bool(b)) => {
+                data.insert(name, PropertyValue::String(b.to_string()));
+            }
+            AspectValue::Value(Value::Number(n)) => {
+                data.insert(name, PropertyValue::String(n.to_string()));
+            }
+            AspectValue::Value(_) => {}
+        }
+    }
+    data
 }
 
 #[cfg(test)]
@@ -140,13 +126,5 @@ mod tests {
         let fodid = serde_json::json!({ "idprobglobal": ["unexpected", "array"] });
         let data = map_fodid_object(&fodid);
         assert!(!data.id_prob_global().has_value());
-    }
-
-    #[test]
-    fn null_reason_key_detection_is_case_insensitive() {
-        assert!(is_null_reason_key("idprobglobalnullreason"));
-        assert!(is_null_reason_key("IdProbLicNullReason"));
-        assert!(!is_null_reason_key("nullreason"));
-        assert!(!is_null_reason_key("idprobglobal"));
     }
 }
