@@ -710,9 +710,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-caching"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af3acad2cb96568cfc97cb3d0e26f3732fb2b32a9de335b70b1701940e563681"
+checksum = "a162341040570933d921abc8c50e0fa3ef697ebb4fdb4ed7667b7b58a7ec75a9"
 dependencies = [
  "ahash",
  "fiftyone-pipeline-core",
@@ -722,9 +722,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-cloud-request-engine"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4309805ac5048dd75abb4bd6af684f59ac2b265fe1a1fcf6c66ad7d60eaea026"
+checksum = "e5ab231795e6234f9bc503fbcfa5f49272b6f76edbf7f6d925b458f1915abb10"
 dependencies = [
  "fiftyone-caching",
  "fiftyone-pipeline-core",
@@ -741,18 +741,18 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-common-sys"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "460c2ee0cc00707028808b87d48b978a30a8b2514648ab6b611cd7d0f6bca206"
+checksum = "1d42ca9a9baf51a5fe53f54dd6fc3ba67fe34cd14b7c30662fe5413db7fa0ce8"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "fiftyone-derived-properties"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fcb1bbe67e8282b45dfee75db85874de71f962b94f50bf2fd7ae7056665d7202"
+checksum = "de44065b89991beded27a620708186bb9ed542d08cd668883ebb1f6625eb505e"
 dependencies = [
  "fiftyone-pipeline-core",
  "log",
@@ -762,9 +762,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-device-detection"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d772b69929defa5211aad30736aabb71ccd15ef0de2ce336f44ced8ff0d86a54"
+checksum = "29cebc48760bd4ad776857462ebaaa3f9c4a8fd398250849dbb8e32ee50b273f"
 dependencies = [
  "fiftyone-cloud-request-engine",
  "fiftyone-device-detection-cloud",
@@ -778,9 +778,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-device-detection-cloud"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e3fed0eecd97cb5026a7f0cd07bd5a14e2bb59891b82d097134771af76a8976"
+checksum = "f4dbc461ce8d39f004583dcb1f4634988565e85c7ef21e23255e7b4394bce4e2"
 dependencies = [
  "fiftyone-cloud-request-engine",
  "fiftyone-device-detection-shared",
@@ -793,9 +793,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-device-detection-onpremise"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1861d6de0abb62bdc314056123d1426cc2d315c7f5543c2af88671bb84224c65"
+checksum = "0a134dacce460980cbd84d098749d364f9bd3c82946cd6b901241e7aa3c61e70"
 dependencies = [
  "arc-swap",
  "chrono",
@@ -809,9 +809,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-device-detection-shared"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b03f4e5350ec0896a378173eddad33eeb461d4f2a5c5791cb70153a6b82244d"
+checksum = "496a1a4e14d6ba2725d19040935d0d3d11c5bd603af4ad6646df4d52cf9efb0c"
 dependencies = [
  "base64",
  "fiftyone-pipeline-core",
@@ -821,9 +821,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-device-detection-sys"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "811b5ea6dbdb026b138c0382eb5e0dbf391f1074906318bb65f6d5429d02ef3f"
+checksum = "7fbb8c32016c2d92dd6fabb4138b86246b9f3017dcba92ee222d0556d976b623"
 dependencies = [
  "cc",
  "fiftyone-common-sys",
@@ -831,9 +831,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-fodid-cloud"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c768158546d797ae430c227c0c853bbe71f203d9c9b59277b5ad1a97071fc38"
+checksum = "10898958cedd126c99e2956a1ff175115469056cf3bd399ddcafd59ffed8367d"
 dependencies = [
  "fiftyone-cloud-request-engine",
  "fiftyone-fodid-core",
@@ -847,9 +847,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-fodid-core"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78492cabbe840d585ce5ae719c6be68ae901d9e446e6c14d94d10d5dc190af43"
+checksum = "7e7bf15d6b83c325c0b801f559febe630ec39c22ecb1d67ee764fb118e562891"
 dependencies = [
  "fiftyone-pipeline-core",
  "fiftyone-pipeline-engines",
@@ -859,9 +859,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-ip-intelligence"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39aaff9dcb7b0ed696a033315b1a3293eafb5fcb53c9b83810fa99d953caff70"
+checksum = "97bf8de3ecd48e3b7f1e5451576f37390c9e838057dd0adc341b6acbaec06043"
 dependencies = [
  "fiftyone-cloud-request-engine",
  "fiftyone-ip-intelligence-cloud",
@@ -875,9 +875,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-ip-intelligence-cloud"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec877b90a2f64c3da6d0262b08350e7d912289fdd70f952405387bd54e82c995"
+checksum = "ec0bdcee18a2e8aa100ff27157df0e2286bfc19f11519a376eb9dd3008685119"
 dependencies = [
  "fiftyone-cloud-request-engine",
  "fiftyone-ip-intelligence-shared",
@@ -891,9 +891,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-ip-intelligence-onpremise"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "813f0bea5f02e2a81f7bab35e48c6794aed402425e1ff395592a38ed96c74274"
+checksum = "e67320895cb02fcce64209e2d731ba3b1f9866e7abd642a9f02557f0157bf101"
 dependencies = [
  "arc-swap",
  "chrono",
@@ -907,9 +907,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-ip-intelligence-shared"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c167157aad19b0c7d4aad9822e53b38455c22b0a562ac0dd679f667aef2c742"
+checksum = "4026c4f53fc487f4104eedbab077417c0c1191976d7c95cb7d14ea228b2eb40e"
 dependencies = [
  "fiftyone-pipeline-core",
  "fiftyone-pipeline-engines",
@@ -917,18 +917,18 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-ip-intelligence-sys"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4d503b5fbc0e14f42494b899aff4a4a4a02852b0280f63fc1ca11080a05c3b54"
+checksum = "898c579997c46461b5a34ea2e097e68cf19d5a6807e227aefcd7696f07d68ca6"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "fiftyone-javascript-builder"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9fee41bae1bbca0bcf5e02d1219de3ee1896583679bf6def791369572ff8abf"
+checksum = "960e03107ff3341aab828e528799ea3df0237f7ac788d464ce1a34c205c81946"
 dependencies = [
  "fiftyone-cloud-request-engine",
  "fiftyone-json-builder",
@@ -943,9 +943,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-json-builder"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0af2d2e6ad1cd6c731e0d37058b8dc0ebd16a5804338ad6028f4048599a3ba4"
+checksum = "ab56fd8fca01ae09a14eb4ac065e21c924d63bb739dd38d8946f983c59dfad21"
 dependencies = [
  "fiftyone-cloud-request-engine",
  "fiftyone-pipeline-core",
@@ -957,9 +957,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-native"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65b8fc6d4612a6b9f392e9724e2b4ae62ea8583463b25b8bede44087d794bf8b"
+checksum = "28a36d50b5443902d4f7fa54852c194f5c54b1e9a7c46aa14bf7e3680fd73e45"
 dependencies = [
  "fiftyone-common-sys",
  "fiftyone-device-detection-sys",
@@ -969,9 +969,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-pipeline-core"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0833636d977a6ee1aea2cad6223bdcc67c57948c2941748e4fc3cad5eeb26be"
+checksum = "d41b949fcf472786e9a97d9a00b1fbc74ef43c68539e08d3605895c4458afc0d"
 dependencies = [
  "ahash",
  "indexmap",
@@ -981,9 +981,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-pipeline-engines"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "364994b34c59c340b19996ec22d0cee457a6797b55c3073014bf3b8e0e6ba615"
+checksum = "2576f3cff8fed6d2d559dd0ff7554d13b751c3165f47f8e70d6f50060d1c18bb"
 dependencies = [
  "chrono",
  "fiftyone-caching",
@@ -999,9 +999,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-pipeline-engines-fiftyone"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bfe49b3539aac9abe1feae806b21e562a07d20ac3031b43ba2323eebb682105"
+checksum = "87708bd9458d3ca320d2698af279406277c48fb60102ecd74b5bf81c6e9cb1d2"
 dependencies = [
  "ahash",
  "arc-swap",
@@ -1019,9 +1019,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-pipeline-web"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f59e6a36b6bd8ecfdf26fdfa4040b979812f2900efc1475b289cda0677aca2ed"
+checksum = "465a41f42e774c8643981fa16f9ce8021650fb985d24d0a88c287eafdc63d692"
 dependencies = [
  "ahash",
  "fiftyone-javascript-builder",
@@ -1034,9 +1034,9 @@ dependencies = [
 
 [[package]]
 name = "fiftyone-pipeline-web-axum"
-version = "4.6.2"
+version = "4.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77826f329b0fe339ceca49836d0e5ab6064328048c79f4531021e6903a79ce6f"
+checksum = "44f3ae30b2a0c70024fb9920ef4acf9a287ef1f703bdfb9786992ad4b2266ad6"
 dependencies = [
  "axum",
  "fiftyone-pipeline-core",
