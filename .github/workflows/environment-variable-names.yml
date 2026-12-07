@@ -1,0 +1,49 @@
+name: Environment variable names
+
+# The name rule is a test in the examples' shared crate
+# (examples/examples-shared/tests/environment_variable_names.rs), so it runs
+# with the examples' tests, which build every example first. This workflow
+# runs it on its own as well, on every pull request and every push to main or
+# rc, so a name is caught in minutes. It is the same job the other 51Degrees
+# language repositories do with their own check.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - rc
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  environment-variable-names:
+    name: Every variable has a 51Degrees name
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # cargo test passes when no test matches, so the run must report tests
+      # and no failure.
+      - name: Check the names
+        working-directory: examples
+        shell: bash
+        run: |
+          set +e
+          output=$(cargo test -p examples-shared \
+            --test environment_variable_names 2>&1)
+          status=$?
+          set -e
+          echo "$output"
+          if ! grep -q -E 'test result: ok\. [1-9][0-9]* passed; 0 failed' <<< "$output"; then
+            echo "::error::The environment variable names tests did not all run and pass"
+            exit 1
+          fi
+          exit $status
