@@ -43,6 +43,22 @@ const FIND_OUT_MORE: &[(&str, &str)] = &[
     ("Documentation", "https://51degrees.com/documentation/index.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-configurator.rs&utm_term=find-out-more"),
 ];
 
+/// Where to ask about the paid License Key a paid Resource Key needs.
+const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-configurator.rs&utm_term=paid-resource-key";
+
+/// Where to create a new Resource Key. A Resource Key's properties are chosen
+/// when it is created and cannot be changed, so a missing property needs a new
+/// key rather than a change to the one in use.
+const CONFIGURE_URL: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-configurator.rs&utm_term=resource-key-required";
+
+/// The properties the example shows for each detection.
+const SHOWN_PROPERTIES: &[&str] = &["IsMobile", "HardwareVendor"];
+
+/// The properties a free Resource Key returns. A shown property that is not one
+/// of these needs a paid Resource Key, so a missing free property is not
+/// flagged.
+const FREE_PROPERTIES: &[&str] = &["IsMobile", "DeviceType"];
+
 /// The cloud request origin the configured key is locked to.
 ///
 /// A resource key created in the configurator can be restricted to one or more
@@ -84,7 +100,8 @@ impl ExampleOptions {
 /// Builds the cloud pipeline by hand so the full resource-key configuration is
 /// visible (the resource key, the cloud endpoint, and the cloud request origin),
 /// then runs a single User-Agent Client Hints detection through it and prints
-/// `IsMobile`.
+/// `IsMobile` and `HardwareVendor`. Finishes by naming the properties the
+/// Resource Key does not return, with where to ask about a paid key.
 pub fn run(options: ExampleOptions) -> Result<()> {
     let pipeline = build_pipeline(&options)?;
 
@@ -111,9 +128,38 @@ pub fn run(options: ExampleOptions) -> Result<()> {
         ),
     }
 
+    // HardwareVendor is returned only with a paid Resource Key.
+    match device.hardware_vendor().value() {
+        Ok(vendor) => println!("device.HardwareVendor: {vendor}"),
+        Err(_) => println!(
+            "device.HardwareVendor: {}",
+            device
+                .hardware_vendor()
+                .no_value_message()
+                .unwrap_or("No value")
+        ),
+    }
+
+    // The properties the cloud engine can return are those the configurator
+    // chose for the Resource Key, which it has read from the cloud by now.
+    let available = examples_shared::element_properties(&pipeline, DEVICE_DATA_KEY.name());
+    if let Some(message) = available.as_deref().and_then(paid_property_message) {
+        println!("{message}");
+    }
+
     Ok(())
 }
 // [example]
+
+/// The message naming the shown properties that need a paid Resource Key and
+/// that `available`, the properties the Resource Key returns, does not hold,
+/// with where to create a new key and where to ask about a paid one. `None`
+/// when the key returns them all.
+fn paid_property_message(available: &[String]) -> Option<String> {
+    let missing =
+        examples_shared::missing_paid_properties(SHOWN_PROPERTIES, FREE_PROPERTIES, available);
+    examples_shared::paid_resource_key_message(&missing, CONFIGURE_URL, CONTACT_US_URL)
+}
 
 /// Assemble the cloud pipeline from the resource-key configuration.
 ///
@@ -121,8 +167,9 @@ pub fn run(options: ExampleOptions) -> Result<()> {
 /// so every piece of the resource-key configuration is explicit: the resource
 /// key and endpoint on the request engine, the cloud request origin, and the
 /// device engine that turns the response into a result. The convenience
-/// `DeviceDetectionPipelineBuilder::cloud` does the same wiring but does not
-/// expose the origin, which this example specifically illustrates.
+/// `DeviceDetectionPipelineBuilder::cloud` does this wiring. It does not
+/// expose the origin, though, and the
+/// origin is what this example is about.
 fn build_pipeline(options: &ExampleOptions) -> Result<Arc<Pipeline>> {
     let mut request_builder =
         CloudRequestEngine::builder().resource_key(options.resource_key.clone());
@@ -207,6 +254,36 @@ mod tests {
         assert_eq!(pipeline.flow_elements().len(), 2);
     }
 
+    /// A free key, which does not return HardwareVendor, is told to create a
+    /// new Resource Key that includes it and where to ask about a paid one,
+    /// because a Resource Key's properties cannot be changed once it is created.
+    /// A key that returns it gets no message.
+    #[test]
+    fn a_free_key_is_told_to_create_a_new_key_and_where_to_ask_about_a_paid_one() {
+        let free = ["IsMobile"].map(String::from);
+        assert_eq!(
+            paid_property_message(&free),
+            Some(format!(
+                "The Resource Key in use does not return HardwareVendor. It needs \
+                 a paid Resource Key. A Resource Key's properties are chosen when \
+                 it is created and cannot be changed, so create a new Resource \
+                 Key that includes it at {CONFIGURE_URL}. A paid Resource Key \
+                 needs a paid License Key. If you do not have one, contact us at \
+                 {CONTACT_US_URL}"
+            ))
+        );
+        let paid = ["IsMobile", "hardwarevendor"].map(String::from);
+        assert_eq!(paid_property_message(&paid), None);
+    }
+
+    /// A missing free property gives no message. Here the key returns the paid
+    /// HardwareVendor but not the free IsMobile, which needs no paid key.
+    #[test]
+    fn a_missing_free_property_is_not_flagged() {
+        let available = ["HardwareVendor"].map(String::from);
+        assert_eq!(paid_property_message(&available), None);
+    }
+
     #[test]
     #[ignore = "requires a live cloud resource key (set _51DEGREES_RESOURCE_KEY_BESPOKE)"]
     fn runs_against_the_cloud() {
@@ -242,11 +319,15 @@ mod tests {
  * - the two are added to a `Pipeline` in order.
  *
  * The convenience `DeviceDetectionPipelineBuilder::cloud(resource_key)` performs
- * the same wiring for the common case, but it does not expose the request
- * origin, which is the piece this example exists to show.
+ * this wiring for the common case. It does not expose the request origin, which
+ * is the piece this example exists to
+ * show.
  *
  * A single User-Agent Client Hints detection is then run through the pipeline
- * and `IsMobile` is printed, with the no-value case handled explicitly. The
+ * and `IsMobile` and `HardwareVendor` are printed, with the no-value case
+ * handled explicitly. HardwareVendor is returned only with a paid Resource
+ * Key, so when the key in use does not grant it the example says so, with a
+ * link to contact 51Degrees about a paid key. The
  * sample origin (`www.51degrees-example.com`) is only accepted by the cloud if
  * the resource key is locked to it, so the live test sends no origin for a
  * generic key.

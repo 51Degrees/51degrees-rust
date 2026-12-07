@@ -44,12 +44,20 @@ request, and the element never fails a request whatever the headers hold.
 
 ## Using it
 
+The crate isn't published on crates.io, so take it from this repository. Take
+`fiftyone-pipeline-core`, and every other 51Degrees crate your application
+uses, from the same place, so that they all share one copy of each crate. A
+51Degrees crate from crates.io beside them would bring a second copy of
+`fiftyone-pipeline-core`, and the element wouldn't fit your pipeline. Pin a
+commit with `rev`, so that a build doesn't move with the branch.
+
 Turn on the `reqwest-client` feature for the built-in HTTP client, which
 follows no redirects, or supply a client of your own with `set_http_client`.
 
 ```toml
 [dependencies]
-fiftyone-agent-signature = { version = "4.5", features = ["reqwest-client"] }
+fiftyone-agent-signature = { git = "https://github.com/51Degrees/51degrees-rust", rev = "<commit>", features = ["reqwest-client"] }
+fiftyone-pipeline-core = { git = "https://github.com/51Degrees/51degrees-rust", rev = "<commit>" }
 ```
 
 ```rust

@@ -33,6 +33,16 @@ use anyhow::{Context, Result};
 
 use fiftyone_device_detection::{CloudRequestEngine, DeviceDetectionCloudEngine, FlowElement};
 
+use device_detection_examples::PAID_RESOURCE_KEY_PROPERTIES;
+
+/// Where to ask about the paid License Key a paid Resource Key needs.
+const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-metadata.rs&utm_term=paid-resource-key";
+
+/// Where to create a new Resource Key. A Resource Key's properties are chosen
+/// when it is created and cannot be changed, so a missing property needs a new
+/// key rather than a change to the one in use.
+const CONFIGURE_URL: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-metadata.rs&utm_term=resource-key-required";
+
 /// The links the example's output ends with.
 const FIND_OUT_MORE: &[(&str, &str)] = &[
     ("Device Detection", "https://51degrees.com/device-detection?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-metadata.rs&utm_term=find-out-more"),
@@ -53,7 +63,9 @@ pub struct ExampleOptions {
 ///
 /// Lists the device properties the resource key grants (from the cloud device
 /// engine) and the evidence keys the cloud accepts (from the cloud request
-/// engine). Both lists are discovered from the cloud on first use.
+/// engine). Both lists are discovered from the cloud on first use. Finishes by
+/// naming the properties only a paid Resource Key returns that the key does
+/// not, with where to ask about a paid key.
 pub fn run(options: ExampleOptions) -> Result<()> {
     // Build the cloud request engine. It is the element that actually talks to
     // the cloud, so it owns the accessible-properties and evidence-keys
@@ -90,9 +102,30 @@ pub fn run(options: ExampleOptions) -> Result<()> {
     output_evidence_keys(&request_engine)
         .context("failed to fetch the accepted evidence keys from the cloud")?;
 
+    // The properties listed are those the Resource Key grants. A free key does
+    // not grant the hardware properties.
+    let available: Vec<String> = device_engine
+        .properties()
+        .iter()
+        .map(|property| property.name.clone())
+        .collect();
+    if let Some(message) = paid_property_message(&available) {
+        println!();
+        println!("{message}");
+    }
+
     Ok(())
 }
 // [example]
+
+/// The message naming the properties in [`PAID_RESOURCE_KEY_PROPERTIES`] that
+/// `available`, the properties the Resource Key returns, does not hold, with
+/// where to create a new key that includes them and where to ask about a paid
+/// one. `None` when the key returns them all.
+fn paid_property_message(available: &[String]) -> Option<String> {
+    let missing = examples_shared::missing_properties(PAID_RESOURCE_KEY_PROPERTIES, available);
+    examples_shared::paid_resource_key_message(&missing, CONFIGURE_URL, CONTACT_US_URL)
+}
 
 /// Print the device properties the resource key grants, with their category and
 /// value type, one line per property.
@@ -178,6 +211,37 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A free key, which returns none of the paid properties, gets the line
+    /// that names them with the contact-us link. A key that returns them all
+    /// gets none.
+    #[test]
+    fn a_key_without_the_paid_properties_gets_the_contact_us_link() {
+        let free = ["IsMobile"].map(String::from);
+        assert_eq!(
+            paid_property_message(&free).as_deref(),
+            Some(
+                format!(
+                    "The Resource Key in use does not return HardwareVendor, \
+                     HardwareModel and HardwareName. They need a paid Resource \
+                     Key. A Resource Key's properties are chosen when it is \
+                     created and cannot be changed, so create a new Resource Key \
+                     that includes them at {CONFIGURE_URL}. A paid Resource Key \
+                     needs a paid License Key. If you do not have one, contact us \
+                     at {CONTACT_US_URL}"
+                )
+                .as_str()
+            )
+        );
+        let paid = [
+            "IsMobile",
+            "HardwareVendor",
+            "HardwareModel",
+            "HardwareName",
+        ]
+        .map(String::from);
+        assert_eq!(paid_property_message(&paid), None);
+    }
+
     #[test]
     #[ignore = "requires a live cloud resource key (set _51DEGREES_RESOURCE_KEY_BESPOKE)"]
     fn runs_against_the_cloud() {
@@ -217,6 +281,10 @@ mod tests {
  *   it is the one that advertises which keys are accepted. When the engine's
  *   evidence filter is an enumerable whitelist the keys are listed. Otherwise
  *   the example falls back to probing a single key for inclusion.
+ *
+ * HardwareVendor, HardwareModel and HardwareName are returned only with a paid
+ * Resource Key. When the key in use does not grant them the example names
+ * them, with a link to contact 51Degrees about a paid key.
  *
  * No `ShareUsageElement` is added, because this is a console example. A
  * production web deployment should enable usage sharing.
