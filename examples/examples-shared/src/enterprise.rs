@@ -56,6 +56,27 @@ pub fn missing_properties<'a>(wanted: &[&'a str], available: &[String]) -> Vec<&
         .collect()
 }
 
+/// The names in `wanted` that `available` does not hold and that `free` does
+/// not name, in `wanted`'s order, matched ignoring case. A cloud example
+/// passes the properties it shows as `wanted` and the properties a free
+/// Resource Key includes as `free`, so a property that is missing because it
+/// needs a paid Resource Key is named, and one that is missing only because it
+/// is free is held back.
+pub fn missing_paid_properties<'a>(
+    wanted: &[&'a str],
+    free: &[&str],
+    available: &[String],
+) -> Vec<&'a str> {
+    missing_properties(wanted, available)
+        .into_iter()
+        .filter(|name| {
+            !free
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(name))
+        })
+        .collect()
+}
+
 /// The names of the properties the element whose data key is
 /// `element_data_key` in `pipeline` can return, matched ignoring case. For a
 /// cloud engine these are the properties the Resource Key returns. `None`
@@ -97,21 +118,54 @@ pub fn enterprise_data_file_message(missing: &[&str], contact_url: &str) -> Opti
     ))
 }
 
-/// The message a cloud example prints once when the Resource Key in use does
-/// not return some of the properties it asks for. It names them and gives
-/// `contact_url`, the example's own link for asking about a paid Resource
-/// Key. `None` when nothing is missing.
-pub fn paid_resource_key_message(missing: &[&str], contact_url: &str) -> Option<String> {
+/// The message a Device Detection cloud example prints once when the Resource
+/// Key in use does not return some of the properties it asks for. It names
+/// them, then, because a Resource Key's properties are chosen when it is
+/// created and cannot be changed afterwards, gives `configure_url` to create a
+/// new Resource Key that includes them, and `contact_url` to ask about the
+/// paid License Key a paid Resource Key needs. `None` when nothing is missing.
+pub fn paid_resource_key_message(
+    missing: &[&str],
+    configure_url: &str,
+    contact_url: &str,
+) -> Option<String> {
     if missing.is_empty() {
         return None;
     }
     Some(format!(
-        "The Resource Key in use does not return {}. {} a paid Resource Key. \
-         If yours is paid, add {} on the configuration page. If it is free, \
-         contact us about a paid one at {contact_url}",
+        "The Resource Key in use does not return {}. {} a paid Resource Key. A \
+         Resource Key's properties are chosen when it is created and cannot be \
+         changed, so create a new Resource Key that includes {} at \
+         {configure_url}. A paid Resource Key needs a paid License Key. If you \
+         do not have one, contact us at {contact_url}",
         join_names(missing),
         need(missing),
-        if missing.len() == 1 { "it" } else { "them" }
+        them(missing)
+    ))
+}
+
+/// The message an IP Intelligence cloud example prints once when the Resource
+/// Key in use does not return some of the properties it asks for. It names
+/// them, then, because a Resource Key's properties cannot be changed after it
+/// is created, gives `configure_url` to create a new Resource Key that holds
+/// the ones needed. Several of those properties are only in the Pro and
+/// Bespoke Resource Keys, so it also gives `contact_url` to ask about one.
+/// `None` when nothing is missing.
+pub fn paid_resource_key_message_ip(
+    missing: &[&str],
+    configure_url: &str,
+    contact_url: &str,
+) -> Option<String> {
+    if missing.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "The Resource Key in use does not return {}. A Resource Key's \
+         properties cannot be changed after it is created, so create a new \
+         Resource Key that includes the ones you need at {configure_url}. \
+         Several of them are only in the Pro and Bespoke Resource Keys, so \
+         contact us about one at {contact_url}",
+        join_names(missing)
     ))
 }
 
@@ -122,6 +176,15 @@ fn need(missing: &[&str]) -> &'static str {
         "It needs"
     } else {
         "They need"
+    }
+}
+
+/// `it` for one property and `them` for more, to refer back to a named list.
+fn them(missing: &[&str]) -> &'static str {
+    if missing.len() == 1 {
+        "it"
+    } else {
+        "them"
     }
 }
 
@@ -232,19 +295,71 @@ mod tests {
 
     #[test]
     fn nothing_missing_gives_no_paid_resource_key_message() {
-        assert_eq!(paid_resource_key_message(&[], "https://x"), None);
+        assert_eq!(
+            paid_resource_key_message(&[], "https://configure", "https://contact"),
+            None
+        );
+        assert_eq!(
+            paid_resource_key_message_ip(&[], "https://configure", "https://contact"),
+            None
+        );
     }
 
     #[test]
-    fn the_paid_resource_key_message_names_each_property_and_the_link() {
-        let message = paid_resource_key_message(&["A", "B"], "https://x").unwrap();
+    fn the_paid_resource_key_message_creates_a_new_key_and_links_to_contact_us() {
+        let message =
+            paid_resource_key_message(&["A", "B"], "https://configure", "https://contact").unwrap();
         assert_eq!(
             message,
             "The Resource Key in use does not return A and B. They need a paid \
-             Resource Key. If yours is paid, add them on the configuration page. If it is \
-             free, contact us about a paid one at https://x"
+             Resource Key. A Resource Key's properties are chosen when it is \
+             created and cannot be changed, so create a new Resource Key that \
+             includes them at https://configure. A paid Resource Key needs a \
+             paid License Key. If you do not have one, contact us at \
+             https://contact"
         );
-        let one = paid_resource_key_message(&["A"], "https://x").unwrap();
+        let one =
+            paid_resource_key_message(&["A"], "https://configure", "https://contact").unwrap();
         assert!(one.contains("does not return A. It needs a paid Resource Key."));
+        assert!(one.contains("create a new Resource Key that includes it at https://configure."));
+    }
+
+    #[test]
+    fn the_ip_paid_resource_key_message_creates_a_new_key_and_notes_pro_and_bespoke() {
+        let message =
+            paid_resource_key_message_ip(&["A", "B"], "https://configure", "https://contact")
+                .unwrap();
+        assert_eq!(
+            message,
+            "The Resource Key in use does not return A and B. A Resource Key's \
+             properties cannot be changed after it is created, so create a new \
+             Resource Key that includes the ones you need at https://configure. \
+             Several of them are only in the Pro and Bespoke Resource Keys, so \
+             contact us about one at https://contact"
+        );
+    }
+
+    #[test]
+    fn missing_paid_names_a_paid_property_a_shorter_list_would_miss() {
+        // The example shows free and paid properties together. A key that
+        // returns only the free ones is missing the paid ones, among them
+        // PlatformName, which a list of HardwareVendor alone would leave out.
+        let shown = ["IsMobile", "HardwareVendor", "BrowserName", "PlatformName"];
+        let free = ["IsMobile", "DeviceType"];
+        let available = vec!["IsMobile".to_owned()];
+        assert_eq!(
+            missing_paid_properties(&shown, &free, &available),
+            vec!["HardwareVendor", "BrowserName", "PlatformName"]
+        );
+    }
+
+    #[test]
+    fn missing_paid_holds_back_a_missing_free_property() {
+        // DeviceType is free, so a key that returns everything the example
+        // shows but DeviceType needs no paid Resource Key and is not named.
+        let shown = ["IsMobile", "DeviceType", "HardwareVendor"];
+        let free = ["IsMobile", "DeviceType"];
+        let available = vec!["IsMobile".to_owned(), "HardwareVendor".to_owned()];
+        assert!(missing_paid_properties(&shown, &free, &available).is_empty());
     }
 }

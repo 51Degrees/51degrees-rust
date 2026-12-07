@@ -34,8 +34,14 @@ use fiftyone_pipeline_core::{ElementData, Evidence, PropertyValue};
 
 use ip_intelligence_examples::PAID_RESOURCE_KEY_PROPERTIES;
 
-/// Where to ask about a paid Resource Key.
+/// Where to ask about a Pro or Bespoke Resource Key, which some of the
+/// properties need.
 const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-get-all-properties.rs&utm_term=paid-resource-key";
+
+/// Where to create a new Resource Key. A Resource Key's properties cannot be
+/// changed after it is created, so a missing property needs a new key rather
+/// than a change to the one in use.
+const CONFIGURE_URL: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-get-all-properties.rs&utm_term=resource-key-required";
 
 /// The links the example's output ends with.
 const FIND_OUT_MORE: &[(&str, &str)] = &[
@@ -125,10 +131,11 @@ pub fn run(options: Options) -> Result<()> {
 
 /// The message naming the properties in [`PAID_RESOURCE_KEY_PROPERTIES`] that
 /// `available`, the properties the Resource Key returns, does not hold, with
-/// where to ask about a paid key. `None` when the key returns them all.
+/// where to create a new key that includes them and where to ask about a Pro or
+/// Bespoke Resource Key. `None` when the key returns them all.
 fn paid_property_message(available: &[String]) -> Option<String> {
     let missing = examples_shared::missing_properties(PAID_RESOURCE_KEY_PROPERTIES, available);
-    examples_shared::paid_resource_key_message(&missing, CONTACT_US_URL)
+    examples_shared::paid_resource_key_message_ip(&missing, CONFIGURE_URL, CONTACT_US_URL)
 }
 
 /// Render any property value for display.
@@ -221,11 +228,16 @@ mod tests {
         assert_eq!(
             paid_property_message(&free).as_deref(),
             Some(
-                "The Resource Key in use does not return Region, State, Town, Latitude, \
-                 Longitude, AccuracyRadiusMin and TimeZoneOffset. They need a paid \
-                 Resource Key. If yours is paid, add them on the configuration page. If it is free, contact us \
-                 about a paid one at \
-                 https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-get-all-properties.rs&utm_term=paid-resource-key"
+                format!(
+                    "The Resource Key in use does not return Region, State, Town, \
+                     Latitude, Longitude, AccuracyRadiusMin and TimeZoneOffset. A \
+                     Resource Key's properties cannot be changed after it is \
+                     created, so create a new Resource Key that includes the ones \
+                     you need at {CONFIGURE_URL}. Several of them are only in the \
+                     Pro and Bespoke Resource Keys, so contact us about one at \
+                     {CONTACT_US_URL}"
+                )
+                .as_str()
             )
         );
         let paid: Vec<String> = PAID_RESOURCE_KEY_PROPERTIES

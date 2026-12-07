@@ -50,11 +50,21 @@ const FIND_OUT_MORE: &[(&str, &str)] = &[
     ("Documentation", "https://51degrees.com/documentation/index.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-mixed-getting-started.rs&utm_term=find-out-more"),
 ];
 
-/// Where to ask about a paid Resource Key.
+/// Where to ask about the paid License Key a paid Resource Key needs.
 const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-mixed-getting-started.rs&utm_term=paid-resource-key";
 
-/// The properties the example asks for that only a paid Resource Key returns.
-const PAID_PROPERTIES: &[&str] = &["HardwareVendor"];
+/// Where to create a new Resource Key. A Resource Key's properties are chosen
+/// when it is created and cannot be changed, so a missing property needs a new
+/// key rather than a change to the one in use.
+const CONFIGURE_URL: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-mixed-getting-started.rs&utm_term=resource-key-required";
+
+/// The device-detection properties the example shows for each sample.
+const SHOWN_PROPERTIES: &[&str] = &["IsMobile", "PlatformName", "BrowserName", "HardwareVendor"];
+
+/// The properties a free Resource Key returns. A shown property that is not one
+/// of these needs a paid Resource Key, so a missing free property is not
+/// flagged.
+const FREE_PROPERTIES: &[&str] = &["IsMobile", "DeviceType"];
 
 /// The evidence key under which the User-Agent is supplied. The cloud Device
 /// Detection engine reads it after the cloud request engine forwards it.
@@ -195,12 +205,14 @@ pub fn run(options: &Options, out: &mut dyn Write) -> anyhow::Result<()> {
 }
 // [example]
 
-/// The message naming the properties in [`PAID_PROPERTIES`] that `available`,
-/// the properties the Resource Key returns, does not hold, with where to ask
-/// about a paid key. `None` when the key returns them all.
+/// The message naming the shown device-detection properties that need a paid
+/// Resource Key and that `available`, the properties the Resource Key returns,
+/// does not hold, with where to create a new key and where to ask about a paid
+/// one. `None` when the key returns them all.
 fn paid_property_message(available: &[String]) -> Option<String> {
-    let missing = examples_shared::missing_properties(PAID_PROPERTIES, available);
-    examples_shared::paid_resource_key_message(&missing, CONTACT_US_URL)
+    let missing =
+        examples_shared::missing_paid_properties(SHOWN_PROPERTIES, FREE_PROPERTIES, available);
+    examples_shared::paid_resource_key_message(&missing, CONFIGURE_URL, CONTACT_US_URL)
 }
 
 /// Process one sample through the pipeline and print both the device and the IP
@@ -342,20 +354,25 @@ mod tests {
     use super::*;
 
     /// A free key, which does not return HardwareVendor, gets the line that
-    /// names it with the contact-us link. A key that returns it gets none.
+    /// names it, tells the reader to create a new Resource Key that includes it,
+    /// because a Resource Key's properties cannot be changed once it is created,
+    /// and says where to ask about a paid one. A key that returns every shown
+    /// device property gets no message.
     #[test]
-    fn a_key_without_the_paid_property_gets_the_contact_us_link() {
+    fn a_free_key_is_told_to_create_a_new_key_and_where_to_ask_about_a_paid_one() {
         let free = ["IsMobile", "PlatformName", "BrowserName"].map(String::from);
         assert_eq!(
-            paid_property_message(&free).as_deref(),
-            Some(
-                "The Resource Key in use does not return HardwareVendor. It needs a \
-                 paid Resource Key. If yours is paid, add it on the configuration page. If it is free, contact us \
-                 about a paid one at \
-                 https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-mixed-getting-started.rs&utm_term=paid-resource-key"
-            )
+            paid_property_message(&free),
+            Some(format!(
+                "The Resource Key in use does not return HardwareVendor. It needs \
+                 a paid Resource Key. A Resource Key's properties are chosen when \
+                 it is created and cannot be changed, so create a new Resource \
+                 Key that includes it at {CONFIGURE_URL}. A paid Resource Key \
+                 needs a paid License Key. If you do not have one, contact us at \
+                 {CONTACT_US_URL}"
+            ))
         );
-        let paid = ["IsMobile", "hardwarevendor"].map(String::from);
+        let paid = ["IsMobile", "platformname", "browsername", "hardwarevendor"].map(String::from);
         assert_eq!(paid_property_message(&paid), None);
     }
 
