@@ -51,7 +51,7 @@ native host with a tokio runtime.
 
 ```toml
 [dependencies]
-fodid-client = { version = "4.5", features = ["reqwest-client"] }
+fodid-client = { version = "4.6", features = ["reqwest-client"] }
 ```
 
 Without the feature the crate carries no HTTP stack at all, which is what
