@@ -414,16 +414,22 @@ submodule is checked out and from that file otherwise.
   `ci/measure-wasm-size.sh` over the separate `ci/wasm-size` workspace, which
   gives the module size in `ip-intelligence-translation/README.md`.
 - No test or example run downloads a data file from the data repository's
-  links. `pull-request.yml`, `examples.yml`, `nightly-performance.yml`,
+  links. `pull-request.yml`, `examples.yml`,
   `dotnet-comparison.yml`, `release-timing.yml` and both jobs of
   `publish.yml` take the free data files from the one shared copy of the
   assets that common-ci's Nightly Shared Assets workflow downloads each day,
   through `.github/actions/fetched-data-files`. That action runs common-ci's
   `fetch-assets` action, which restores them, and copies each asset into
-  `cxx/data` under the name the data repository gives it. A file that is
+  `cxx/data` under the name the data repository gives it. The builds that
+  run through common-ci's workflows, the release candidate, the performance
+  nightly and the pull request builds, take them through
+  `ci/fetch-assets.ps1` instead, from the same shared copy. It also copies
+  the licensed `TAC-HashV41.hash` and `51Degrees-EnterpriseIpiV41.ipi`, which
+  the performance graphs measure. A file that is
   missing fails the job. `ci/run-examples-on-free-data.ps1`,
-  `ci/setup-environment.ps1` and `ci/run-performance-tests.ps1` check the
-  files are there in CI rather than downloading them.
+  `ci/fetch-assets.ps1` and `ci/run-performance-tests.ps1` check the
+  files are there in CI rather than downloading them. `ci/setup-environment.ps1`
+  doesn't, because common-ci's Pre Build runs it before anything is fetched.
   The licensed data files are not kept in the Actions cache or an artifact.
   Each job that reads one restores it from the shared copy through
   common-ci's fetch step, decrypted with `CACHE_ENCRYPTION_KEY`, and no cache
@@ -514,24 +520,41 @@ submodule is checked out and from that file otherwise.
   `parity/allowed-differences.json` does not list with its reason. See
   [parity/README.md](parity/README.md). It runs on pushes to `main` and on
   pull requests into `main` and `release/**`.
-- `nightly-release-candidate.yml` starts `pull-request.yml` on rc by hand
-  each night, which builds everything, macOS included, and waits for it, so
-  its badge on common-ci's dashboard shows whether the next release builds.
-- `nightly-performance.yml` is the nightly (and on-demand) on-premise
-  throughput run on rc that feeds the documentation performance graphs. Its adapter,
+- `nightly-release-candidate.yml` calls common-ci's nightly-release-candidate
+  each night on rc. It packages the crates with the scripts common-ci's
+  publish stages call (`ci/get-next-package-version.ps1`,
+  `ci/package-update-required.ps1`, `ci/build-package-requirements.ps1`,
+  `ci/build-package.ps1` and `ci/install-package.ps1`) and runs
+  `ci/run-integration-tests.ps1` on every entry in `ci/options.json`, which
+  runs the workspace's tests, clippy and the documentation build, then tests
+  the examples against those packages. Nothing is published.
+- `nightly-performance.yml` calls common-ci's nightly-performance each night
+  on rc, on the entry in `ci/options.json` that sets `RunPerformance`, and
+  feeds the documentation performance graphs. Its adapter,
   `ci/run-performance-tests.ps1`, runs the performance examples against this
-  checkout's crates through `ci/test-examples-against-source.ps1`. Each
-  example writes its own results JSON, and common-ci provides the steps that
-  validate and compare it (`steps/publish-performance-results.ps1` and
-  `steps/compare-performance.ps1`). It also runs the JavaScript builder's
-  minification performance test, `javascript-builder/tests/performance.rs`,
-  in release, which fails when minifying adds more than its budget to a
-  render. That step comes after the night's figures are uploaded and before
-  the comparison, because the comparison switches the checkout to the images
-  branch and removes every file from it. The comparison runs whatever the
-  test's result. See
+  checkout's crates through `ci/test-examples-against-source.ps1` and writes
+  one results file for the entry, with each metric prefixed by its product,
+  as java does. In CI the examples read the Enterprise files,
+  `TAC-HashV41.hash` and `51Degrees-EnterpriseIpiV41.ipi`, which
+  `ci/fetch-assets.ps1` puts in `cxx/data` from the shared copy and the
+  adapter names in `_51DEGREES_DD_PATH` and `_51DEGREES_IPI_PATH`, so the
+  graphs measure Enterprise. A local run without them reads the free files.
+  common-ci compares and draws the results. The
+  graph history starts again under those names from the move onto common-ci,
+  and the documentation's nightly benchmarks page names the new graphs. As in
+  the other languages, common-ci's pull request builds also run the adapter
+  on that entry, without comparing or drawing anything.
+  A second job runs the JavaScript builder's minification performance test,
+  `javascript-builder/tests/performance.rs`, in release, which fails when
+  minifying adds more than its budget to a render. It is a job of its own, so
+  its result and the night's graphs do not hold each other up.
+- `pull-requests.yml` builds the pull requests into rc by hand through
+  common-ci's nightly-pull-requests, as the Nightly Pipeline does each night.
+  `release-pull-request.yml` builds the release pull request, rc into main,
+  on every entry in `ci/options.json` through common-ci's
+  release-pull-request. `pull-request.yml` builds both as well. See
   [ci/missing-ci-scripts.md](ci/missing-ci-scripts.md) for how this relates to
-  the org-standard reusable-workflow contract and the planned direction.
+  the org-standard reusable-workflow contract.
 
 ## Conventions and gotchas
 

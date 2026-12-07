@@ -1,18 +1,23 @@
 [
     {
         "Name": "Windows",
-        "Image": "windows-latest"
+        "Image": "windows-latest",
+        "PackageRequirement": true
     },
     {
         "Name": "Ubuntu_22.04",
-        "Image": "ubuntu-22.04"
+        "Image": "ubuntu-22.04",
+        "PackageRequirement": true
     },
     {
         "Name": "Ubuntu_24.04",
-        "Image": "ubuntu-24.04"
+        "Image": "ubuntu-24.04",
+        "PackageRequirement": true,
+        "RunPerformance": true
     },
     {
         "Name": "macOS",
-        "Image": "macos-latest"
+        "Image": "macos-latest",
+        "PackageRequirement": true
     }
 ]
