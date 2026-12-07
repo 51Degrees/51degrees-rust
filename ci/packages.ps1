@@ -129,3 +129,16 @@ function Read-ReleasePlan([string]$Path) {
         Versions = $plan.Versions
     }
 }
+
+# Writes each crate's version from the plan and copies in the sources git
+# does not hold, the OWID source, the C sources, the translations and the
+# derived-properties commit, as a crate is packaged and published from them.
+# build-package.ps1 and publish-package.ps1 both run it, so a crate is
+# published from the tree it was packaged and tested from.
+function Initialize-CrateSources([string]$RepoPath, [string]$PlanFile) {
+    & (Join-Path $PSScriptRoot 'set-crate-versions.ps1') -PlanFile $PlanFile -Root $RepoPath
+    foreach ($copy in 'copy-owid-source.ps1', 'copy-cxx-sources.ps1', 'copy-translations.ps1',
+            'record-derived-properties-commit.ps1') {
+        & (Join-Path $PSScriptRoot $copy) -RepoRoot $RepoPath
+    }
+}
