@@ -53,13 +53,16 @@
 //! when it does not, so this test starts covering them automatically once a
 //! paid key is expanded for marketing.
 //!
-//! A call with a Resource Key is the browser's route. Where the cloud hands
-//! out the browser tests, as it does for a key whose properties include
-//! HumanConfidence, the answer must carry no 51Did, with a reason in its
-//! place. Where it hands out none, the 51Did comes on that call and is
-//! checked. The usages and the consent strings are also checked on a call
-//! with the License Key in `_51DEGREES_LICENSE_KEY_51DID` alone, which must
-//! never be handed the browser tests.
+//! A call with a Resource Key is the browser's route. Where the key lists
+//! HumanConfidence, the cloud holds the 51Did on the first call and hands
+//! out the browser tests, so the 51Did can carry their result. That first
+//! answer must carry no 51Did, give the browser test answers as the reason,
+//! and carry a sealed `derived.humanconfidence`. The 51Did comes on a second
+//! call with the same evidence plus `51D_BTDone`, the sealed HumanConfidence
+//! the browser tests send back once they have run, and is checked there.
+//! The usages are also checked on a call with the License Key in
+//! `_51DEGREES_LICENSE_KEY_51DID` alone, naming only the 51Did properties,
+//! which is not handed the browser tests.
 
 use fodid::{FodId, IdType, Usage};
 
@@ -230,23 +233,115 @@ fn each_key_that_is_set_gets_a_pass_under_its_own_name() {
 }
 
 /// Calls the cloud JSON endpoint for the given `id.usage` and returns the
-/// parsed response body.
+/// parsed body of the call that carries the browser test answers.
 fn request_usage(resource_key: &str, usage: &str) -> serde_json::Value {
-    request_with(resource_key, "id.usage", usage)
+    request_with_browser_test_answers(resource_key, "id.usage", usage)
+}
+
+/// The start of the reason the cloud gives for holding the 51Did on a
+/// browser's first call. The rest of the text is not pinned.
+const HELD_REASON: &str =
+    "Can not form IdProbGlobal. The browser test answers have not come back yet";
+
+/// True if `value` has the shape of a sealed HumanConfidence, being 40 or
+/// more base64url characters.
+fn is_sealed(value: &str) -> bool {
+    value.len() >= 40
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[test]
+fn a_sealed_value_is_forty_or_more_base64url_characters() {
+    assert!(is_sealed(&"A-_z9".repeat(8)));
+    assert!(!is_sealed(&"A".repeat(39)));
+    assert!(!is_sealed(&format!("{}=", "A".repeat(40))));
+    assert!(!is_sealed(&format!("{}+", "A".repeat(40))));
+}
+
+/// Calls the cloud JSON endpoint as a browser does, with one extra query
+/// parameter. The first call must carry a sealed HumanConfidence and be
+/// held for the browser tests, and the
+/// parsed body of the second, with the same evidence plus their answer as
+/// `51D_BTDone`, is returned.
+fn request_with_browser_test_answers(
+    resource_key: &str,
+    name: &str,
+    value: &str,
+) -> serde_json::Value {
+    let label = format!("{name}={value}");
+    let first = request_with(resource_key, name, value, None);
+    let sealed = first
+        .get("derived")
+        .and_then(|derived| string_field(derived, "humanconfidence"))
+        .unwrap_or_default();
+    assert!(
+        is_sealed(sealed),
+        "{label}: the first answer carries a sealed HumanConfidence in \
+         derived.humanconfidence, so the key must list HumanConfidence. \
+         It got {} characters.",
+        sealed.len()
+    );
+    assert!(
+        handed_browser_tests(&first),
+        "{label}: a Resource Key call's first answer hands out the browser tests"
+    );
+    let fodid = first
+        .get("fodid")
+        .unwrap_or_else(|| panic!("{label}: the first answer carries the fodid member"));
+    for field in ["idprobglobal", "idproblic"] {
+        assert!(
+            string_field(fodid, field).is_none(),
+            "{label}: a Resource Key call's first answer carries no 51Did, and \
+             {field} was returned"
+        );
+    }
+    let reason = string_field(fodid, "idprobglobalnullreason").unwrap_or_default();
+    assert!(
+        reason.starts_with(HELD_REASON),
+        "{label}: the first answer gives the reason '{reason}' for no 51Did, and \
+         it should begin '{HELD_REASON}'"
+    );
+    eprintln!(
+        "{label}: the browser tests, no 51Did and a sealed HumanConfidence of {} \
+         characters on the first call, as expected",
+        sealed.len()
+    );
+    request_with(resource_key, name, value, Some(sealed))
+}
+
+/// Asserts that the 51Did in `name` of `fodid` comes with no null reason.
+fn assert_no_null_reason(label: &str, fodid: &serde_json::Value, name: &str) {
+    assert!(
+        string_field(fodid, &format!("{name}nullreason")).is_none(),
+        "{label}: a 51Did with a null reason: {fodid}"
+    );
 }
 
 /// The 51Did properties every call names.
 const FODID_VALUES: &str = "fodid.idprobglobal,fodid.idproblic";
 
 /// Calls the cloud JSON endpoint with one extra query parameter, naming the
-/// 51Did properties, and returns the parsed response body.
-fn request_with(resource_key: &str, name: &str, value: &str) -> serde_json::Value {
-    let body = ureq::get(&cloud_json_url())
+/// 51Did properties, and returns the parsed response body. `answers` is the
+/// sealed HumanConfidence the browser tests send back as `51D_BTDone`, or
+/// `None` for the first call.
+fn request_with(
+    resource_key: &str,
+    name: &str,
+    value: &str,
+    answers: Option<&str>,
+) -> serde_json::Value {
+    let mut request = ureq::get(&cloud_json_url())
         .query("resource", resource_key)
         .query("values", FODID_VALUES)
         .query("user-agent", USER_AGENT)
         .query("client-ip", CLIENT_IP)
-        .query(name, value)
+        .query(name, value);
+    if let Some(answers) = answers {
+        request = request.query("51D_BTDone", answers);
+    }
+    let body = request
         .call()
         .unwrap_or_else(|e| panic!("cloud request for {name}={value} should succeed: {e}"))
         .into_string()
@@ -294,29 +389,23 @@ fn request_with_license(license: &str, name: &str, value: &str) -> serde_json::V
 #[test]
 #[ignore = "live cloud test: set a resource key and run with `--include-ignored` (see module docs)"]
 fn consent_string_sets_the_usage_is_indirect_bit() {
-    for (key_name, resource_key) in resource_keys() {
+    let keys = resource_keys();
+    let mut proven = 0;
+    for (key_name, resource_key) in &keys {
         eprintln!("Consent strings with {key_name}.");
-        consent_string_sets_the_usage_is_indirect_bit_with(true, |name, value| {
-            request_with(&resource_key, name, value)
+        proven += consent_string_sets_the_usage_is_indirect_bit_with(|name, value| {
+            request_with_browser_test_answers(resource_key, name, value)
         });
     }
-    if let Some(license) = license_key() {
-        eprintln!("Consent strings with {LICENSE_KEY_ENV} alone.");
-        let proven = consent_string_sets_the_usage_is_indirect_bit_with(false, |name, value| {
-            request_with_license(&license, name, value)
-        });
-        assert!(
-            proven > 0,
-            "{LICENSE_KEY_ENV} alone returned no identifier for either consent string"
-        );
-    }
+    assert!(
+        keys.is_empty() || proven > 0,
+        "no resource key returned an identifier for either consent string"
+    );
 }
 
 /// The consent string check for one key, sending each request with
-/// `request`, and the number of identifiers whose bit it read. A key on the
-/// browser's route, `browser_route`, may be handed the browser tests.
+/// `request`, and the number of identifiers whose bit it read.
 fn consent_string_sets_the_usage_is_indirect_bit_with(
-    browser_route: bool,
     request: impl Fn(&str, &str) -> serde_json::Value,
 ) -> usize {
     let mut proven = 0;
@@ -325,10 +414,6 @@ fn consent_string_sets_the_usage_is_indirect_bit_with(
         // sending one would leave the bit clear and this would prove the
         // opposite of what it says.
         let response = request("tcstring", tc_string);
-        let label = format!("consent string granting {expected:?}");
-        if browser_route_answer(&label, &response, browser_route, false) {
-            continue;
-        }
 
         let Some(fodid) = response.get("fodid") else {
             eprintln!(
@@ -340,6 +425,7 @@ fn consent_string_sets_the_usage_is_indirect_bit_with(
 
         for name in ["idprobglobal", "idproblic"] {
             if let Some(value) = string_field(fodid, name) {
+                assert_no_null_reason(&format!("consent/{expected:?}/{name}"), fodid, name);
                 // A consent string granting a marketing usage produces a
                 // marketing identifier, so the terms travel with it too.
                 assert_valid_51did(
@@ -492,18 +578,24 @@ fn string_field<'a>(element: &'a serde_json::Value, name: &str) -> Option<&'a st
 // Run it with `cargo test -p fodid --test cloud_51did -- --include-ignored`.
 #[test]
 #[ignore = "live cloud test: set a resource key and run with `--include-ignored` (see module docs)"]
-fn each_usage_gets_a_51did_or_the_browser_tests() {
+fn each_usage_gets_a_51did() {
     for (key_name, resource_key) in resource_keys() {
         eprintln!("Usages with {key_name}.");
-        usages_get_a_51did_with(true, |usage| request_usage(&resource_key, usage));
+        usages_get_a_51did_with(|usage| request_usage(&resource_key, usage));
     }
     let Some(license) = license_key() else {
         eprintln!("{LICENSE_KEY_ENV} is not set, so the usages are not checked with it.");
         return;
     };
     eprintln!("Usages with {LICENSE_KEY_ENV} alone.");
-    usages_get_a_51did_with(false, |usage| {
-        request_with_license(&license, "id.usage", usage)
+    usages_get_a_51did_with(|usage| {
+        let response = request_with_license(&license, "id.usage", usage);
+        assert!(
+            !handed_browser_tests(&response),
+            "id.usage={usage}: a License Key call naming only the 51Did properties \
+             is not handed the browser tests"
+        );
+        response
     });
 }
 
@@ -572,59 +664,10 @@ fn the_browser_tests_are_handed_out_where_their_script_is_present() {
     }
 }
 
-/// Whether `response` hands out the browser tests, having checked that it
-/// carries no 51Did then. Only a call on the browser's route, `browser_route`,
-/// may be handed them. Where it carries the `fodid` member, a reason stands
-/// in place of the 51Did. Where it carries none, that is a failure only when
-/// `required`.
-fn browser_route_answer(
-    label: &str,
-    response: &serde_json::Value,
-    browser_route: bool,
-    required: bool,
-) -> bool {
-    if !handed_browser_tests(response) {
-        return false;
-    }
-    assert!(
-        browser_route,
-        "{label}: a License Key call is never handed the browser tests"
-    );
-    let Some(fodid) = response.get("fodid") else {
-        assert!(!required, "{label}: the answer carries no fodid member");
-        eprintln!("{label}: no fodid member, as the key isn't entitled to it");
-        return true;
-    };
-    for name in ["idprobglobal", "idproblic"] {
-        assert!(
-            string_field(fodid, name).is_none(),
-            "{label}: a Resource Key call's first answer carries no 51Did, and \
-             {name} was returned"
-        );
-    }
-    let reason = fodid
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(name, _)| name.ends_with("nullreason"))
-        .find_map(|(_, value)| value.as_str().filter(|text| !text.is_empty()));
-    assert!(
-        reason.is_some(),
-        "{label}: the answer says why there is no 51Did: {fodid}"
-    );
-    eprintln!("{label}: the browser tests and no 51Did, as expected");
-    true
-}
-
-/// The usage check for one key, sending each request with `request`. A key
-/// on the browser's route, `browser_route`, may be handed the browser tests.
-fn usages_get_a_51did_with(browser_route: bool, request: impl Fn(&str) -> serde_json::Value) {
+/// The usage check for one key, sending each request with `request`.
+fn usages_get_a_51did_with(request: impl Fn(&str) -> serde_json::Value) {
     for usage in USAGES {
         let response = request(usage.name);
-        let label = format!("id.usage={}", usage.name);
-        if browser_route_answer(&label, &response, browser_route, usage.required) {
-            continue;
-        }
 
         // The cloud groups 51Did properties under a 'fodid' element. It is
         // absent when the key's account does not include the fodid.* properties.
@@ -652,13 +695,11 @@ fn usages_get_a_51did_with(browser_route: bool, request: impl Fn(&str) -> serde_
         // idprobglobal is the global 51Did for this usage. It is required for
         // non-marketing and validated when a marketing usage returns it.
         match string_field(fodid, "idprobglobal") {
-            Some(idprobglobal) => assert_valid_51did(
-                &format!("{}/idprobglobal", usage.name),
-                idprobglobal,
-                usage.terms,
-                usage.expected,
-                false,
-            ),
+            Some(idprobglobal) => {
+                let label = format!("{}/idprobglobal", usage.name);
+                assert_no_null_reason(&label, fodid, "idprobglobal");
+                assert_valid_51did(&label, idprobglobal, usage.terms, usage.expected, false)
+            }
             None if usage.required => {
                 panic!(
                     "id.usage={}: no idprobglobal returned. fodid element: {fodid}",
@@ -675,6 +716,7 @@ fn usages_get_a_51did_with(browser_route: bool, request: impl Fn(&str) -> serde_
         // idproblic is scoped to the caller's license and is validated whenever
         // it is returned.
         if let Some(idproblic) = string_field(fodid, "idproblic") {
+            assert_no_null_reason(&format!("{}/idproblic", usage.name), fodid, "idproblic");
             assert_valid_51did(
                 &format!("{}/idproblic", usage.name),
                 idproblic,
