@@ -34,6 +34,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use axum::http::request::Parts;
 use fiftyone_pipeline_core::{EvidenceKeyFilterWhitelist, Pipeline};
 use fiftyone_pipeline_web::{EndpointOptions, WebEndpoint, WebIntegrationOptions, WebPipeline};
 
@@ -48,11 +49,16 @@ pub struct FiftyOneState {
     inner: Arc<Inner>,
 }
 
+/// The function [`FiftyOneState::with_evidence`] stores, giving the evidence
+/// an application adds to a request.
+type AddEvidence = dyn Fn(&Parts) -> Vec<(String, String)> + Send + Sync;
+
 /// The owned contents of a [`FiftyOneState`], referenced through one `Arc`.
 struct Inner {
     pipeline: Arc<Pipeline>,
     options: WebIntegrationOptions,
     endpoint_options: EndpointOptions,
+    add_evidence: Option<Arc<AddEvidence>>,
 }
 
 impl FiftyOneState {
@@ -90,7 +96,74 @@ impl FiftyOneState {
                 pipeline,
                 options,
                 endpoint_options,
+                add_evidence: None,
             }),
+        }
+    }
+
+    /// Add evidence of the application's own to each request before the
+    /// pipeline processes it.
+    ///
+    /// The middleware and the two endpoint handlers call `add` with the
+    /// request's parts, and add each key and value it gives to the request's
+    /// flow data with [`fiftyone_pipeline_core::FlowData::add_evidence`].
+    /// That is for values the request itself does not carry, such as the
+    /// JA4 value of the TLS connection (`server.ja4`), which a server that
+    /// ends TLS works out, or a Resource Key (`fiftyone.resource-key`). An
+    /// earlier layer can put such a value in the request extensions for
+    /// `add` to read. A key the request already gives takes the value `add`
+    /// gives. `add` runs on the async runtime, so it should be quick.
+    ///
+    /// [`crate::process_request`] and [`crate::process_request_with_method`]
+    /// do not call it, because a [`crate::CapturedRequest`] holds no
+    /// extensions.
+    ///
+    /// ```
+    /// use fiftyone_pipeline_web::{WebIntegrationOptions, WebPipeline};
+    /// use fiftyone_pipeline_web_axum::FiftyOneState;
+    ///
+    /// /// The JA4 value of the TLS connection, from an earlier layer.
+    /// #[derive(Clone)]
+    /// struct Ja4(String);
+    ///
+    /// let web = WebPipeline::build(Vec::new(), WebIntegrationOptions::default()).unwrap();
+    /// let state = FiftyOneState::from_web_pipeline(&web).with_evidence(|parts| {
+    ///     let mut added = vec![("fiftyone.resource-key".to_owned(), "my-key".to_owned())];
+    ///     if let Some(Ja4(ja4)) = parts.extensions.get::<Ja4>() {
+    ///         added.push(("server.ja4".to_owned(), ja4.clone()));
+    ///     }
+    ///     added
+    /// });
+    /// # let _ = state;
+    /// ```
+    pub fn with_evidence<F, K, V>(self, add: F) -> Self
+    where
+        F: Fn(&Parts) -> Vec<(K, V)> + Send + Sync + 'static,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let add_evidence: Arc<AddEvidence> = Arc::new(move |parts: &Parts| {
+            add(parts)
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into()))
+                .collect()
+        });
+        FiftyOneState {
+            inner: Arc::new(Inner {
+                pipeline: Arc::clone(&self.inner.pipeline),
+                options: self.inner.options.clone(),
+                endpoint_options: self.inner.endpoint_options.clone(),
+                add_evidence: Some(add_evidence),
+            }),
+        }
+    }
+
+    /// The evidence the function given to [`FiftyOneState::with_evidence`]
+    /// adds to a request, or none when there is no such function.
+    pub(crate) fn added_evidence(&self, parts: &Parts) -> Vec<(String, String)> {
+        match &self.inner.add_evidence {
+            Some(add) => add(parts),
+            None => Vec::new(),
         }
     }
 

@@ -119,6 +119,7 @@ async fn serve(
     endpoint: Endpoint,
 ) -> Response {
     let (parts, _) = request.into_parts();
+    let added = state.added_evidence(&parts);
     let peer_addr = parts
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
@@ -136,6 +137,7 @@ async fn serve(
         &state,
         captured,
         Some(parts.method),
+        added,
         move |flow_data, request| serve_if_none_match(flow_data, request, &precondition_options),
         move |flow_data, request| match endpoint {
             Endpoint::JavaScript => serve_javascript(&flow_data, request, &options),
