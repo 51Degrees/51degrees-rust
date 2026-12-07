@@ -34,6 +34,16 @@ use fiftyone_device_detection::{DeviceDetectionPipelineBuilder, Evidence, DEVICE
 // re-exported by the facade, so it is brought in from the core crate directly.
 use fiftyone_pipeline_core::ElementData;
 
+use device_detection_examples::PAID_RESOURCE_KEY_PROPERTIES;
+
+/// Where to ask about the paid License Key a paid Resource Key needs.
+const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-get-all-properties.rs&utm_term=paid-resource-key";
+
+/// Where to create a new Resource Key. A Resource Key's properties are chosen
+/// when it is created and cannot be changed, so a missing property needs a new
+/// key rather than a change to the one in use.
+const CONFIGURE_URL: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-get-all-properties.rs&utm_term=resource-key-required";
+
 /// The links the example's output ends with.
 const FIND_OUT_MORE: &[(&str, &str)] = &[
     ("Device Detection", "https://51degrees.com/device-detection?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-get-all-properties.rs&utm_term=find-out-more"),
@@ -80,7 +90,9 @@ impl ExampleOptions {
 /// Processes a single User-Agent and prints every property the resource key
 /// returns for it, reading the values straight out of the dynamic result bag
 /// rather than from a hard-coded list. This way the output reflects exactly the
-/// properties the configured key grants.
+/// properties the configured key grants. Finishes by naming the properties
+/// only a paid Resource Key returns that the key does not, with where to ask
+/// about a paid key.
 pub fn run(options: ExampleOptions) -> Result<()> {
     let mut builder = DeviceDetectionPipelineBuilder::cloud(options.resource_key);
     if let Some(endpoint) = options.endpoint {
@@ -122,7 +134,6 @@ pub fn run(options: ExampleOptions) -> Result<()> {
             "(no properties were returned; check that the resource key grants \
              device-detection properties)"
         );
-        return Ok(());
     }
 
     for name in names {
@@ -132,9 +143,25 @@ pub fn run(options: ExampleOptions) -> Result<()> {
         println!("{name} = {}", truncate(&value));
     }
 
+    // The properties the cloud engine can return are those the Resource Key
+    // grants. A free key does not grant the hardware properties.
+    let available = examples_shared::element_properties(&pipeline, DEVICE_DATA_KEY.name());
+    if let Some(message) = available.as_deref().and_then(paid_property_message) {
+        println!("{message}");
+    }
+
     Ok(())
 }
 // [example]
+
+/// The message naming the properties in [`PAID_RESOURCE_KEY_PROPERTIES`] that
+/// `available`, the properties the Resource Key returns, does not hold, with
+/// where to create a new key that includes them and where to ask about a paid
+/// one. `None` when the key returns them all.
+fn paid_property_message(available: &[String]) -> Option<String> {
+    let missing = examples_shared::missing_properties(PAID_RESOURCE_KEY_PROPERTIES, available);
+    examples_shared::paid_resource_key_message(&missing, CONFIGURE_URL, CONTACT_US_URL)
+}
 
 /// Truncate a long value for display, appending an ellipsis when it is cut.
 fn truncate(value: &str) -> String {
@@ -171,6 +198,37 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A free key, which returns none of the paid properties, gets the line
+    /// that names them with the contact-us link. A key that returns them all
+    /// gets none.
+    #[test]
+    fn a_key_without_the_paid_properties_gets_the_contact_us_link() {
+        let free = ["IsMobile", "BrowserName", "PlatformName"].map(String::from);
+        assert_eq!(
+            paid_property_message(&free).as_deref(),
+            Some(
+                format!(
+                    "The Resource Key in use does not return HardwareVendor, \
+                     HardwareModel and HardwareName. They need a paid Resource \
+                     Key. A Resource Key's properties are chosen when it is \
+                     created and cannot be changed, so create a new Resource Key \
+                     that includes them at {CONFIGURE_URL}. A paid Resource Key \
+                     needs a paid License Key. If you do not have one, contact us \
+                     at {CONTACT_US_URL}"
+                )
+                .as_str()
+            )
+        );
+        let paid = [
+            "IsMobile",
+            "HardwareVendor",
+            "HardwareModel",
+            "HardwareName",
+        ]
+        .map(String::from);
+        assert_eq!(paid_property_message(&paid), None);
+    }
 
     #[test]
     fn truncate_leaves_short_values_alone() {
@@ -216,6 +274,10 @@ mod tests {
  *
  * Long values are truncated to a fixed length for readability, a 200-character
  * cut-off.
+ *
+ * HardwareVendor, HardwareModel and HardwareName are returned only with a paid
+ * Resource Key. When the key in use does not grant them the example names
+ * them, with a link to contact 51Degrees about a paid key.
  *
  * Usage sharing is turned off with `.share_usage(false)`, because this is a
  * console example. In normal operation leave it on, which is the builder's

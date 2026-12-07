@@ -44,14 +44,21 @@ const FIND_OUT_MORE: &[(&str, &str)] = &[
     ("Documentation", "https://51degrees.com/documentation/index.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-getting-started.rs&utm_term=find-out-more"),
 ];
 
-/// The pricing message printed when one of the requested properties came back
-/// without a value, which usually means the resource key does not include that
-/// property.
-const PRICING_MESSAGE: &str =
-    "Some values were not present in the results. This is usually because the \
-     resource key in use does not include the property. A resource key that \
-     includes all the properties used by this example can be created at \
-     https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-getting-started.rs&utm_term=pricing-message.";
+/// Where to ask about the paid License Key a paid Resource Key needs.
+const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-getting-started.rs&utm_term=paid-resource-key";
+
+/// Where to create a new Resource Key. A Resource Key's properties are chosen
+/// when it is created and cannot be changed, so a missing property needs a new
+/// key rather than a change to the one in use.
+const CONFIGURE_URL: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-getting-started.rs&utm_term=resource-key-required";
+
+/// The properties the example shows for each detection.
+const SHOWN_PROPERTIES: &[&str] = &["IsMobile", "HardwareVendor", "BrowserName", "PlatformName"];
+
+/// The properties a free Resource Key returns. A shown property that is not one
+/// of these needs a paid Resource Key, so a missing free property is not
+/// flagged.
+const FREE_PROPERTIES: &[&str] = &["IsMobile", "DeviceType"];
 
 /// Options the example runs with. Keeping the inputs in one struct lets `main`
 /// and the test feed the same `run` entry point.
@@ -71,7 +78,9 @@ pub struct ExampleOptions {
 /// representative sample evidence (a desktop and a mobile User-Agent, a full UACH
 /// header set, and a high-entropy client-hints blob) through it, printing the
 /// strongly-typed `IsMobile`, `HardwareVendor`, `BrowserName` and `PlatformName`
-/// results for each with explicit no-value handling.
+/// results for each with explicit no-value handling. Finishes by naming the
+/// paid properties the Resource Key does not return, with where to create a new
+/// Resource Key that includes them and where to ask about a paid one.
 pub fn run(options: ExampleOptions) -> Result<()> {
     // Build the cloud pipeline. Usage sharing is off because this is a console
     // example, whose evidence 51Degrees already holds. In normal operation
@@ -85,10 +94,6 @@ pub fn run(options: ExampleOptions) -> Result<()> {
         .build()
         .context("failed to build the cloud device-detection pipeline")?;
 
-    // Track whether any requested property came back without a value, so the
-    // pricing message can be shown once at the end.
-    let mut any_value_missing = false;
-
     // Run each representative evidence set through the pipeline. The shared
     // sample set covers the desktop, mobile, UACH and high-entropy paths.
     for (label, pairs) in examples_shared::evidence::all_sample_evidence() {
@@ -97,22 +102,33 @@ pub fn run(options: ExampleOptions) -> Result<()> {
         if pairs.iter().all(|(key, _)| key.contains("client-ip")) {
             continue;
         }
-        any_value_missing |= analyse_evidence(&pipeline, label, &pairs)?;
+        analyse_evidence(&pipeline, label, &pairs)?;
     }
 
-    if any_value_missing {
-        println!("{PRICING_MESSAGE}");
+    // The properties the cloud engine can return are those the Resource Key
+    // grants, which it has read from the cloud by now. A free key does not
+    // grant HardwareVendor.
+    let available = examples_shared::element_properties(&pipeline, DEVICE_DATA_KEY.name());
+    if let Some(message) = available.as_deref().and_then(paid_property_message) {
+        println!("{message}");
     }
 
     Ok(())
 }
 // [example]
 
+/// The message naming the shown properties that need a paid Resource Key and
+/// that `available`, the properties the Resource Key returns, does not hold,
+/// with where to create a new key and where to ask about a paid one. `None`
+/// when the key returns them all.
+fn paid_property_message(available: &[String]) -> Option<String> {
+    let missing =
+        examples_shared::missing_paid_properties(SHOWN_PROPERTIES, FREE_PROPERTIES, available);
+    examples_shared::paid_resource_key_message(&missing, CONFIGURE_URL, CONTACT_US_URL)
+}
+
 /// Process one evidence set and print the key device properties.
-///
-/// Returns `true` if any of the four properties came back without a value, which
-/// the caller accumulates to decide whether to print the pricing message.
-fn analyse_evidence(pipeline: &Arc<Pipeline>, label: &str, pairs: &[(&str, &str)]) -> Result<bool> {
+fn analyse_evidence(pipeline: &Arc<Pipeline>, label: &str, pairs: &[(&str, &str)]) -> Result<()> {
     // Echo the inputs so the output is self-explanatory.
     let mut message = String::new();
     let _ = writeln!(message, "--- {label} ---");
@@ -136,52 +152,46 @@ fn analyse_evidence(pipeline: &Arc<Pipeline>, label: &str, pairs: &[(&str, &str)
     // rather than unwrapping.
     let mut message = String::new();
     let _ = writeln!(message, "Results:");
-    let mut any_value_missing = false;
     match data.get(DEVICE_DATA_KEY) {
         Some(device) => {
             // Each accessor returns an AspectPropertyValue, the no-value-aware
             // wrapper the typed getters use. `output_value` prints either the
             // value or the no-value explanation.
-            any_value_missing |= output_value("Mobile Device", &device.is_mobile(), &mut message);
-            any_value_missing |=
-                output_value("Hardware Vendor", &device.hardware_vendor(), &mut message);
-            any_value_missing |= output_value("Browser Name", &device.browser_name(), &mut message);
-            any_value_missing |=
-                output_value("Platform Name", &device.platform_name(), &mut message);
+            output_value("Mobile Device", &device.is_mobile(), &mut message);
+            output_value("Hardware Vendor", &device.hardware_vendor(), &mut message);
+            output_value("Browser Name", &device.browser_name(), &mut message);
+            output_value("Platform Name", &device.platform_name(), &mut message);
         }
         None => {
             let _ = writeln!(
                 message,
                 "\tNo device data was produced (the cloud request may have failed)."
             );
-            any_value_missing = true;
         }
     }
     let _ = writeln!(message);
     print!("{message}");
 
-    Ok(any_value_missing)
+    Ok(())
 }
 
 /// Append one typed property to the output, handling the no-value case.
 ///
 /// An [`AspectPropertyValue`] behaves like a nullable type: accessing the value
 /// of a no-value instance is an error, so the no-value message is printed
-/// instead. Returns `true` when the property has no value.
+/// instead.
 fn output_value<T: std::fmt::Display>(
     name: &str,
     value: &AspectPropertyValue<T>,
     message: &mut String,
-) -> bool {
+) {
     match value.value() {
         Ok(value) => {
             let _ = writeln!(message, "\t{name}: {value}");
-            false
         }
         Err(_) => {
             let reason = value.no_value_message().unwrap_or("No value");
             let _ = writeln!(message, "\t{name}: {reason}");
-            true
         }
     }
 }
@@ -222,6 +232,48 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A free key, which does not return HardwareVendor, is told to create a
+    /// new Resource Key that includes it and where to ask about a paid one,
+    /// because a Resource Key's properties cannot be changed once it is created.
+    /// A key that returns every shown property gets no message.
+    #[test]
+    fn a_free_key_is_told_to_create_a_new_key_and_where_to_ask_about_a_paid_one() {
+        let free = ["IsMobile", "BrowserName", "PlatformName"].map(String::from);
+        assert_eq!(
+            paid_property_message(&free),
+            Some(format!(
+                "The Resource Key in use does not return HardwareVendor. It needs \
+                 a paid Resource Key. A Resource Key's properties are chosen when \
+                 it is created and cannot be changed, so create a new Resource \
+                 Key that includes it at {CONFIGURE_URL}. A paid Resource Key \
+                 needs a paid License Key. If you do not have one, contact us at \
+                 {CONTACT_US_URL}"
+            ))
+        );
+        let paid = ["IsMobile", "hardwarevendor", "browsername", "platformname"].map(String::from);
+        assert_eq!(paid_property_message(&paid), None);
+    }
+
+    /// A shown property that needs a paid Resource Key is flagged even when a
+    /// shorter list of paid properties would have left it out. Here the key
+    /// returns HardwareVendor but not PlatformName, which is also paid.
+    #[test]
+    fn a_missing_paid_property_outside_a_shorter_list_is_still_flagged() {
+        let available = ["IsMobile", "HardwareVendor", "BrowserName"].map(String::from);
+        let message = paid_property_message(&available).expect("PlatformName needs a paid key");
+        assert!(message.contains("does not return PlatformName."));
+        assert!(message.contains(CONFIGURE_URL));
+    }
+
+    /// A missing free property gives no message. Here the key returns every
+    /// paid property the example shows but not the free IsMobile, which does
+    /// not need a paid Resource Key.
+    #[test]
+    fn a_missing_free_property_is_not_flagged() {
+        let available = ["HardwareVendor", "BrowserName", "PlatformName"].map(String::from);
+        assert_eq!(paid_property_message(&available), None);
+    }
+
     /// Run the example end to end against the live cloud.
     ///
     /// This is ignored by default so a plain `cargo test` stays green offline.
@@ -251,10 +303,10 @@ mod tests {
  * The example builds a cloud pipeline from a resource key with the convenience
  * `DeviceDetectionPipelineBuilder::cloud(resource_key)`. The builder assembles a
  * `CloudRequestEngine` (which makes one HTTP call per flow data to the 51Degrees
- * cloud) followed by a `DeviceDetectionCloudEngine` (which turns the cloud's JSON
- * response into the shared `DeviceData` result). Because the result type and key
- * are identical to the on-premise engine, the result-reading code below is the
- * same whichever deployment produced it.
+ * cloud) and a `DeviceDetectionCloudEngine` (which turns the cloud's JSON
+ * response into the shared `DeviceData` result). The result type and key match the
+ * on-premise engine, so the code below that reads the result is the same
+ * for either deployment.
  *
  * For each representative evidence set (a desktop User-Agent, a mobile
  * User-Agent, a full User-Agent Client Hints header set, and a base64
@@ -270,9 +322,12 @@ mod tests {
  * Each accessor returns an `AspectPropertyValue<T>`, the no-value-aware wrapper
  * the typed getters use. Rather than assuming a value is present, the example
  * prints the value when one is available and the engine's no-value explanation
- * when it is not. If any property is left without a value (usually because the
- * resource key does not grant it) a pricing message is printed once, pointing to
- * the configurator where a key with more properties can be created.
+ * when it is not. HardwareVendor is returned only with a paid Resource Key, so
+ * when the key in use does not grant it the example says so once. A Resource
+ * Key's properties are chosen when it is created and cannot be changed
+ * afterwards, so the example gives a link to create a new Resource Key that
+ * includes the missing properties and a link to contact 51Degrees about the
+ * paid License Key a paid Resource Key needs.
  *
  * Usage sharing is turned off with `.share_usage(false)`, because this is a
  * console example. In normal operation leave it on, which is the builder's

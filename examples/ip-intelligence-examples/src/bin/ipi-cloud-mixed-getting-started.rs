@@ -50,6 +50,22 @@ const FIND_OUT_MORE: &[(&str, &str)] = &[
     ("Documentation", "https://51degrees.com/documentation/index.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-mixed-getting-started.rs&utm_term=find-out-more"),
 ];
 
+/// Where to ask about the paid License Key a paid Resource Key needs.
+const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-mixed-getting-started.rs&utm_term=paid-resource-key";
+
+/// Where to create a new Resource Key. A Resource Key's properties are chosen
+/// when it is created and cannot be changed, so a missing property needs a new
+/// key rather than a change to the one in use.
+const CONFIGURE_URL: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-mixed-getting-started.rs&utm_term=resource-key-required";
+
+/// The device-detection properties the example shows for each sample.
+const SHOWN_PROPERTIES: &[&str] = &["IsMobile", "PlatformName", "BrowserName", "HardwareVendor"];
+
+/// The properties a free Resource Key returns. A shown property that is not one
+/// of these needs a paid Resource Key, so a missing free property is not
+/// flagged.
+const FREE_PROPERTIES: &[&str] = &["IsMobile", "DeviceType"];
+
 /// The evidence key under which the User-Agent is supplied. The cloud Device
 /// Detection engine reads it after the cloud request engine forwards it.
 const USER_AGENT_EVIDENCE_KEY: &str = "header.user-agent";
@@ -129,7 +145,8 @@ pub struct Options {
 /// single cloud call behind the pipeline returns both products at once. This is a
 /// console example, so it does not add the ShareUsageElement. A production
 /// deployment, and every web example, should enable usage sharing so the data
-/// behind these results keeps improving.
+/// behind these results keeps improving. Finishes by naming the properties the
+/// Resource Key does not return, with where to ask about a paid key.
 pub fn run(options: &Options, out: &mut dyn Write) -> anyhow::Result<()> {
     // The single cloud request engine. Both aspect engines read its one JSON
     // response and its accessible properties, so the whole pipeline makes one
@@ -175,9 +192,28 @@ pub fn run(options: &Options, out: &mut dyn Write) -> anyhow::Result<()> {
         analyse_sample(&pipeline, sample, out)?;
     }
 
+    // The properties the Device Detection engine can return are those the
+    // Resource Key grants, which it has read from the cloud by now. A free key
+    // does not grant HardwareVendor.
+    let available = examples_shared::element_properties(&pipeline, DEVICE_DATA_KEY.name());
+    if let Some(message) = available.as_deref().and_then(paid_property_message) {
+        writeln!(out)?;
+        writeln!(out, "{message}")?;
+    }
+
     Ok(())
 }
 // [example]
+
+/// The message naming the shown device-detection properties that need a paid
+/// Resource Key and that `available`, the properties the Resource Key returns,
+/// does not hold, with where to create a new key and where to ask about a paid
+/// one. `None` when the key returns them all.
+fn paid_property_message(available: &[String]) -> Option<String> {
+    let missing =
+        examples_shared::missing_paid_properties(SHOWN_PROPERTIES, FREE_PROPERTIES, available);
+    examples_shared::paid_resource_key_message(&missing, CONFIGURE_URL, CONTACT_US_URL)
+}
 
 /// Process one sample through the pipeline and print both the device and the IP
 /// intelligence results.
@@ -317,6 +353,29 @@ fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    /// A free key, which does not return HardwareVendor, gets the line that
+    /// names it, tells the reader to create a new Resource Key that includes it,
+    /// because a Resource Key's properties cannot be changed once it is created,
+    /// and says where to ask about a paid one. A key that returns every shown
+    /// device property gets no message.
+    #[test]
+    fn a_free_key_is_told_to_create_a_new_key_and_where_to_ask_about_a_paid_one() {
+        let free = ["IsMobile", "PlatformName", "BrowserName"].map(String::from);
+        assert_eq!(
+            paid_property_message(&free),
+            Some(format!(
+                "The Resource Key in use does not return HardwareVendor. It needs \
+                 a paid Resource Key. A Resource Key's properties are chosen when \
+                 it is created and cannot be changed, so create a new Resource \
+                 Key that includes it at {CONFIGURE_URL}. A paid Resource Key \
+                 needs a paid License Key. If you do not have one, contact us at \
+                 {CONTACT_US_URL}"
+            ))
+        );
+        let paid = ["IsMobile", "platformname", "browsername", "hardwarevendor"].map(String::from);
+        assert_eq!(paid_property_message(&paid), None);
+    }
+
     /// The example runs end to end when a resource key is available. It is
     /// ignored by default so a plain `cargo test` stays green offline; supply a
     /// key that grants both products and run with `--ignored` to exercise the
@@ -363,7 +422,9 @@ mod tests {
  * IpIntelligenceCloudEngine that both read from it, and adds all three elements to
  * one Pipeline. Both the device properties and these IP intelligence properties
  * are single-valued, so each is printed as a single plain value (or a "no value"
- * explanation when it is absent).
+ * explanation when it is absent). HardwareVendor is returned only with a paid
+ * Resource Key, so when the key in use does not grant it the example says so
+ * once, with a link to contact 51Degrees about a paid key.
  *
  * The example processes five device-and-IP pairings: a UK desktop, a Chinese
  * iPhone, a Chilean desktop, an iPad on an IPv6 address and a US Android device.
