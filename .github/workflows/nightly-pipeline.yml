@@ -29,11 +29,11 @@ name: Nightly Pipeline
 # The update moves every submodule, owid-rust included, so a push to the main
 # branch of SWAN-community/owid-rust also arrives this way and is compiled
 # into fodid. The update pull request then goes through the same checks as
-# any other, in this run when it is eligible, and merging it releases the
-# crates. The package update does the same for the examples' lock, moving
-# this repository's crates in it to their latest versions on crates.io
-# through ci/update-packages.ps1, so a
-# fresh clone builds the examples with the crates last released.
+# any other, in this run when it is eligible, and once merged it goes out
+# in the crates' next release. The package update does the same for the
+# examples' lock, moving this repository's crates in it to their latest
+# versions on crates.io through ci/update-packages.ps1, so a fresh clone
+# builds the examples with the crates last released.
 
 on:
   workflow_dispatch:

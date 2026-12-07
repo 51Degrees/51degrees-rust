@@ -274,14 +274,15 @@ Example binaries live in `<crate>/src/bin/*.rs` (run with `--bin`), not in an
 Pull requests go to `rc`, not `main`, and stay drafts until they have been
 reviewed, because the nightly merges any pull request into `rc` that is not a
 draft and has no review requested. When a release is wanted, one pull request
-merges `rc` into `main`, and the "Only rc into main" check fails a pull request
-into `main` from any other branch.
+merges `rc` into `main`, and someone then starts Publish on `main`. The "Only
+rc into main" check fails a pull request into `main` from any other branch.
 
 ## Releasing to crates.io
 
-Releases are automated, and every push to `main` publishes the crates that
-changed. Each crate has its own version, tagged `<crate>/<version>` (for
-example `fodid/4.5.19`), and no version is committed.
+Releases are run by hand. Starting Publish on `main` publishes the crates that
+changed, and a merge to `main` publishes nothing. Each crate has its own
+version, tagged `<crate>/<version>` (for example `fodid/4.5.19`), and no
+version is committed.
 `.github/workflows/publish.yml` runs `ci/get-release-plan.ps1`, which applies
 common-ci's `steps/release-plan.ps1` to `ci/packages.json`. A crate is
 released at its last tag plus one patch when a file that counts changed since
@@ -435,8 +436,9 @@ submodule is checked out and from that file otherwise.
   `rc` through common-ci's nightly checks and merges each one that passes.
   That covers `owid-rust` as well as `cxx`, so a push to the main branch of
   SWAN-community/owid-rust reaches `fodid` through the next update pull
-  request once its checks pass, and is published with the next merge of `rc`
-  into `main`. It sets `cache-assets: true`, so each build restores the
+  request once its checks pass, and is published by the first Publish run
+  started on `main` after the next merge of `rc` into `main`. It sets
+  `cache-assets: true`, so each build restores the
   shared copy of the assets before it runs `ci/fetch-assets.ps1`, which takes
   the Lite and ASN files through common-ci's `steps/fetch-assets.ps1` and
   copies them into `cxx/data`. Beside the
@@ -486,8 +488,8 @@ submodule is checked out and from that file otherwise.
   session in Chrome and one in Firefox through the drivers the suite uses,
   because the first session of a browser on a fresh runner can take longer
   than the suite allows one WebDriver command. Runs on every PR.
-- `publish.yml` publishes the crates that changed on push to `main`, then a
-  `verify-published` job builds and tests `examples/` against the
+- `publish.yml`, started by hand on `main`, publishes the crates that changed,
+  then a `verify-published` job builds and tests `examples/` against the
   just-released crates.io packages. That job runs whenever a crate is tagged
   at the commit, so a rerun whose plan is empty, after a GitHub release
   failed, still checks the release.
