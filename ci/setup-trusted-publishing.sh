@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Register this repository's publish workflow as a Trusted Publisher on
-# crates.io for every published crate, so the publish workflow can authenticate
-# with a short-lived OIDC token instead of a stored API token.
+# Register this repository's publishing workflows as Trusted Publishers on
+# crates.io for every published crate, so they can authenticate with a
+# short-lived OIDC token instead of a stored API token. crates.io matches the
+# workflow file a run started from, so each crate needs two: publish.yml for a
+# run by hand, and nightly-pipeline.yml, which calls publish.yml each night.
 #
 # Run this again every time a crate is added to ci/crates.txt. An unauthorised
 # crate does not fail quietly, because the publish workflow reaches it, is
@@ -18,8 +20,8 @@
 #
 #   CARGO_REGISTRY_TOKEN=cio_xxx bash ci/setup-trusted-publishing.sh
 #
-# A crate that already has this exact trusted publisher is skipped, so running
-# this more than once changes nothing.
+# A trusted publisher a crate already has is skipped, so running this more
+# than once changes nothing.
 # After this has run, the publish workflow needs no token of a person.
 set -uo pipefail
 
@@ -27,7 +29,7 @@ set -uo pipefail
 
 OWNER="51Degrees"
 REPO="51degrees-rust"
-WORKFLOW="publish.yml"
+WORKFLOWS=("publish.yml" "nightly-pipeline.yml")
 API="https://crates.io/api/v1/trusted_publishing/github_configs"
 UA="51degrees-trusted-publishing-setup (support@51degrees.com)"
 
@@ -46,8 +48,8 @@ if [ "${#CRATES[@]}" -eq 0 ]; then
 fi
 
 # Returns 0 when one of the crate's github configs names this owner, repository
-# and workflow, 1 when none does, and 2 when the configs cannot be listed. Each
-# config is put on its own line so the three are matched within one config. The
+# and the workflow given, 1 when none does, and 2 when the configs cannot be
+# listed. Each config is put on its own line so the three are matched within one config. The
 # owner and repository ignore case, as crates.io does when it matches them.
 already_configured() {
   local configs
@@ -56,33 +58,35 @@ already_configured() {
   printf '%s' "$configs" | tr '{' '\n' \
     | grep -i "\"repository_owner\":\"$OWNER\"" \
     | grep -i "\"repository_name\":\"$REPO\"" \
-    | grep "\"workflow_filename\":\"$WORKFLOW\"" >/dev/null
+    | grep "\"workflow_filename\":\"$2\"" >/dev/null
 }
 
 failures=0
 for crate in "${CRATES[@]}"; do
-  already_configured "$crate"
-  case $? in
-    0)
-      echo "= $crate: trusted publisher already configured, skipping"
-      continue
-      ;;
-    2)
-      echo "! $crate: FAILED -> could not list its trusted publishers"
+  for workflow in "${WORKFLOWS[@]}"; do
+    already_configured "$crate" "$workflow"
+    case $? in
+      0)
+        echo "= $crate, $workflow: trusted publisher already configured, skipping"
+        continue
+        ;;
+      2)
+        echo "! $crate, $workflow: FAILED -> could not list its trusted publishers"
+        failures=$((failures + 1))
+        continue
+        ;;
+    esac
+    body=$(printf '{"github_config":{"crate":"%s","repository_owner":"%s","repository_name":"%s","workflow_filename":"%s","environment":null}}' \
+      "$crate" "$OWNER" "$REPO" "$workflow")
+    resp=$(curl -sS -X POST -H "User-Agent: $UA" -H "Authorization: $CARGO_REGISTRY_TOKEN" \
+      -H "Content-Type: application/json" -d "$body" "$API" 2>&1)
+    if echo "$resp" | grep -q '"github_config"'; then
+      echo "+ $crate, $workflow: trusted publisher registered"
+    else
+      echo "! $crate, $workflow: FAILED -> $resp"
       failures=$((failures + 1))
-      continue
-      ;;
-  esac
-  body=$(printf '{"github_config":{"crate":"%s","repository_owner":"%s","repository_name":"%s","workflow_filename":"%s","environment":null}}' \
-    "$crate" "$OWNER" "$REPO" "$WORKFLOW")
-  resp=$(curl -sS -X POST -H "User-Agent: $UA" -H "Authorization: $CARGO_REGISTRY_TOKEN" \
-    -H "Content-Type: application/json" -d "$body" "$API" 2>&1)
-  if echo "$resp" | grep -q '"github_config"'; then
-    echo "+ $crate: trusted publisher registered"
-  else
-    echo "! $crate: FAILED -> $resp"
-    failures=$((failures + 1))
-  fi
+    fi
+  done
 done
 
 echo

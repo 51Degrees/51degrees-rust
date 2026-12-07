@@ -675,6 +675,27 @@ Describe 'ci/check-version-bump.ps1' {
         }
     }
 
+    It 'works out the plan itself when run as common-ci runs it, with a version and no plan' {
+        git -C $script:Repo tag 'fodid/4.6.0'
+        try {
+            Add-Change $script:Repo @('fodid/src/lib.rs')
+            $registry = New-Registry
+            $registry['fodid'] = New-CrateRecord '4.5.18' -Yanked '4.6.0'
+            $lines = [Collections.Generic.List[string]]::new()
+            $failure = $null
+            try {
+                & $script:Script -RepoName $script:Repo -Version '4.6.1' -Registry $registry |
+                    ForEach-Object { $lines.Add("$_") }
+            } catch {
+                $failure = "$_"
+            }
+            $lines -join "`n" | Should -BeLike '*fodid 4.6.1 moves from 4.5, the major and minor of 4.5.18*'
+            $failure | Should -BeLike '*fodid 4.6.1 against crates.io*'
+        } finally {
+            git -C $script:Repo tag -d 'fodid/4.6.0'
+        }
+    }
+
     It 'stops when the crates on crates.io do not share one major and minor number' {
         $registry = New-Registry
         $registry['fiftyone-caching'] = New-CrateRecord '4.6.3'
@@ -1470,5 +1491,82 @@ Describe 'ci/release-plan-filter.ps1 with the workspace Cargo.toml' {
             Should -Be @('Cargo.toml', 'fodid-client/src/lib.rs')
         $after = $root -replace '\["fodid-client"\]', '["fodid-client", "other"]'
         Get-KeptWorkspace $root $after | Should -Be @('fodid-client/src/lib.rs')
+    }
+}
+
+# The scripts common-ci's publish stages call by name, which the nightly
+# release candidate and nightly performance runs go through. Each takes the
+# repository's folder, as common-ci passes it. build-package.ps1 packages the
+# real workspace with cargo, so it is not run here.
+Describe 'The scripts common-ci calls' {
+    BeforeEach {
+        $script:Repo = New-PlanRepo
+    }
+
+    It 'labels the run with the highest version a crate last released when nothing changed' {
+        & (Join-Path $PSScriptRoot 'get-next-package-version.ps1') -RepoName $script:Repo -VariableName 'HookVersion'
+        $global:HookVersion | Should -Be '4.5.18'
+    }
+
+    It 'labels the run with the highest version the plan releases' {
+        Add-Change $script:Repo @('derived-properties/src/lib.rs')
+        & (Join-Path $PSScriptRoot 'get-next-package-version.ps1') -RepoName $script:Repo -VariableName 'HookVersion'
+        $global:HookVersion | Should -Be '4.5.19'
+    }
+
+    It 'says a release is needed, with exit code 0, exactly when the plan releases a crate' {
+        $script = Join-Path $PSScriptRoot 'package-update-required.ps1'
+        $pwsh = (Get-Process -Id $PID).Path
+        # In a process of its own, because the script ends with exit.
+        $output = & $pwsh -NoProfile -File $script -RepoName $script:Repo 2>&1
+        $LASTEXITCODE | Should -Be 1
+        ($output -join "`n") | Should -Match 'nothing to publish'
+        Add-Change $script:Repo @('derived-properties/src/lib.rs')
+        $output = & $pwsh -NoProfile -File $script -RepoName $script:Repo 2>&1
+        $LASTEXITCODE | Should -Be 0
+        ($output -join "`n") | Should -Match 'fiftyone-derived-properties'
+    }
+
+    It 'builds nothing ahead of packaging' {
+        & (Join-Path $PSScriptRoot 'build-package-requirements.ps1') -RepoName $script:Repo |
+            Should -Match 'nothing to build'
+    }
+
+    It 'patches the examples to each packaged crate, unpacked outside the repository' {
+        $folder = New-TempFolder
+        $examples = New-Item -ItemType Directory -Force (Join-Path $script:Repo 'examples')
+        $package = New-Item -ItemType Directory (Join-Path $folder 'package')
+        foreach ($crate in 'fiftyone-pipeline-core-4.5.19', 'fodid-4.5.18') {
+            $source = New-Item -ItemType Directory (Join-Path $folder $crate)
+            Set-Content (Join-Path $source 'Cargo.toml') '[package]'
+            Push-Location $folder
+            try {
+                tar -czf "package/$crate.crate" $crate
+            } finally {
+                Pop-Location
+            }
+        }
+        Push-Location $folder
+        try {
+            & (Join-Path $PSScriptRoot 'install-package.ps1') -RepoName $script:Repo | Out-Null
+        } finally {
+            Pop-Location
+        }
+        $config = Get-Content (Join-Path $examples 'packages.toml')
+        $config | Should -Contain '[patch.crates-io]'
+        $patches = @($config | Where-Object { $_ -match '^(\S+) = \{ path = "([^"]+)" \}$' } |
+            ForEach-Object { [pscustomobject]@{ Name = $Matches[1]; Path = $Matches[2] } })
+        $patches.Name | Should -Be @('fiftyone-pipeline-core', 'fodid')
+        foreach ($patch in $patches) {
+            $patch.Path | Should -Not -Match '\\'
+            Test-Path (Join-Path $patch.Path 'Cargo.toml') | Should -BeTrue
+            $patch.Path | Should -Not -BeLike "$($script:Repo.Replace('\', '/'))*"
+        }
+    }
+
+    It 'leaves the integration tests to cargo test when nothing was installed' {
+        $null = New-Item -ItemType Directory -Force (Join-Path $script:Repo 'examples')
+        & (Join-Path $PSScriptRoot 'run-integration-tests.ps1') -RepoName $script:Repo |
+            Should -Be 'Covered by cargo test in run-unit-tests.ps1'
     }
 }

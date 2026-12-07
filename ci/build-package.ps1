@@ -1,0 +1,45 @@
+param (
+    [Parameter(Mandatory)][string]$RepoName,
+    [string]$Version
+)
+$ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $true
+. (Join-Path $PSScriptRoot 'packages.ps1')
+
+# Called by common-ci's publish stages. Packages the crates the release plan
+# publishes, each at its own version, into package/ beside the repository,
+# which common-ci keeps for the test stage. When the plan publishes nothing,
+# every published crate is packaged at the version it last released, so the
+# tests still have packages to install, as in the other languages. The
+# versions and the copied sources are written as publish-package.ps1 writes
+# them before cargo publish. $Version is common-ci's label for the run and is
+# not used. Nothing is published here. The plan and the commit go into package/
+# too, so publish-package.ps1 publishes these crates, at these versions, from
+# this commit.
+$repo = (Resolve-Path $RepoName).Path
+$folder = New-Item -ItemType Directory -Force -Path package
+# Only this run's crates, so a folder used before installs nothing else.
+Remove-Item -Path (Join-Path $folder '*.crate') -ErrorAction SilentlyContinue
+$planFile = Join-Path $folder 'release-plan.json'
+& (Join-Path $PSScriptRoot 'get-release-plan.ps1') -RepoPath $repo -OutFile $planFile
+$plan = Read-ReleasePlan $planFile
+Set-Content -LiteralPath (Join-Path $folder 'commit.txt') -Value (git -C $repo rev-parse HEAD)
+Initialize-CrateSources $repo $planFile
+$crates = if ($plan.Releases.Count -gt 0) { @($plan.Releases.Name) } else { @($plan.Versions.Keys) }
+
+# The crates are packaged together, so a crate that requires another at a
+# version crates.io does not have yet resolves it from this checkout. Where
+# cargo puts them is asked from the same folder, as CARGO_TARGET_DIR or a
+# cargo setting there can move them from target/.
+Push-Location $repo
+try {
+    cargo package --no-verify --allow-dirty @($crates | ForEach-Object { '-p', $_ })
+    $target = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+} finally {
+    Pop-Location
+}
+foreach ($crate in $crates) {
+    $file = Join-Path $target "package/$crate-$($plan.Versions[$crate]).crate"
+    Copy-Item -LiteralPath $file -Destination $folder
+}
+Write-Output "Packaged $($crates.Count) crates into $($folder.FullName)."
