@@ -34,6 +34,9 @@ name: Nightly Pipeline
 # examples' lock, moving this repository's crates in it to their latest
 # versions on crates.io through ci/update-packages.ps1, so a fresh clone
 # builds the examples with the crates last released.
+#
+# First of all, it publishes the crates that changed on main through
+# publish.yml, as the other languages publish each night.
 
 on:
   workflow_dispatch:
@@ -53,6 +56,27 @@ on:
     - cron: '55 2 * * *'
 
 jobs:
+  # Publishes the crates that changed on main, through publish.yml, which
+  # holds the job crates.io gives a token to. The publish builds main, which
+  # the pull requests into rc do not change, so it runs first and has the
+  # runners before the pull request builds do.
+  Publish:
+    name: Nightly Publish
+    uses: ./.github/workflows/publish.yml
+    # Waits for a run of Publish by hand, which holds the same group. A dry
+    # run has a group of its own.
+    concurrency:
+      group: ${{ inputs.dryrun && format('publish-dry-{0}', github.run_id) || 'publish-crates-io-run' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      # For the OIDC token publish.yml's Package job exchanges with crates.io.
+      id-token: write
+    with:
+      dryrun: ${{ inputs.dryrun || false }}
+      common-ci-ref: ${{ inputs.common-ci-ref || '' }}
+    secrets: inherit
+
   SubmoduleUpdate:
     name: Nightly Submodule Update
     uses: 51Degrees/common-ci/.github/workflows/nightly-submodule-update.yml@main
@@ -78,10 +102,10 @@ jobs:
     secrets: inherit
 
   PullRequests:
-    # Runs even when an update failed, so one failure does not
-    # hold back every other pull request.
+    # Runs even when the publish or an update failed, so one failure does
+    # not hold back every other pull request.
     if: ${{ !cancelled() }}
-    needs: [SubmoduleUpdate, PackageUpdate]
+    needs: [Publish, SubmoduleUpdate, PackageUpdate]
     name: Nightly Pull Requests
     uses: 51Degrees/common-ci/.github/workflows/nightly-pull-requests.yml@main
     with:
