@@ -33,8 +33,8 @@ use fiftyone_ip_intelligence::{IpIntelligencePipelineBuilder, IP_DATA_KEY};
 
 use ip_intelligence_examples::PAID_RESOURCE_KEY_PROPERTIES;
 
-/// Where to ask about a Pro or Bespoke Resource Key, which some of the
-/// properties need.
+/// Where to ask about a paid Resource Key. Some of the properties are only in
+/// the Pro and Bespoke Resource Keys.
 const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-ip-intelligence-examples-src-bin-ipi-cloud-metadata.rs&utm_term=paid-resource-key";
 
 /// Where to create a new Resource Key. A Resource Key's properties cannot be
@@ -110,8 +110,9 @@ pub fn run(options: Options) -> Result<()> {
 
 /// The message naming the properties in [`PAID_RESOURCE_KEY_PROPERTIES`] that
 /// `available`, the properties the Resource Key returns, does not hold, with
-/// where to create a new key that includes them and where to ask about a Pro or
-/// Bespoke Resource Key. `None` when the key returns them all.
+/// where to create a new key that includes them and where to ask about a paid
+/// Resource Key, naming the missing properties that are only in the Pro and
+/// Bespoke Resource Keys. `None` when the key returns them all.
 fn paid_property_message(available: &[String]) -> Option<String> {
     let missing = examples_shared::missing_properties(PAID_RESOURCE_KEY_PROPERTIES, available);
     examples_shared::paid_resource_key_message_ip(&missing, CONFIGURE_URL, CONTACT_US_URL)
@@ -219,8 +220,10 @@ mod tests {
                      CountryCodesPopulation and Mcc. A Resource Key's properties \
                      cannot be changed after it is created, so create a new \
                      Resource Key that includes the ones you need at \
-                     {CONFIGURE_URL}. Several of them are only in the Pro and \
-                     Bespoke Resource Keys, so contact us about one at \
+                     {CONFIGURE_URL}. RegisteredName, RegisteredOwner, \
+                     RegisteredCountry, IpRangeStart, IpRangeEnd, CountryCode, \
+                     Region, State, IsHosted, IsVPN and Mcc are only in the Pro \
+                     and Bespoke Resource Keys, so contact us about one at \
                      {CONTACT_US_URL}"
                 )
                 .as_str()
@@ -231,6 +234,43 @@ mod tests {
             .map(|name| name.to_ascii_lowercase())
             .collect();
         assert_eq!(paid_property_message(&paid), None);
+    }
+
+    /// A key that returns every Pro-only property but lacks properties an
+    /// Essentials key has is told any paid key will do, with no mention of Pro
+    /// or Bespoke.
+    #[test]
+    fn an_essentials_only_gap_is_told_any_paid_key() {
+        let essentials = [
+            "CountryCode3",
+            "Town",
+            "Latitude",
+            "Longitude",
+            "AccuracyRadiusMin",
+            "TimeZoneOffset",
+            "CountryCodesGeographical",
+            "CountryCodesPopulation",
+        ];
+        let available: Vec<String> = PAID_RESOURCE_KEY_PROPERTIES
+            .iter()
+            .filter(|name| !essentials.contains(name))
+            .map(|name| (*name).to_owned())
+            .collect();
+        assert_eq!(
+            paid_property_message(&available).as_deref(),
+            Some(
+                format!(
+                    "The Resource Key in use does not return CountryCode3, Town, \
+                     Latitude, Longitude, AccuracyRadiusMin, TimeZoneOffset, \
+                     CountryCodesGeographical and CountryCodesPopulation. A \
+                     Resource Key's properties cannot be changed after it is \
+                     created, so create a new Resource Key that includes the \
+                     ones you need at {CONFIGURE_URL}. Any paid Resource Key \
+                     includes them, so contact us about one at {CONTACT_US_URL}"
+                )
+                .as_str()
+            )
+        );
     }
 
     /// The example runs end to end when a resource key is available. Ignored by
