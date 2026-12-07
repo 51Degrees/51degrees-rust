@@ -1,0 +1,24 @@
+name: Monthly Copyright Update
+
+# Brings the copyright notices up to date, in a pull request into rc, with
+# common-ci's copyright update, whose name this keeps.
+on:
+  workflow_dispatch:
+    inputs:
+      dryrun:
+        type: boolean
+        default: false
+  # The copyright year only changes once a year, so this runs on 1 January.
+  # The language repositories' updates start 5 minutes apart, in one order
+  # from 00:00 UTC: cxx, dotnet, java, node, php, python, go, rust.
+  schedule:
+    - cron: '35 0 1 1 *'
+
+jobs:
+  Monthly_Copyright_Update:
+    uses: 51Degrees/common-ci/.github/workflows/monthly-copyright-update.yml@main
+    with:
+      repo-name: ${{ github.event.repository.name }}
+      org-name: ${{ github.event.repository.owner.login }}
+      dryrun: ${{ inputs.dryrun || false }}
+    secrets: inherit
