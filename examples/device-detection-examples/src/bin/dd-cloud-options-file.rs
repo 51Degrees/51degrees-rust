@@ -267,22 +267,23 @@ mod tests {
         .expect("the cloud options file example should complete");
     }
 
-    /// A free key, which does not return HardwareVendor, is told to create a
-    /// new Resource Key that includes it and where to ask about a paid one,
-    /// because a Resource Key's properties cannot be changed once it is created.
-    /// A key that returns every shown property gets no message.
+    /// A free key, which returns IsMobile but not HardwareVendor, BrowserName
+    /// or PlatformName, is told to create a new Resource Key that includes them
+    /// and where to ask about a paid one, because a Resource Key's properties
+    /// cannot be changed once it is created. A key that returns every shown
+    /// property gets no message.
     #[test]
     fn a_free_key_is_told_to_create_a_new_key_and_where_to_ask_about_a_paid_one() {
-        let free = ["IsMobile", "BrowserName", "PlatformName"].map(String::from);
+        let free = ["IsMobile"].map(String::from);
         assert_eq!(
             paid_property_message(&free),
             Some(format!(
-                "The Resource Key in use does not return HardwareVendor. It needs \
-                 a paid Resource Key. A Resource Key's properties are chosen when \
-                 it is created and cannot be changed, so create a new Resource \
-                 Key that includes it at {CONFIGURE_URL}. A paid Resource Key \
-                 needs a paid License Key. If you do not have one, contact us at \
-                 {CONTACT_US_URL}"
+                "The Resource Key in use does not return HardwareVendor, \
+                 BrowserName and PlatformName. They need a paid Resource Key. A \
+                 Resource Key's properties are chosen when it is created and \
+                 cannot be changed, so create a new Resource Key that includes \
+                 them at {CONFIGURE_URL}. A paid Resource Key needs a paid License \
+                 Key. If you do not have one, contact us at {CONTACT_US_URL}"
             ))
         );
         let paid = ["IsMobile", "hardwarevendor", "browsername", "platformname"].map(String::from);
@@ -362,9 +363,10 @@ mod tests {
  * under their .NET names.
  *
  * For a desktop and a mobile User-Agent the example reads IsMobile,
- * HardwareVendor, BrowserName and PlatformName. HardwareVendor is returned
- * only with a paid Resource Key, so when the key in use does not grant it the
- * example says so once, with a link to contact 51Degrees about a paid key.
+ * HardwareVendor, BrowserName and PlatformName. HardwareVendor, BrowserName
+ * and PlatformName are returned only with a paid Resource Key, so when the key
+ * in use does not grant one of them the example says so once, with a link to
+ * contact 51Degrees about a paid key.
  *
  * The resource key is read from the first command-line argument or the
  * `_51DEGREES_RESOURCE_KEY` environment variable. Without one the example
