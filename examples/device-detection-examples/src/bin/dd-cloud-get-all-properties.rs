@@ -36,8 +36,13 @@ use fiftyone_pipeline_core::ElementData;
 
 use device_detection_examples::PAID_RESOURCE_KEY_PROPERTIES;
 
-/// Where to ask about a paid Resource Key.
+/// Where to ask about the paid License Key a paid Resource Key needs.
 const CONTACT_US_URL: &str = "https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-get-all-properties.rs&utm_term=paid-resource-key";
+
+/// Where to create a new Resource Key. A Resource Key's properties are chosen
+/// when it is created and cannot be changed, so a missing property needs a new
+/// key rather than a change to the one in use.
+const CONFIGURE_URL: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-get-all-properties.rs&utm_term=resource-key-required";
 
 /// The links the example's output ends with.
 const FIND_OUT_MORE: &[(&str, &str)] = &[
@@ -151,10 +156,11 @@ pub fn run(options: ExampleOptions) -> Result<()> {
 
 /// The message naming the properties in [`PAID_RESOURCE_KEY_PROPERTIES`] that
 /// `available`, the properties the Resource Key returns, does not hold, with
-/// where to ask about a paid key. `None` when the key returns them all.
+/// where to create a new key that includes them and where to ask about a paid
+/// one. `None` when the key returns them all.
 fn paid_property_message(available: &[String]) -> Option<String> {
     let missing = examples_shared::missing_properties(PAID_RESOURCE_KEY_PROPERTIES, available);
-    examples_shared::paid_resource_key_message(&missing, CONTACT_US_URL)
+    examples_shared::paid_resource_key_message(&missing, CONFIGURE_URL, CONTACT_US_URL)
 }
 
 /// Truncate a long value for display, appending an ellipsis when it is cut.
@@ -202,10 +208,16 @@ mod tests {
         assert_eq!(
             paid_property_message(&free).as_deref(),
             Some(
-                "The Resource Key in use does not return HardwareVendor, HardwareModel \
-                 and HardwareName. They need a paid Resource Key. If yours is paid, add them on the configuration page. If it is free, contact us \
-                 about a paid one at \
-                 https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-device-detection-examples-src-bin-dd-cloud-get-all-properties.rs&utm_term=paid-resource-key"
+                format!(
+                    "The Resource Key in use does not return HardwareVendor, \
+                     HardwareModel and HardwareName. They need a paid Resource \
+                     Key. A Resource Key's properties are chosen when it is \
+                     created and cannot be changed, so create a new Resource Key \
+                     that includes them at {CONFIGURE_URL}. A paid Resource Key \
+                     needs a paid License Key. If you do not have one, contact us \
+                     at {CONTACT_US_URL}"
+                )
+                .as_str()
             )
         );
         let paid = [
