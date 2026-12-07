@@ -223,8 +223,9 @@ pub fn run(options: &Options, out: &mut dyn Write) -> anyhow::Result<()> {
 /// that the Resource Key does not return, with where to create a new key and
 /// where to ask about a paid one. `device` and `ip` are the properties the key
 /// returns for each engine, `None` for an engine that has not read them. When a
-/// shown IP Intelligence property is missing the message also says several are
-/// only in the Pro and Bespoke Resource Keys. `None` when nothing is missing.
+/// shown IP Intelligence property is missing the message also names the ones
+/// that are only in the Pro and Bespoke Resource Keys. `None` when nothing is
+/// missing.
 fn paid_property_message(device: Option<&[String]>, ip: Option<&[String]>) -> Option<String> {
     let mut missing = device
         .map(|available| {
@@ -389,7 +390,8 @@ mod tests {
     /// shown properties, gets the line that names them, tells the reader to
     /// create a new Resource Key that includes the ones needed, because a
     /// Resource Key's properties cannot be changed once it is created, and says
-    /// several are only in the Pro and Bespoke Resource Keys.
+    /// the missing IP Intelligence properties are only in the Pro and Bespoke
+    /// Resource Keys.
     #[test]
     fn a_free_key_is_told_to_create_a_new_key_and_notes_pro_and_bespoke() {
         let device = ["IsMobile"].map(String::from);
@@ -401,9 +403,10 @@ mod tests {
                  BrowserName, HardwareVendor, CountryCode, RegisteredCountry, \
                  RegisteredName and RegisteredOwner. A Resource Key's properties \
                  cannot be changed after it is created, so create a new Resource \
-                 Key that includes the ones you need at {CONFIGURE_URL}. Several \
-                 of them are only in the Pro and Bespoke Resource Keys, so contact \
-                 us about one at {CONTACT_US_URL}"
+                 Key that includes the ones you need at {CONFIGURE_URL}. \
+                 CountryCode, RegisteredCountry, RegisteredName and \
+                 RegisteredOwner are only in the Pro and Bespoke Resource Keys, \
+                 so contact us about one at {CONTACT_US_URL}"
             ))
         );
     }

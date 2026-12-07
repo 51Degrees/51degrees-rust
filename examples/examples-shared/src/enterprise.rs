@@ -144,12 +144,30 @@ pub fn paid_resource_key_message(
     ))
 }
 
+/// The IP Intelligence properties only the Pro and Bespoke Resource Keys
+/// return. Every other IP Intelligence property an example asks for is in any
+/// paid Resource Key, which is an Essentials, Pro, or Bespoke key.
+const IP_PRO_ONLY_PROPERTIES: &[&str] = &[
+    "RegisteredName",
+    "RegisteredOwner",
+    "RegisteredCountry",
+    "IpRangeStart",
+    "IpRangeEnd",
+    "CountryCode",
+    "Region",
+    "State",
+    "IsHosted",
+    "IsVPN",
+    "Mcc",
+];
+
 /// The message an IP Intelligence cloud example prints once when the Resource
 /// Key in use does not return some of the properties it asks for. It names
 /// them, then, because a Resource Key's properties cannot be changed after it
 /// is created, gives `configure_url` to create a new Resource Key that holds
-/// the ones needed. Several of those properties are only in the Pro and
-/// Bespoke Resource Keys, so it also gives `contact_url` to ask about one.
+/// the ones needed, and `contact_url` to ask about a paid key. It says a Pro
+/// or Bespoke key is needed only when a missing property is in
+/// `IP_PRO_ONLY_PROPERTIES`, and otherwise says any paid key will do.
 /// `None` when nothing is missing.
 pub fn paid_resource_key_message_ip(
     missing: &[&str],
@@ -159,12 +177,34 @@ pub fn paid_resource_key_message_ip(
     if missing.is_empty() {
         return None;
     }
+    let pro_only: Vec<&str> = missing
+        .iter()
+        .copied()
+        .filter(|name| {
+            IP_PRO_ONLY_PROPERTIES
+                .iter()
+                .any(|pro| pro.eq_ignore_ascii_case(name))
+        })
+        .collect();
+    let which_key = if pro_only.is_empty() {
+        format!(
+            "Any paid Resource Key includes {}, so contact us about one at \
+             {contact_url}",
+            them(missing)
+        )
+    } else {
+        format!(
+            "{} {} only in the Pro and Bespoke Resource Keys, so contact us \
+             about one at {contact_url}",
+            join_names(&pro_only),
+            if pro_only.len() == 1 { "is" } else { "are" }
+        )
+    };
     Some(format!(
         "The Resource Key in use does not return {}. A Resource Key's \
          properties cannot be changed after it is created, so create a new \
          Resource Key that includes the ones you need at {configure_url}. \
-         Several of them are only in the Pro and Bespoke Resource Keys, so \
-         contact us about one at {contact_url}",
+         {which_key}",
         join_names(missing)
     ))
 }
@@ -325,18 +365,55 @@ mod tests {
     }
 
     #[test]
-    fn the_ip_paid_resource_key_message_creates_a_new_key_and_notes_pro_and_bespoke() {
-        let message =
-            paid_resource_key_message_ip(&["A", "B"], "https://configure", "https://contact")
-                .unwrap();
+    fn the_ip_message_names_pro_and_bespoke_when_a_pro_only_property_is_missing() {
+        let message = paid_resource_key_message_ip(
+            &["Region", "Town", "State"],
+            "https://configure",
+            "https://contact",
+        )
+        .unwrap();
         assert_eq!(
             message,
-            "The Resource Key in use does not return A and B. A Resource Key's \
-             properties cannot be changed after it is created, so create a new \
-             Resource Key that includes the ones you need at https://configure. \
-             Several of them are only in the Pro and Bespoke Resource Keys, so \
-             contact us about one at https://contact"
+            "The Resource Key in use does not return Region, Town and State. A \
+             Resource Key's properties cannot be changed after it is created, \
+             so create a new Resource Key that includes the ones you need at \
+             https://configure. Region and State are only in the Pro and \
+             Bespoke Resource Keys, so contact us about one at https://contact"
         );
+        let one = paid_resource_key_message_ip(&["State"], "https://configure", "https://contact")
+            .unwrap();
+        assert!(one.contains("State is only in the Pro and Bespoke Resource Keys"));
+        let network = paid_resource_key_message_ip(
+            &["RegisteredName", "CountryCode3"],
+            "https://configure",
+            "https://contact",
+        )
+        .unwrap();
+        assert!(network.contains("RegisteredName is only in the Pro and Bespoke"));
+    }
+
+    /// A key that lacks only properties an Essentials key has is told any paid
+    /// key will do, and is not told it needs a Pro or Bespoke key.
+    #[test]
+    fn the_ip_message_says_any_paid_key_when_only_essentials_properties_are_missing() {
+        let message = paid_resource_key_message_ip(
+            &["Town", "Latitude"],
+            "https://configure",
+            "https://contact",
+        )
+        .unwrap();
+        assert_eq!(
+            message,
+            "The Resource Key in use does not return Town and Latitude. A \
+             Resource Key's properties cannot be changed after it is created, \
+             so create a new Resource Key that includes the ones you need at \
+             https://configure. Any paid Resource Key includes them, so contact \
+             us about one at https://contact"
+        );
+        assert!(!message.contains("Pro"));
+        let one = paid_resource_key_message_ip(&["Town"], "https://configure", "https://contact")
+            .unwrap();
+        assert!(one.contains("Any paid Resource Key includes it, so contact us"));
     }
 
     #[test]
