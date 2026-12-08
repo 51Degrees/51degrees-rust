@@ -130,6 +130,39 @@ pub fn get_values<S: JsonBuilderSteps + ?Sized>(
     values
 }
 
+/// The Human Confidence Property, whose value the page may hold only while
+/// it is sealed.
+const HUMAN_CONFIDENCE: &str = "derived.humanconfidence";
+
+/// The Human Confidence source Property, which the page never holds.
+const HUMAN_CONFIDENCE_SOURCE: &str = "derived.humanconfidencesource";
+
+/// Whether the page's JSON leaves out this Property. The page only ever
+/// holds a sealed HumanConfidence, which it sends to its own server to
+/// redeem. A level, `High`, `Medium`, or `Low`, comes only from that server,
+/// so HumanConfidence is kept only where it is a sealed result, and
+/// HumanConfidenceSource is left out wherever it has a value.
+fn withheld_from_the_page(
+    complete_name: &str,
+    value: &Result<PropertyValue, NoValueError>,
+) -> bool {
+    match complete_name {
+        HUMAN_CONFIDENCE => !matches!(value, Ok(PropertyValue::String(text)) if is_sealed(text)),
+        HUMAN_CONFIDENCE_SOURCE => value.is_ok(),
+        _ => false,
+    }
+}
+
+/// Whether `text` is a sealed result, being text that is not blank and,
+/// once trimmed, none of `High`, `Medium`, and `Low` in any letter case.
+fn is_sealed(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && !["High", "Medium", "Low"]
+            .iter()
+            .any(|level| text.eq_ignore_ascii_case(level))
+}
+
 /// The default of [`JsonBuilderSteps::add_json_values_for_property`].
 pub fn add_json_values_for_property<S: JsonBuilderSteps + ?Sized>(
     steps: &S,
@@ -142,6 +175,9 @@ pub fn add_json_values_for_property<S: JsonBuilderSteps + ?Sized>(
 ) {
     let name = name.to_lowercase();
     let complete_name = format!("{}.{name}", data_path.to_lowercase());
+    if withheld_from_the_page(&complete_name, &value) {
+        return;
+    }
     let config = context.config();
 
     match value {
