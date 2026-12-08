@@ -53,13 +53,19 @@
 //! when it does not, so this test starts covering them automatically once a
 //! paid key is expanded for marketing.
 //!
-//! A call with a Resource Key is the browser's route. Where the key lists
+//! A call with a Resource Key is the browser's route. Each pass first asks
+//! the cloud's `accessibleproperties` whether the key lists
+//! `derived.HumanConfidence`, and says which it found. Where the key lists
 //! HumanConfidence, the cloud holds the 51Did on the first call and hands
 //! out the browser tests, so the 51Did can carry their result. That first
 //! answer must carry no 51Did, give the browser test answers as the reason,
 //! and carry a sealed `derived.humanconfidence`. The 51Did comes on a second
 //! call with the same evidence plus `51D_BTDone`, the sealed HumanConfidence
 //! the browser tests send back once they have run, and is checked there.
+//! Where the key does not list HumanConfidence, there is nothing to wait
+//! for. The first answer must carry no sealed HumanConfidence and must not
+//! give the browser test answers as the reason, and the 51Did is checked on
+//! that first answer.
 //! The usages are also checked on a call with the License Key in
 //! `_51DEGREES_LICENSE_KEY_51DID` alone, naming only the 51Did properties,
 //! which is not handed the browser tests.
@@ -83,17 +89,32 @@ const DEFAULT_ENDPOINT: &str = "https://cloud.51degrees.com/api/v4/";
 /// The cloud JSON endpoint under the API base `endpoint` gives, or under
 /// [`DEFAULT_ENDPOINT`] when it gives none or only spaces.
 fn json_url_under(endpoint: Option<String>) -> String {
+    url_under(endpoint, "json")
+}
+
+/// The cloud endpoint `path` under the API base `endpoint` gives, or under
+/// [`DEFAULT_ENDPOINT`] when it gives none or only spaces.
+fn url_under(endpoint: Option<String>, path: &str) -> String {
     let base = endpoint
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_ENDPOINT.to_owned());
-    format!("{}/json", base.trim_end_matches('/'))
+    format!("{}/{path}", base.trim_end_matches('/'))
 }
 
 /// The cloud JSON endpoint the tests ask, under the API base
 /// `_51DEGREES_CLOUD_ENDPOINT` names, as the cloud request engine reads it.
 fn cloud_json_url() -> String {
     json_url_under(std::env::var("_51DEGREES_CLOUD_ENDPOINT").ok())
+}
+
+/// The cloud `accessibleproperties` endpoint, under the same API base as
+/// [`cloud_json_url`].
+fn accessible_properties_url() -> String {
+    url_under(
+        std::env::var("_51DEGREES_CLOUD_ENDPOINT").ok(),
+        "accessibleproperties",
+    )
 }
 
 #[test]
@@ -113,6 +134,10 @@ fn the_endpoint_is_the_one_named_or_the_public_one() {
     assert_eq!(
         json_url_under(Some("https://other.example.test/api/v4".to_owned())),
         "https://other.example.test/api/v4/json"
+    );
+    assert_eq!(
+        url_under(None, "accessibleproperties"),
+        "https://cloud.51degrees.com/api/v4/accessibleproperties"
     );
 }
 
@@ -232,10 +257,239 @@ fn each_key_that_is_set_gets_a_pass_under_its_own_name() {
     assert!(keys_set(|_| None).is_empty());
 }
 
-/// Calls the cloud JSON endpoint for the given `id.usage` and returns the
-/// parsed body of the call that carries the browser test answers.
-fn request_usage(resource_key: &str, usage: &str) -> serde_json::Value {
-    request_with_browser_test_answers(resource_key, "id.usage", usage)
+/// Calls the cloud JSON endpoint for the given `id.usage` as a browser does
+/// and returns the parsed body that carries the 51Did. See
+/// [`request_as_browser`].
+fn request_usage(
+    resource_key: &str,
+    lists_human_confidence: bool,
+    usage: &str,
+) -> serde_json::Value {
+    request_as_browser(resource_key, lists_human_confidence, "id.usage", usage)
+}
+
+/// The member of `element` named `name` in any letter case.
+fn member_any_case<'a>(
+    element: &'a serde_json::Value,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    element
+        .as_object()?
+        .iter()
+        .find(|(member, _)| member.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value)
+}
+
+/// Whether an `accessibleproperties` answer lists `derived.HumanConfidence`,
+/// matched in any letter case, or `None` when the answer has no `Products`
+/// object, or a `derived` product with no `Properties` array, to read it
+/// from.
+fn lists_human_confidence(answer: &serde_json::Value) -> Option<bool> {
+    let products = member_any_case(answer, "Products")?.as_object()?;
+    let mut listed = false;
+    for (_, product) in products
+        .iter()
+        .filter(|(product, _)| product.eq_ignore_ascii_case("derived"))
+    {
+        listed |= member_any_case(product, "Properties")?
+            .as_array()?
+            .iter()
+            .any(|property| {
+                member_any_case(property, "Name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| name.eq_ignore_ascii_case("HumanConfidence"))
+            });
+    }
+    Some(listed)
+}
+
+#[test]
+fn human_confidence_is_listed_only_as_a_derived_property() {
+    for (body, listed) in [
+        (
+            r#"{"Products":{"derived":{"Properties":[{"Name":"HumanConfidence"}]}}}"#,
+            Some(true),
+        ),
+        (
+            r#"{"products":{"Derived":{"properties":[{"name":"humanconfidence"}]}}}"#,
+            Some(true),
+        ),
+        (
+            r#"{"Products":{"derived":{"Properties":[{"Name":"HumanConfidenceSource"}]}}}"#,
+            Some(false),
+        ),
+        (
+            r#"{"Products":{"device":{"Properties":[{"Name":"HumanConfidence"}]}}}"#,
+            Some(false),
+        ),
+        (
+            r#"{"Products":{"FODid":{"Properties":[{"Name":"IdProbGlobal"}]}}}"#,
+            Some(false),
+        ),
+        (r#"{"Products":{}}"#, Some(false)),
+        (
+            r#"{"Products":{"derived":{"Properties":"HumanConfidence"}}}"#,
+            None,
+        ),
+        (r#"{"errors":["not a valid resource key"]}"#, None),
+    ] {
+        let answer: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(lists_human_confidence(&answer), listed, "{body}");
+    }
+}
+
+/// Asks the cloud's `accessibleproperties` whether `resource_key` lists
+/// `derived.HumanConfidence`, and says which branch the pass under
+/// `key_name` takes. An answer that cannot be read fails, so a key is never
+/// put on either branch by default. Nothing printed names the key.
+fn key_lists_human_confidence(key_name: &str, resource_key: &str) -> bool {
+    let without_key = |text: &str| text.replace(resource_key, "[redacted]");
+    let body = body_of(
+        ureq::get(&accessible_properties_url()).query("resource", resource_key),
+        &format!("{key_name}: accessibleproperties"),
+        resource_key,
+    );
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|_| {
+        panic!(
+            "{key_name}: the accessibleproperties response should be JSON: {}",
+            without_key(&body)
+        )
+    });
+    let listed = lists_human_confidence(&answer).unwrap_or_else(|| {
+        panic!(
+            "{key_name}: the accessibleproperties response has no Products: {}",
+            without_key(&body)
+        )
+    });
+    if listed {
+        eprintln!(
+            "{key_name} lists derived.HumanConfidence, so its first call must be \
+             held for the browser tests."
+        );
+    } else {
+        eprintln!(
+            "{key_name} does not list derived.HumanConfidence, so its first call \
+             must not be held and carries no sealed HumanConfidence."
+        );
+    }
+    listed
+}
+
+/// Calls the cloud JSON endpoint as a browser does, with one extra query
+/// parameter, and returns the parsed body that carries the 51Did. Where the
+/// key lists HumanConfidence that is the call with the browser test answers,
+/// made after the first call was checked to be held for them. Where it does
+/// not, it is the first call, checked not to be held.
+fn request_as_browser(
+    resource_key: &str,
+    lists_human_confidence: bool,
+    name: &str,
+    value: &str,
+) -> serde_json::Value {
+    if lists_human_confidence {
+        return request_with_browser_test_answers(resource_key, name, value);
+    }
+    let first = request_with(resource_key, name, value, None);
+    assert_not_held(&format!("{name}={value}"), &first);
+    first
+}
+
+/// Asserts that `first`, the first answer for a key that does not list
+/// HumanConfidence, carries no sealed HumanConfidence and is not held for
+/// the browser tests, and that any 51Did it carries has no null reason.
+/// Each failure gives the cloud's reason for no 51Did.
+fn assert_not_held(label: &str, first: &serde_json::Value) {
+    let human_confidence = first
+        .get("derived")
+        .and_then(|derived| string_field(derived, "humanconfidence"))
+        .unwrap_or_default();
+    let fodid = first.get("fodid");
+    let reason = fodid
+        .and_then(|fodid| string_field(fodid, "idprobglobalnullreason"))
+        .unwrap_or("none");
+    assert!(
+        !is_sealed(human_confidence),
+        "{label}: the key does not list HumanConfidence, so the first answer \
+         carries no sealed HumanConfidence, and it carries one of {} characters. \
+         The reason given for no 51Did: '{reason}'",
+        human_confidence.len()
+    );
+    assert!(
+        !reason.starts_with(HELD_REASON),
+        "{label}: the key does not list HumanConfidence, so the first answer is \
+         not held for the browser tests, and it gives the reason '{reason}'"
+    );
+    let mut returned = Vec::new();
+    if let Some(fodid) = fodid {
+        for field in ["idprobglobal", "idproblic"] {
+            if string_field(fodid, field).is_some() {
+                assert_no_null_reason(label, fodid, field);
+                returned.push(field);
+            }
+        }
+    }
+    eprintln!(
+        "{label}: no hold and no sealed HumanConfidence on the first call, as \
+         expected. 51Did members returned: [{}]. Reason given for no 51Did: \
+         '{reason}'",
+        returned.join(", ")
+    );
+}
+
+/// The message a failed assertion carries.
+fn panic_message(failure: &(dyn std::any::Any + Send)) -> String {
+    failure
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| failure.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_first_answer_for_a_key_without_human_confidence_must_not_be_held() {
+    let sealed = "A-_z9".repeat(10);
+    let unheld = serde_json::json!({
+        "derived": {"humanconfidence": null},
+        "fodid": {"idprobglobal": "made", "idproblic": "made"}
+    });
+    assert_not_held("unheld", &unheld);
+
+    for (label, answer, says) in [
+        (
+            "held",
+            serde_json::json!({"fodid": {
+                "idprobglobal": null,
+                "idprobglobalnullreason": format!("{HELD_REASON}, so no 51Did is created.")
+            }}),
+            "not held for the browser tests, and it gives the reason 'Can not form \
+             IdProbGlobal. The browser test answers have not come back yet",
+        ),
+        (
+            "sealed",
+            serde_json::json!({
+                "derived": {"humanconfidence": sealed},
+                "fodid": {"idprobglobal": null, "idprobglobalnullreason": "the cloud's own words"}
+            }),
+            "carries no sealed HumanConfidence, and it carries one of 50 characters. \
+             The reason given for no 51Did: 'the cloud's own words'",
+        ),
+        (
+            "a 51Did with a reason",
+            serde_json::json!({"fodid": {
+                "idprobglobal": "made",
+                "idprobglobalnullreason": "the cloud's own words"
+            }}),
+            "a 51Did with a null reason",
+        ),
+    ] {
+        let failure = std::panic::catch_unwind(|| assert_not_held(label, &answer))
+            .expect_err("the answer fails the check");
+        let message = panic_message(failure.as_ref());
+        assert!(
+            message.contains(says),
+            "{label}: the message said: {message}"
+        );
+    }
 }
 
 /// The start of the reason the cloud gives for holding the 51Did on a
@@ -280,8 +534,12 @@ fn request_with_browser_test_answers(
         is_sealed(sealed),
         "{label}: the first answer carries a sealed HumanConfidence in \
          derived.humanconfidence, so the key must list HumanConfidence. \
-         It got {} characters.",
-        sealed.len()
+         It got {} characters. The reason given for no 51Did: '{}'",
+        sealed.len(),
+        first
+            .get("fodid")
+            .and_then(|fodid| string_field(fodid, "idprobglobalnullreason"))
+            .unwrap_or("none")
     );
     assert!(
         handed_browser_tests(&first),
@@ -341,12 +599,110 @@ fn request_with(
     if let Some(answers) = answers {
         request = request.query("51D_BTDone", answers);
     }
-    let body = request
-        .call()
-        .unwrap_or_else(|e| panic!("cloud request for {name}={value} should succeed: {e}"))
-        .into_string()
-        .expect("cloud response should be readable");
+    let body = body_of(
+        request,
+        &format!("cloud request for {name}={value}"),
+        resource_key,
+    );
     serde_json::from_str(&body).expect("cloud response should be JSON")
+}
+
+/// Makes `request` and returns the body of its answer. An answer other than
+/// 200 fails with its status and its body, with `resource_key` taken out of
+/// the body. A request that gets no answer fails with the kind of error
+/// alone. A ureq error's own text carries the URL, and the URL carries the
+/// key, so that text is never reported.
+fn body_of(request: ureq::Request, what: &str, resource_key: &str) -> String {
+    match request.call() {
+        Ok(response) => response
+            .into_string()
+            .unwrap_or_else(|e| panic!("{what}: the answer could not be read: {}", e.kind())),
+        Err(ureq::Error::Status(status, response)) => panic!(
+            "{what} answered {status}: {}",
+            response
+                .into_string()
+                .unwrap_or_default()
+                .replace(resource_key, "[redacted]")
+        ),
+        Err(e) => panic!("{what} failed: {}", e.kind()),
+    }
+}
+
+/// A key-shaped value that no service accepts.
+const FAKE_RESOURCE_KEY: &str = "AQ-NOT-A-REAL-KEY-000000";
+
+/// Answers one request on loopback with 400 and a body that names
+/// [`FAKE_RESOURCE_KEY`], as the cloud's error text names the key it was
+/// given, and returns the URL to ask.
+fn serve_400_naming_the_key() -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let url = format!(
+        "http://{}/json",
+        listener.local_addr().expect("the address")
+    );
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = stream.read(&mut buffer);
+        let body = format!(
+            "{{\"errors\":[\"\\u0027{FAKE_RESOURCE_KEY}\\u0027 could not be read as a valid resource key.\"]}}"
+        );
+        let answer = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(answer.as_bytes());
+        let _ = stream.flush();
+    });
+    (url, handle)
+}
+
+#[test]
+fn a_failed_call_names_no_key() {
+    let (url, handle) = serve_400_naming_the_key();
+    let failure = std::panic::catch_unwind(|| {
+        body_of(
+            ureq::get(&url).query("resource", FAKE_RESOURCE_KEY),
+            "status call",
+            FAKE_RESOURCE_KEY,
+        )
+    })
+    .expect_err("a 400 makes the call fail");
+    let _ = handle.join();
+    let message = panic_message(failure.as_ref());
+    assert!(
+        !message.contains(FAKE_RESOURCE_KEY) && !message.contains("127.0.0.1"),
+        "the message names no key and no URL, and said: {message}"
+    );
+    assert!(
+        message.contains("status call answered 400")
+            && message.contains("could not be read as a valid resource key"),
+        "the message gives the status and the cloud's words, and said: {message}"
+    );
+
+    // A port that was bound and then let go refuses the connection.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a loopback port");
+    let failure = std::panic::catch_unwind(|| {
+        body_of(
+            ureq::get(&format!("http://{closed}/json")).query("resource", FAKE_RESOURCE_KEY),
+            "transport call",
+            FAKE_RESOURCE_KEY,
+        )
+    })
+    .expect_err("a refused connection makes the call fail");
+    let message = panic_message(failure.as_ref());
+    assert!(
+        !message.contains(FAKE_RESOURCE_KEY) && !message.contains("127.0.0.1"),
+        "the message names no key and no URL, and said: {message}"
+    );
+    assert!(
+        message.starts_with("transport call failed: "),
+        "the message says what failed, and said: {message}"
+    );
 }
 
 /// The License Key a 51Did is made with, for the usages and the consent
@@ -393,8 +749,9 @@ fn consent_string_sets_the_usage_is_indirect_bit() {
     let mut proven = 0;
     for (key_name, resource_key) in &keys {
         eprintln!("Consent strings with {key_name}.");
+        let listed = key_lists_human_confidence(key_name, resource_key);
         proven += consent_string_sets_the_usage_is_indirect_bit_with(|name, value| {
-            request_with_browser_test_answers(resource_key, name, value)
+            request_as_browser(resource_key, listed, name, value)
         });
     }
     assert!(
@@ -581,7 +938,8 @@ fn string_field<'a>(element: &'a serde_json::Value, name: &str) -> Option<&'a st
 fn each_usage_gets_a_51did() {
     for (key_name, resource_key) in resource_keys() {
         eprintln!("Usages with {key_name}.");
-        usages_get_a_51did_with(|usage| request_usage(&resource_key, usage));
+        let listed = key_lists_human_confidence(key_name, &resource_key);
+        usages_get_a_51did_with(|usage| request_usage(&resource_key, listed, usage));
     }
     let Some(license) = license_key() else {
         eprintln!("{LICENSE_KEY_ENV} is not set, so the usages are not checked with it.");
