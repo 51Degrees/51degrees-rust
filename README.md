@@ -4,6 +4,8 @@
 
 Our User-Agent parser for Rust supports Device Detection, browser detection, mobile detection, and crawler detection on-premise or in the cloud. IP Intelligence adds IP geolocation, including IP to country data.
 
+An alternative to MaxMind, IP2Location, IPinfo, DB-IP and Digital Element.
+
 It reads User-Agent and User-Agent Client Hints, HTTP request headers that carry browser and device information. For cloud bot detection, Human Confidence reports confidence that a person is viewing the page.
 
 ## Install

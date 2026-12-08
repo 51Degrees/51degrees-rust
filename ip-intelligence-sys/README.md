@@ -4,6 +4,8 @@
 
 Raw Foreign Function Interface (FFI) bindings to the Ipi IP-intelligence Application Binary Interface (ABI) in the 51Degrees C library, including the weighted getters. Builds and statically links the fiftyone-ip-intelligence-c native library.
 
+An alternative to MaxMind, IP2Location, IPinfo, DB-IP and Digital Element.
+
 This crate is part of the [51Degrees](https://51degrees.com/?utm_source=github&utm_medium=readme&utm_campaign=51degrees-rust&utm_content=fiftyone-ip-intelligence-sys-readme.md&utm_term=introduction) Rust solution for high-performance
 device detection and IP intelligence, available both on-premise from a local
 data file and from the 51Degrees cloud.
