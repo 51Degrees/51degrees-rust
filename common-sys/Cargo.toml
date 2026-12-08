@@ -1,7 +1,7 @@
 [package]
 name = "fiftyone-common-sys"
 version = "4.5.2"
-description = "Raw FFI bindings for Rust to the 51Degrees common C library that Device Detection and IP Intelligence share, covering ResourceManager, Evidence, Exception, StatusCode and result buffers. Device Detection is a User-Agent parser and IP Intelligence gives IP geolocation. For the safe API, use fiftyone-device-detection or fiftyone-ip-intelligence. An alternative to UAParser.js, DeviceAtlas, WURFL, MaxMind, and IPinfo."
+description = "Raw FFI bindings for Rust to the 51Degrees common C library that Device Detection and IP Intelligence share, covering ResourceManager, Evidence, Exception, StatusCode and result buffers. Device Detection is a User-Agent parser and IP Intelligence gives IP geolocation. For the safe API, use fiftyone-device-detection or fiftyone-ip-intelligence. An alternative to UAParser.js, DeviceAtlas, WURFL, MaxMind, IP2Location, IPinfo, DB-IP and Digital Element."
 keywords = ["device-detection", "user-agent-parser", "ip-geolocation", "uaparser", "maxmind"]
 categories = ["external-ffi-bindings"]
 edition.workspace = true
