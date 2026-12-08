@@ -108,14 +108,15 @@
     .catch(function (error) { show("passive-level", String(error), FAIL); });
 
   // Step 3. The page hands the sealed value to the server as
-  // humanconfidence, with its id as humanconfidencepage. The server
-  // answers with the two Properties the package gave, or with an error.
+  // humanconfidence, with its id as humanconfidencepage. The server reads
+  // the two Properties the package gives and keeps them, answering with no
+  // body, or with an error. The page never holds the level.
   function readActive(value) {
     var body = new URLSearchParams();
     body.set("humanconfidence", value);
     body.set("humanconfidencepage", PAGE);
     return fetch("active", { method: "POST", body: body })
-      .then(function (r) { return r.json(); });
+      .then(function (r) { return r.status === 204 ? {} : r.json(); });
   }
 
   function showRead(answer) {
@@ -124,12 +125,8 @@
       show("read-level", answer.error, NONE);
       return;
     }
-    // Where the sealed value wasn't redeemed there is no source, and the
-    // message says why.
-    show("read-source", answer.source || answer.sourceMessage || "no value",
-      NONE);
-    show("read-level", answer.humanConfidence,
-      levelClass(answer.humanConfidence));
+    show("read-source", "read on the server", NONE);
+    show("read-level", "in the server's log, never sent to the page", NONE);
   }
 
   // Step 2. The client script runs the browser tests, sends the answers,

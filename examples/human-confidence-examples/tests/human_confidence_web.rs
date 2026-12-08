@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::extract::{Form, Path, Query, State};
 use axum::http::StatusCode;
@@ -73,6 +73,9 @@ async fn evidence_keys() -> Json<serde_json::Value> {
         "header.sec-ch-ua",
         "query.51D_example",
         "cookie.51D_example",
+        "header.ja4",
+        "header.h2",
+        "header.client-ip",
         "server.client-ip"
     ]))
 }
@@ -211,14 +214,45 @@ async fn demo(cloud: Cloud) -> (Arc<Cloud>, String) {
 async fn demo_with(cloud: Cloud, license_key: Option<&str>) -> (Arc<Cloud>, String) {
     let (cloud, api) = fake_cloud(cloud).await;
     let human_confidence = has_human_confidence(&api, RESOURCE_KEY).await.unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let lines = log.clone();
     let address = serve(app(Settings {
         resource_key: RESOURCE_KEY.to_owned(),
         license_key: license_key.map(str::to_owned),
         api,
         human_confidence,
+        log: Some(Arc::new(move |line: &str| {
+            lines.lock().unwrap().push(line.to_owned())
+        })),
     }))
     .await;
-    (cloud, format!("http://{address}/"))
+    let base = format!("http://{address}/");
+    logs().lock().unwrap().insert(base.clone(), log);
+    (cloud, base)
+}
+
+/// The lines each demo wrote to its log, by the demo's base address.
+type Logs = Mutex<HashMap<String, Arc<Mutex<Vec<String>>>>>;
+
+fn logs() -> &'static Logs {
+    static LOGS: OnceLock<Logs> = OnceLock::new();
+    LOGS.get_or_init(Logs::default)
+}
+
+/// What the demo at `base` wrote to its log for the last sealed value it
+/// read, as JSON.
+fn last_read(base: &str) -> serde_json::Value {
+    let log = logs().lock().unwrap()[base].clone();
+    let line = log
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("a read was logged");
+    let read = line
+        .strip_prefix("Human Confidence read on the server: ")
+        .unwrap_or_else(|| panic!("unexpected log line {line}"));
+    serde_json::from_str(read).unwrap()
 }
 
 fn with_property() -> Cloud {
@@ -343,6 +377,8 @@ async fn passive_sends_only_the_clouds_headers_and_the_client_ip() {
         .header("Authorization", "Bearer placeholder")
         .header("X-Other", "other")
         .header("client-ip", "203.0.113.9")
+        .header("ja4", "t13d1516h2_8daaf6152771_02713d6af862")
+        .header("h2", "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p")
         .send()
         .await
         .unwrap()
@@ -364,6 +400,8 @@ async fn passive_sends_only_the_clouds_headers_and_the_client_ip() {
     assert_eq!(sent.get("client-ip").map(String::as_str), Some("127.0.0.1"));
     assert!(!sent.contains_key("authorization"));
     assert!(!sent.contains_key("x-other"));
+    assert!(!sent.contains_key("ja4"), "a visitor's ja4 was passed on");
+    assert!(!sent.contains_key("h2"), "a visitor's h2 was passed on");
     assert_eq!(sent.len(), 3, "unexpected evidence {sent:?}");
 }
 
@@ -455,10 +493,12 @@ async fn load_page(base: &str) -> (String, String) {
     (page_id, transaction)
 }
 
-/// Send the demo a sealed value and a page id as the page does, and return
-/// its answer.
+/// Send the demo a sealed value and a page id as the page does. Where the
+/// demo read the two Properties, check that the page got no body, so no
+/// level, and return what the demo wrote to its log. Otherwise return the
+/// error the page got.
 async fn read_active(base: &str, sealed: &str, page_id: &str) -> serde_json::Value {
-    reqwest::Client::new()
+    let answer = reqwest::Client::new()
         .post(format!("{base}active"))
         .form(&[
             ("humanconfidence", sealed),
@@ -466,10 +506,13 @@ async fn read_active(base: &str, sealed: &str, page_id: &str) -> serde_json::Val
         ])
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
+        .unwrap();
+    if answer.status() == reqwest::StatusCode::NO_CONTENT {
+        let body = answer.text().await.unwrap();
+        assert!(body.is_empty(), "the page got a body: {body}");
+        return last_read(base);
+    }
+    answer.json().await.unwrap()
 }
 
 /// A json answer for a sealed value that redeemed, as the cloud gives it.
@@ -544,6 +587,31 @@ async fn active_shows_the_source_the_cloud_gives() {
             serde_json::json!({ "source": source, "humanConfidence": level })
         );
     }
+}
+
+#[tokio::test]
+async fn the_page_gets_no_level_and_the_server_logs_it() {
+    let (_, base) = demo(Cloud {
+        redeem_body: sealed_answer("High", "Active"),
+        ..with_property()
+    })
+    .await;
+    let (page_id, _) = load_page(&base).await;
+    let answer = reqwest::Client::new()
+        .post(format!("{base}active"))
+        .form(&[
+            ("humanconfidence", "sealed-value"),
+            ("humanconfidencepage", page_id.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(answer.text().await.unwrap(), "", "the page got a body");
+    assert_eq!(
+        last_read(&base),
+        serde_json::json!({ "source": "Active", "humanConfidence": "High" })
+    );
 }
 
 #[tokio::test]

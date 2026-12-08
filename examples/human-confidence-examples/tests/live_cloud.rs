@@ -197,6 +197,7 @@ async fn the_demos_passive_call_shows_a_sealed_result_as_no_level() {
         license_key: None,
         api,
         human_confidence: true,
+        log: None,
     });
     tokio::spawn(async move {
         axum::serve(
