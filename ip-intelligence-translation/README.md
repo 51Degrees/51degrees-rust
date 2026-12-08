@@ -6,6 +6,8 @@ Translation engines for the 51Degrees pipeline that turn the country codes
 [IP Intelligence](https://51degrees.com/ip-intelligence?utm_source=github&utm_medium=readme&utm_campaign=51degrees-rust&utm_content=fiftyone-ip-intelligence-translation-readme.md&utm_term=introduction)
 gives into country names, in the language the request asks for.
 
+An alternative to MaxMind, IP2Location, IPinfo, DB-IP and Digital Element.
+
 This crate is part of the 51Degrees Rust solution for high-performance device
 detection and IP intelligence, available both on-premise from a local data
 file and from the 51Degrees cloud. It is built on the
