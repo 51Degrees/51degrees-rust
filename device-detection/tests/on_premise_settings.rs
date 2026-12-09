@@ -37,9 +37,24 @@ use fiftyone_device_detection::{
 const DESKTOP_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-/// A User-Agent the Lite file matches in more components with a difference
-/// of 10 than with none.
-const NOTHING_TO_MATCH: &str = "nothing to match";
+/// Garbled User-Agents: truncated, misspelt, with stray symbols, or with
+/// reordered tokens. The profile's own settings match none of them with a
+/// difference above 0, and a difference of 10 is expected to bring at least
+/// one of them closer, whichever Hash data file is in use.
+const GARBLED_USER_AGENTS: [&str; 12] = [
+    "nothing to match",
+    "nothing#to match",
+    "nothing!to match",
+    "nothinh to match",
+    "nothjng to match",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Safar",
+    "Mozlla/5.0 (Windws NT 10.0; Win64; x64)",
+    "Mozilla/5.0 (Linux; Andriod 10; K)",
+    "Chrome/131.0.0.0 Mozilla/5.0 (Windows NT 10.0)",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)#",
+    "curl/8.4.0 ~~",
+    "Opera/9.80 (X11; Lnux x86_64)",
+];
 
 /// The data file `_51DEGREES_DD_PATH` names, or else the Lite file found from
 /// this crate's directory upwards.
@@ -97,7 +112,9 @@ fn the_matching_settings_reach_the_engine() {
     let defaults = builder(&path).build().unwrap();
     assert_eq!(detect(&defaults, DESKTOP_USER_AGENT).0, "PREDICTIVE");
     assert_eq!(detect(&defaults, "").1, "0-0-0-0");
-    assert_eq!(detect(&defaults, NOTHING_TO_MATCH).2, 0);
+    for user_agent in GARBLED_USER_AGENTS {
+        assert_eq!(detect(&defaults, user_agent).2, 0, "{user_agent}");
+    }
 
     let performance = builder(&path)
         .use_performance_graph(true)
@@ -114,5 +131,15 @@ fn the_matching_settings_reach_the_engine() {
     assert!(device_id.split('-').all(|id| id != "0"), "{device_id}");
 
     let loose = builder(&path).difference(10).build().unwrap();
-    assert!(detect(&loose, NOTHING_TO_MATCH).2 > 0);
+    let differences: Vec<(&str, i64)> = GARBLED_USER_AGENTS
+        .iter()
+        .map(|user_agent| (*user_agent, detect(&loose, user_agent).2))
+        .collect();
+    eprintln!("difference(10): {differences:?}");
+    assert!(
+        differences
+            .iter()
+            .any(|(_, difference)| (1..=10).contains(difference)),
+        "{differences:?}"
+    );
 }
