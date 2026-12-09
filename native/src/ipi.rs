@@ -3415,13 +3415,13 @@ mod tests {
         assert_eq!(all.len() as u32, asn.value_count);
         let all_first: Vec<&str> = all[..3].iter().map(|value| value.name.as_str()).collect();
         assert_eq!(first, all_first);
-        // The ASN file in the data repository changes only when the submodule
-        // moves, so its first values are known. Other files gain values.
-        if data_file
-            .file_name()
-            .is_some_and(|name| name == ASN_FILE_NAME)
-        {
-            assert_eq!(first, ["AS0", "AS1", "AS1000"]);
+        // Every file gains values, so the first values are not known in
+        // advance. Each one read by its position is also found by its name.
+        for name in &first {
+            let found = manager
+                .data_file_property_value(asn.index, name)
+                .expect("the value should be searched for");
+            assert_eq!(found.map(|value| value.name).as_ref(), Some(name));
         }
         assert_eq!(
             manager
