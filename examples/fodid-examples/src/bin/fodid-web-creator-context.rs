@@ -1119,6 +1119,72 @@ mod tests {
         );
     }
 
+    /// A cloud that lists one browser test for the Resource Key and answers
+    /// every call with that test's script under browserderived.
+    struct BrowserTestsCloud;
+
+    impl fiftyone_cloud_request_engine::CloudHttpClient for BrowserTestsCloud {
+        fn send(
+            &self,
+            request: &fiftyone_cloud_request_engine::CloudHttpRequest,
+        ) -> Result<fiftyone_cloud_request_engine::CloudHttpResponse, String> {
+            let body = if request.url.contains("accessibleproperties") {
+                r#"{ "Products": { "browserderived": { "DataTier": "CloudV4",
+                    "Properties": [ { "Name": "BrowserTest", "Type": "JavaScript",
+                    "Category": "Browser tests" } ] } } }"#
+            } else if request.url.contains("evidencekeys") {
+                r#"["header.user-agent"]"#
+            } else {
+                r#"{ "browserderived": { "browsertest": "void 0;" },
+                    "javascriptProperties": [ "browserderived.browsertest" ] }"#
+            };
+            Ok(fiftyone_cloud_request_engine::CloudHttpResponse {
+                status: 200,
+                body: body.to_owned(),
+                retry_after: None,
+            })
+        }
+    }
+
+    /// Once processing has finished, BrowserTests' Element Data can't be
+    /// written, as the thread-safety specification's Element Data section
+    /// requires.
+    #[test]
+    fn its_element_data_is_read_only_once_processed() {
+        let request_engine = Arc::new(
+            CloudRequestEngine::builder()
+                .resource_key(RESOURCE_KEY)
+                .http_client(Arc::new(BrowserTestsCloud))
+                .build()
+                .expect("the request engine builds"),
+        );
+        let browser_tests = Arc::new(BrowserTests::new(request_engine.clone()));
+        let pipeline = fiftyone_pipeline_core::Pipeline::builder()
+            .add_element(request_engine)
+            .add_element(browser_tests)
+            .build()
+            .expect("the pipeline builds");
+        let mut data = pipeline.create_flow_data_with(
+            fiftyone_pipeline_core::Evidence::builder()
+                .add("header.user-agent", "test")
+                .build(),
+        );
+        data.process().expect("processing succeeds");
+        let key = TypedKey::<MapElementData>::new(BROWSER_TESTS_KEY);
+        let tests = data.get(key).expect("the browser tests' data");
+        assert_eq!(
+            tests.get_value("browsertest"),
+            Some(&PropertyValue::JavaScript("void 0;".to_owned()))
+        );
+        match data.get_or_add(key, MapElementData::new) {
+            Err(fiftyone_pipeline_core::Error::PipelineConfiguration { message }) => {
+                assert!(message.contains("cannot be written"), "{message}")
+            }
+            Err(other) => panic!("not a configuration error: {other}"),
+            Ok(_) => panic!("the browser tests' data was written after processing"),
+        }
+    }
+
     #[tokio::test]
     async fn page_stylesheet_is_served() {
         let (_, crypto) = signed_51did();

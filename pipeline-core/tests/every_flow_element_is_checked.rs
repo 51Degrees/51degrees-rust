@@ -179,6 +179,12 @@ const CHECKED: &[(&str, &str, &str, &str)] = &[
         READ_ONLY_TEST,
     ),
     (
+        "examples/fodid-examples/src/bin/fodid-web-creator-context.rs",
+        "BrowserTests",
+        "examples/fodid-examples/src/bin/fodid-web-creator-context.rs",
+        READ_ONLY_TEST,
+    ),
+    (
         "examples/pipeline-examples/src/bin/caching.rs",
         "CachedStarSignEngine",
         "examples/pipeline-examples/src/bin/caching.rs",
