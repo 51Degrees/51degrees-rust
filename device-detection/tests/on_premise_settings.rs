@@ -38,10 +38,11 @@ const DESKTOP_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// Garbled User-Agents: truncated, misspelt, with stray symbols, or with
-/// reordered tokens. The profile's own settings match none of them with a
-/// difference above 0, and a difference of 10 is expected to bring at least
-/// one of them closer, whichever Hash data file is in use.
-const GARBLED_USER_AGENTS: [&str; 12] = [
+/// reordered tokens, or with characters added or left out. The profile's own
+/// settings match none of them with a difference or drift above 0, and a
+/// difference or drift of 10 is expected to bring at least one of them
+/// closer, whichever Hash data file is in use.
+const GARBLED_USER_AGENTS: [&str; 21] = [
     "nothing to match",
     "nothing#to match",
     "nothing!to match",
@@ -54,6 +55,15 @@ const GARBLED_USER_AGENTS: [&str; 12] = [
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)#",
     "curl/8.4.0 ~~",
     "Opera/9.80 (X11; Lnux x86_64)",
+    "nothing# to match",
+    "nothing o match",
+    "xnothing to match",
+    "not hing to match",
+    "nothing tomatch",
+    "crl/8.4.0",
+    "url/8.4.0",
+    "curm/8.4.0",
+    "curl08.4.0",
 ];
 
 /// The data file `_51DEGREES_DD_PATH` names, or else the Lite file found from
