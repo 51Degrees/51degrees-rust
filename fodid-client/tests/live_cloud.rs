@@ -77,12 +77,11 @@ use fodid_client::{DidClient, RedemptionOutcome, SignatureCheck, SignatureOutcom
 /// itself is.
 const DEFAULT_ENDPOINT: &str = "https://cloud.51degrees.com/api/v4/";
 
-/// The User-Agent supplied as evidence at creation. It travels as a query
-/// parameter rather than a header, because a browser-shaped User-Agent header
-/// makes the service apply the create-last rule and refuse to form an
-/// identifier until the page has run its snippets, which no test can do.
-const USER_AGENT_EVIDENCE: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
-     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// The User-Agent supplied as evidence at creation, which names these tests
+/// and no browser. The cloud makes no 51Did on a call whose evidence names a
+/// browser until the page's browser tests have reported, which no test can
+/// do. Evidence that names no browser gets its 51Did on the call.
+const USER_AGENT_EVIDENCE: &str = "fiftyone-did-rust-tests";
 
 /// The client IP supplied as evidence at creation.
 const CLIENT_IP_EVIDENCE: &str = "8.8.8.8";
