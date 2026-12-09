@@ -113,10 +113,11 @@ fn the_endpoint_is_the_one_named_or_the_public_one() {
     );
 }
 
-/// A representative mobile User-Agent. The cloud needs Device Detection
-/// evidence plus a client IP to derive a 51Did.
-const USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) \
-    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+/// The User-Agent sent as evidence, which names these tests and no browser.
+/// The cloud makes no 51Did on a call whose evidence names a browser until
+/// the page's browser tests have reported, and these tests have no page to
+/// run them. Evidence that names no browser gets its 51Did on the call.
+const USER_AGENT: &str = "fiftyone-did-rust-tests";
 
 /// A client IP for the request. 203.0.113.0/24 is the TEST-NET-3 range
 /// reserved for documentation (RFC 5737).
