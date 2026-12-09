@@ -282,11 +282,17 @@ fn property_values_are_read_from_the_data_file() {
         .map(|value| value.name)
         .collect();
     assert_eq!(first, all[..3]);
-    // The ASN file in the data repository changes only when the submodule
-    // moves, so its first values are known. Other files gain values.
-    let file = data_file().expect("the engine's data file");
-    if file.file_name().is_some_and(|name| name == ASN_FILE_NAME) {
-        assert_eq!(first, ["AS0", "AS1", "AS1000"]);
+    // Every file gains values, so the first values are not known in advance.
+    // Each one read by its position is also found by its name.
+    for name in &first {
+        assert_eq!(
+            engine
+                .property_value("Asn", name)
+                .expect("searched")
+                .map(|value| value.name),
+            Some(name.clone()),
+            "{name}"
+        );
     }
     assert_eq!(
         engine
