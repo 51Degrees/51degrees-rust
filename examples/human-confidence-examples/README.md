@@ -16,10 +16,15 @@ The page shows three rows, one for each step.
 1. **Passive.** The server asks the cloud itself, sending the visitor's
    request headers and IP address. It passes on only the headers the cloud
    lists in its `evidencekeys`, so headers such as `Authorization` stay on
-   the server. The call presents the Resource Key, so the cloud answers it
-   as it answers a browser. `HumanConfidence` is a sealed result, not a
-   level, and any source the cloud gives comes beside it. The server tells the page the result
-   is sealed and never shows it as a level. The server asks rather than
+   the server. It never passes on `ja4`, `h2`, or `client-ip` headers, or
+   any header the cloud also lists as a value the server measures, because
+   Human Confidence judges those only as a server measures them. This
+   example sends no JA4 or HTTP/2 settings at all, and the IP address it
+   sends is the one the visitor connected from. The call presents the
+   Resource Key, so the cloud answers it as it answers a browser.
+   `HumanConfidence` is a sealed result, not a level, and any source the
+   cloud gives comes beside it. The server tells the page the result is
+   sealed and never shows it as a level. The server asks rather than
    reading a level from the page, because a level sent by a browser can be
    forged.
 2. **Active.** The page loads the 51Degrees client script, which runs the

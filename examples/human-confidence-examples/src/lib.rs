@@ -292,6 +292,8 @@ fn page_with_find_out_more() -> String {
 
 /// The request header names the cloud reads, from its `evidencekeys` list.
 /// Only these are passed on, so headers such as Authorization stay here.
+/// A name the list also gives under the `server.` prefix is a value the
+/// server measures, so it's left out, as are [`VISITOR_SUPPLIED`].
 async fn header_names(demo: &Demo) -> Result<&HashSet<String>, reqwest::Error> {
     demo.header_names
         .get_or_try_init(|| async {
@@ -303,16 +305,26 @@ async fn header_names(demo: &Demo) -> Result<&HashSet<String>, reqwest::Error> {
                 .error_for_status()?
                 .json()
                 .await?;
-            Ok(keys
+            let lower: Vec<String> = keys.iter().map(|key| key.to_ascii_lowercase()).collect();
+            let measured: HashSet<&str> = lower
                 .iter()
-                .filter_map(|key| {
-                    let lower = key.to_ascii_lowercase();
-                    lower.strip_prefix("header.").map(str::to_owned)
-                })
+                .filter_map(|key| key.strip_prefix("server."))
+                .collect();
+            Ok(lower
+                .iter()
+                .filter_map(|key| key.strip_prefix("header."))
+                .filter(|name| !measured.contains(name) && !VISITOR_SUPPLIED.contains(name))
+                .map(str::to_owned)
                 .collect())
         })
         .await
 }
+
+/// Request headers that are never passed on to the cloud, because they would
+/// let the visitor choose the JA4, the HTTP/2 settings, or the IP address
+/// that Human Confidence judges. It judges them only as a server measures
+/// them.
+const VISITOR_SUPPLIED: [&str; 3] = ["ja4", "h2", "client-ip"];
 
 /// Passive. This server asks the cloud for the visitor, with the visitor's
 /// headers and IP address, and reads the result from the answer.
@@ -471,9 +483,9 @@ pub const READ_FAILED: &str =
 
 /// The Pipeline with the cloud request engine, built the first time a
 /// sealed value arrives. With a License Key the engine authenticates with
-/// that alone and names the one Property it reads, so the key travels only
-/// in a request body. Without one it has the Resource Key, and every sealed
-/// value reads as `Medium`.
+/// that alone and names the one Property it reads. On this engine path the
+/// key goes in the request body rather than in a header. Without one it has
+/// the Resource Key, and every sealed value reads as `Medium`.
 async fn pipeline(demo: &Demo) -> Result<&(Arc<CloudRequestEngine>, Arc<Pipeline>), String> {
     demo.pipeline
         .get_or_try_init(|| async {
