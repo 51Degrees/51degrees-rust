@@ -1372,6 +1372,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "human-confidence-gate-examples"
+version = "4.5.2"
+dependencies = [
+ "axum",
+ "getrandom 0.3.4",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "hyper"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

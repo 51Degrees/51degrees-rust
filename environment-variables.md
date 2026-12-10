@@ -33,6 +33,8 @@ example, sets them for the example.
 | `_51DEGREES_DD_PATH` | The path of a Device Detection data file, for the tests and the examples. |
 | `_51DEGREES_IPI_PATH` | The path of an IP Intelligence data file, for the tests and the examples. An Enterprise file is given this way. |
 | `_51DEGREES_EXAMPLE_HTTP_PORTS` | The port a web example listens on. Each web example listens on one port, so it takes the first of a list. |
+| `_51DEGREES_JA4_HEADER` | The request header a TLS terminator or load balancer puts the visitor's JA4 in, which the Human Confidence JA4 gate example reads. |
+| `_51DEGREES_H2_HEADER` | The request header a TLS terminator or load balancer puts the visitor's HTTP/2 settings in, which the Human Confidence JA4 gate example reads. |
 | `_51DEGREES_CXX_DIR` | A checkout of the C sources for the native build, in place of the copy in the crate or the `cxx` submodule. |
 
 ## Keys the tests read
