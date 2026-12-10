@@ -21,6 +21,7 @@ members = [
     "pipeline-examples",
     "fodid-examples",
     "human-confidence-examples",
+    "human-confidence-gate-examples",
     "benches",
 ]
 

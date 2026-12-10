@@ -135,6 +135,7 @@ path, so cloud-only users and most of CI build without a C compiler.
 | [`pipeline-examples`](examples/pipeline-examples) | Runnable pipeline examples: custom flow elements, caching, usage sharing and the combined-pipeline server-side examples. |
 | [`fodid-examples`](examples/fodid-examples) | Runnable 51Did examples: the creator context web demo, which verifies a 51Did from the browser and redeems the encrypted verdict on the server. |
 | [`human-confidence-examples`](examples/human-confidence-examples) | Runnable Human Confidence example: a web demo that shows the passive level, the sealed active level and its redemption on the server. |
+| [`human-confidence-gate-examples`](examples/human-confidence-gate-examples) | Two Human Confidence gates in front of a retailer's product pages and price API, using no 51Degrees crate: `human-confidence-gate`, with a holding page whose sealed value the server redeems, and `human-confidence-ja4-gate`, which sends the JA4 and HTTP/2 settings a TLS terminator measures. |
 | [`examples-benches`](examples/benches) | Criterion micro-benchmarks guarding the DD, IPI and JavaScript-builder throughput budgets. |
 | [`fodid`](fodid) | Standalone reader for the 51Did (51Degrees Identifier) returned by the cloud, described in the [identifiers documentation](https://51degrees.com/documentation/_identifiers__index.html?utm_source=github&utm_medium=readme&utm_campaign=51degrees-rust&utm_content=readme.md&utm_term=51did). It parses the OWID envelope and is independent of the pipeline stack. |
 | [`fiftyone-fodid-core`](fodid-core) | The 51Did element data, property names, metadata and engine trait that any engine producing 51Dids is built on. It does not depend on the cloud request engine. |
@@ -413,6 +414,11 @@ cargo run -p ip-intelligence-examples --bin ipi-cloud-getting-started
 cargo run -p device-detection-examples --bin dd-web-getting-started-cloud
 cargo run -p fodid-examples --bin fodid-web-creator-context
 cargo run -p human-confidence-examples --bin human-confidence-web
+
+# Human Confidence gates. Each also reads _51DEGREES_LICENSE_KEY, and the JA4
+# gate reads _51DEGREES_JA4_HEADER and _51DEGREES_H2_HEADER.
+cargo run -p human-confidence-gate-examples --bin human-confidence-gate
+cargo run -p human-confidence-gate-examples --bin human-confidence-ja4-gate
 ```
 
 Every environment variable name that the crates, tests, examples, scripts and

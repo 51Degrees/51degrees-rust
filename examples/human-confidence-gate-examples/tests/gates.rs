@@ -1,0 +1,596 @@
+/* *********************************************************************
+ * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
+ * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
+ *
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
+ *
+ * If a copy of the EUPL was not distributed with this file, You can obtain
+ * one at https://opensource.org/licenses/EUPL-1.2.
+ *
+ * The 'Compatible Licences' set out in the Appendix to the EUPL (as may be
+ * amended by the European Commission) shall be deemed incompatible for
+ * the purposes of the Work and the provisions of the compatibility
+ * clause in Article 5 of the EUPL shall not apply.
+ *
+ * If using the Work as, or as part of, a network application, by
+ * including the attribution notice(s) required under Article 5 of the EUPL
+ * in the end user terms of the application under an appropriate heading,
+ * such notice(s) shall fulfill the requirements of that article.
+ * ********************************************************************* */
+
+//! The two Human Confidence gate examples, each started as its own process,
+//! as a person starts it, with `_51DEGREES_CLOUD_ENDPOINT` naming a
+//! stand-in for the cloud on this machine. No real cloud service is called.
+//! Each test fails if the example panics.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::net::TcpListener;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use axum::body::Bytes;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Router;
+
+const STEP1: &str = env!("CARGO_BIN_EXE_human-confidence-gate");
+const JA4: &str = env!("CARGO_BIN_EXE_human-confidence-ja4-gate");
+const LICENSE: &str = "AQTestLicenseKey";
+const RESOURCE: &str = "AQTestResourceKey";
+const SEALED: &str = "sealedResultNotReal_0123456789";
+
+/// One call the stand-in received.
+#[derive(Clone, Debug)]
+struct Call {
+    path: String,
+    headers: HashMap<String, String>,
+    form: Vec<(String, String)>,
+}
+
+impl Call {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.form
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn all(&self, name: &str) -> Vec<&str> {
+        self.form
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+}
+
+/// What the stand-in sends back: a status and a body, or nothing at all.
+type Answer = fn(&Call) -> Option<(u16, String)>;
+
+/// A stand-in for the cloud that records each call and answers it.
+struct StandIn {
+    base: String,
+    calls: Arc<Mutex<Vec<Call>>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl StandIn {
+    async fn start(answer: Answer) -> StandIn {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let state = (calls.clone(), answer);
+        let app = Router::new().fallback(record).with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api/v4/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        StandIn {
+            base,
+            calls,
+            server,
+        }
+    }
+
+    fn calls(&self) -> Vec<Call> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn calls_to(&self, end: &str) -> Vec<Call> {
+        let calls = self.calls().into_iter();
+        calls.filter(|call| call.path.ends_with(end)).collect()
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+async fn record(
+    State((calls, answer)): State<(Arc<Mutex<Vec<Call>>>, Answer)>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .unwrap_or_else(|_| Bytes::new());
+    let query = String::from_utf8_lossy(&body);
+    let form = reqwest::Url::parse(&format!("http://form/?{query}"))
+        .unwrap()
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    let headers = parts
+        .headers
+        .iter()
+        .map(|(name, value)| {
+            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            (name.as_str().to_owned(), value)
+        })
+        .collect();
+    let call = Call {
+        path: parts.uri.path().to_owned(),
+        headers,
+        form,
+    };
+    calls.lock().unwrap().push(call.clone());
+    let Some((status, body)) = answer(&call) else {
+        // No answer, so the caller's limit runs out.
+        std::future::pending::<()>().await;
+        unreachable!();
+    };
+    let status = StatusCode::from_u16(status).unwrap();
+    (status, [("content-type", "application/json")], body).into_response()
+}
+
+/// An example running as its own process. Stopped when dropped, and the test
+/// fails then if the example panicked.
+struct Example {
+    url: String,
+    child: Child,
+    err: Option<JoinHandle<String>>,
+}
+
+impl Example {
+    fn start(file: &str, base: &str, env: &[(&str, &str)]) -> Example {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut command = Command::new(file);
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("_51DEGREES_CLOUD_ENDPOINT", base)
+            .env("_51DEGREES_LICENSE_KEY", LICENSE)
+            .env("_51DEGREES_RESOURCE_KEY", RESOURCE)
+            .env("_51DEGREES_EXAMPLE_HTTP_PORTS", port.to_string())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let mut child = command.spawn().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let err = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.read_to_string(&mut text);
+            text
+        });
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let read = stdout.read_line(&mut line).unwrap();
+            assert!(read > 0, "the example ended before it started serving");
+            if line.contains("Open http://localhost:") {
+                break;
+            }
+        }
+        // Keep reading, so the example never blocks on a full pipe.
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        });
+        Example {
+            url: format!("http://127.0.0.1:{port}"),
+            child,
+            err: Some(err),
+        }
+    }
+}
+
+impl Drop for Example {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let err = self.err.take().and_then(|err| err.join().ok());
+        if !std::thread::panicking() {
+            let err = err.unwrap_or_default();
+            assert!(!err.contains("panicked"), "the example panicked: {err}");
+        }
+    }
+}
+
+/// A browser stand-in that keeps the session cookie between requests.
+struct Browser {
+    base: String,
+    client: reqwest::Client,
+    headers: Vec<(String, String)>,
+    cookie: Mutex<String>,
+}
+
+impl Browser {
+    fn new(example: &Example, headers: &[(&str, &str)]) -> Browser {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        Browser {
+            base: example.url.clone(),
+            client,
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            cookie: Mutex::new(String::new()),
+        }
+    }
+
+    async fn visit(&self, route: &str) -> reqwest::Response {
+        self.request(route, None, &[]).await
+    }
+
+    async fn request(
+        &self,
+        route: &str,
+        form: Option<String>,
+        more: &[(&str, &str)],
+    ) -> reqwest::Response {
+        let url = format!("{}{route}", self.base);
+        let mut request = match &form {
+            Some(_) => self.client.post(url),
+            None => self.client.get(url),
+        };
+        let mut headers: Vec<(String, String)> = self.headers.clone();
+        for (name, value) in more {
+            headers.retain(|(key, _)| key != name);
+            headers.push((name.to_string(), value.to_string()));
+        }
+        for (name, value) in headers {
+            request = request.header(name, value);
+        }
+        let cookie = self.cookie.lock().unwrap().clone();
+        if !cookie.is_empty() {
+            request = request.header("cookie", cookie);
+        }
+        if let Some(form) = form {
+            request = request
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(form);
+        }
+        let response = request.send().await.unwrap();
+        if let Some(set) = response.headers().get("set-cookie") {
+            let set = set.to_str().unwrap();
+            *self.cookie.lock().unwrap() = set.split(';').next().unwrap().to_owned();
+        }
+        response
+    }
+
+    /// Posts a sealed value to /human-check, as the holding page does.
+    async fn post(&self, sealed: &str) -> reqwest::Response {
+        let form = format!("humanconfidence={}", urlencode(sealed));
+        self.request("/human-check", Some(form), &[]).await
+    }
+}
+
+fn urlencode(value: &str) -> String {
+    let url = reqwest::Url::parse_with_params("http://form/", &[("v", value)]).unwrap();
+    url.query().unwrap().trim_start_matches("v=").to_owned()
+}
+
+fn location(response: &reqwest::Response) -> Option<String> {
+    let value = response.headers().get("location")?;
+    Some(value.to_str().unwrap().to_owned())
+}
+
+/// A base address nothing listens on, so the cloud can't be reached.
+fn closed() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    format!("http://127.0.0.1:{port}/api/v4/")
+}
+
+fn redeemed(status: &str, level: &str) -> Option<(u16, String)> {
+    let body = format!(r#"{{"status":"{status}","humanConfidence":"{level}"}}"#);
+    Some((200, body))
+}
+
+fn transaction_in(html: &str) -> String {
+    let start = html.find(".js?transaction=").unwrap() + 16;
+    let transaction = &html[start..start + 64];
+    assert!(transaction.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(html.as_bytes()[start + 64], b'"');
+    transaction.to_owned()
+}
+
+// The step 1 gate.
+
+#[tokio::test]
+async fn step1_sends_an_unchecked_session_the_holding_page_with_its_transaction() {
+    let cloud = StandIn::start(|_| redeemed("success", "High")).await;
+    let example = Example::start(STEP1, &cloud.base, &[]);
+    let browser = Browser::new(&example, &[]);
+    let page = browser.visit("/products/1").await;
+    assert_eq!(page.status(), 200);
+    assert_eq!(page.headers()["cache-control"], "no-store");
+    let cookie = page.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax"));
+    let html = page.text().await.unwrap();
+    let transaction = transaction_in(&html);
+    assert!(html.contains(&format!("/api/v4/{RESOURCE}.js")));
+    assert!(html.contains("10000"));
+    // A reload keeps the same transaction until it is used.
+    let again = browser.visit("/products/1").await.text().await.unwrap();
+    assert_eq!(transaction_in(&again), transaction);
+}
+
+#[tokio::test]
+async fn step1_redeems_with_the_license_key_in_a_header_and_the_transaction_once() {
+    let cloud = StandIn::start(|_| redeemed("success", "High")).await;
+    let example = Example::start(STEP1, &cloud.base, &[]);
+    let browser = Browser::new(&example, &[]);
+    let html = browser.visit("/products/1").await.text().await.unwrap();
+    let transaction = transaction_in(&html);
+    let checked = browser.post(SEALED).await;
+    assert_eq!(checked.status(), 204);
+    assert!(checked.bytes().await.unwrap().is_empty());
+    let call = &cloud.calls()[0];
+    assert_eq!(call.path, "/api/v4/hc/redeem");
+    assert_eq!(call.headers["x-51d-license-key"], LICENSE);
+    assert_eq!(call.get("sealedResult"), Some(SEALED));
+    assert_eq!(call.get("transaction"), Some(transaction.as_str()));
+    assert!(!call.path.contains(LICENSE));
+    assert_eq!(browser.visit("/products/1").await.status(), 200);
+    let prices = browser.visit("/api/prices/1").await;
+    assert_eq!(prices.status(), 200);
+    assert_eq!(prices.text().await.unwrap(), r#"{"price":19.99}"#);
+    // The transaction was used, so a second value has none and is not sent.
+    browser.post(SEALED).await;
+    assert_eq!(cloud.calls().len(), 1);
+}
+
+async fn step1_sends(answer: Answer, to: &str) {
+    let cloud = StandIn::start(answer).await;
+    let example = Example::start(STEP1, &cloud.base, &[]);
+    let browser = Browser::new(&example, &[]);
+    browser.visit("/products/1").await;
+    browser.post(SEALED).await;
+    let page = browser.visit("/products/1").await;
+    assert_eq!(page.status(), 302);
+    assert_eq!(location(&page).as_deref(), Some(to));
+    assert_eq!(browser.visit("/api/prices/1").await.status(), 403);
+}
+
+#[tokio::test]
+async fn step1_sends_low_to_automated_access() {
+    step1_sends(|_| redeemed("success", "Low"), "/automated-access").await;
+}
+
+#[tokio::test]
+async fn step1_sends_medium_to_challenge() {
+    step1_sends(|_| redeemed("success", "Medium"), "/challenge").await;
+}
+
+#[tokio::test]
+async fn step1_sends_a_status_other_than_success_to_challenge() {
+    step1_sends(|_| redeemed("replayed", "High"), "/challenge").await;
+}
+
+#[tokio::test]
+async fn step1_sends_an_error_status_to_challenge() {
+    let answer: Answer = |_| {
+        let body = r#"{"status":"success","humanConfidence":"High"}"#;
+        Some((500, body.to_owned()))
+    };
+    step1_sends(answer, "/challenge").await;
+}
+
+#[tokio::test]
+async fn step1_sends_an_answer_that_is_not_json_to_challenge() {
+    step1_sends(|_| Some((200, "not json".to_owned())), "/challenge").await;
+}
+
+#[tokio::test]
+async fn step1_counts_a_cloud_that_does_not_answer_in_time_as_medium() {
+    let cloud = StandIn::start(|_| None).await;
+    let example = Example::start(STEP1, &cloud.base, &[]);
+    let browser = Browser::new(&example, &[]);
+    browser.visit("/products/1").await;
+    let started = Instant::now();
+    browser.post(SEALED).await;
+    assert!(started.elapsed() < Duration::from_secs(4));
+    let page = browser.visit("/products/1").await;
+    assert_eq!(location(&page).as_deref(), Some("/challenge"));
+    assert_eq!(browser.visit("/api/prices/1").await.status(), 403);
+}
+
+#[tokio::test]
+async fn step1_counts_a_cloud_that_cannot_be_reached_as_medium() {
+    let example = Example::start(STEP1, &closed(), &[]);
+    let browser = Browser::new(&example, &[]);
+    browser.visit("/products/1").await;
+    assert_eq!(browser.post(SEALED).await.status(), 204);
+    let page = browser.visit("/products/1").await;
+    assert_eq!(location(&page).as_deref(), Some("/challenge"));
+    assert_eq!(browser.visit("/api/prices/1").await.status(), 403);
+}
+
+async fn step1_never_sends(sealed: &str) {
+    let cloud = StandIn::start(|_| redeemed("success", "High")).await;
+    let example = Example::start(STEP1, &cloud.base, &[]);
+    let browser = Browser::new(&example, &[]);
+    browser.visit("/products/1").await;
+    browser.post(sealed).await;
+    assert_eq!(cloud.calls().len(), 0);
+    let page = browser.visit("/products/1").await;
+    assert_eq!(location(&page).as_deref(), Some("/challenge"));
+}
+
+#[tokio::test]
+async fn step1_never_sends_an_empty_value_and_counts_it_as_medium() {
+    step1_never_sends("").await;
+}
+
+#[tokio::test]
+async fn step1_never_sends_an_oversized_value_and_counts_it_as_medium() {
+    step1_never_sends(&"x".repeat(16385)).await;
+}
+
+#[tokio::test]
+async fn step1_never_sends_a_value_from_a_session_with_no_transaction() {
+    let cloud = StandIn::start(|_| redeemed("success", "High")).await;
+    let example = Example::start(STEP1, &cloud.base, &[]);
+    let browser = Browser::new(&example, &[]);
+    browser.post(SEALED).await;
+    assert_eq!(cloud.calls().len(), 0);
+}
+
+// The JA4 gate.
+
+const KEYS: &str = r#"["header.user-agent","header.accept-language","header.protocol",
+"header.signature","header.ja4","header.h2","header.client-ip","query.user-agent"]"#;
+const MEASURED: [(&str, &str); 2] = [
+    ("x-ja4", "t13d1516h2_8daaf6152771_02713d6af862"),
+    ("x-h2", "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"),
+];
+const JA4_ENV: [(&str, &str); 2] = [
+    ("_51DEGREES_JA4_HEADER", "x-ja4"),
+    ("_51DEGREES_H2_HEADER", "x-h2"),
+];
+
+fn ja4_answer(call: &Call, level: &str) -> Option<(u16, String)> {
+    if call.path.ends_with("evidencekeys") {
+        return Some((200, KEYS.to_owned()));
+    }
+    let body = format!(r#"{{"derived":{{"humanconfidence":{level}}}}}"#);
+    Some((200, body))
+}
+
+#[tokio::test]
+async fn ja4_sends_only_the_listed_headers_the_measured_values_and_client_ip_last() {
+    let cloud = StandIn::start(|call| ja4_answer(call, r#""High""#)).await;
+    let example = Example::start(JA4, &cloud.base, &JA4_ENV);
+    let mut headers = MEASURED.to_vec();
+    headers.extend([
+        ("user-agent", "A browser"),
+        ("accept-language", "en-GB"),
+        ("protocol", "forged"),
+        ("signature", "forged"),
+        ("ja4", "forged"),
+        ("h2", "forged"),
+        ("authorization", "secret"),
+        ("client-ip", "203.0.113.9"),
+    ]);
+    let browser = Browser::new(&example, &headers);
+    assert_eq!(browser.visit("/products/1").await.status(), 200);
+    let call = cloud.calls_to("/json").remove(0);
+    assert_eq!(call.get("user-agent"), Some("A browser"));
+    assert_eq!(call.get("accept-language"), Some("en-GB"));
+    assert_eq!(call.all("ja4"), [MEASURED[0].1]);
+    assert_eq!(call.all("h2"), [MEASURED[1].1]);
+    assert_eq!(call.get("license"), Some(LICENSE));
+    assert_eq!(
+        call.get("values"),
+        Some("derived.humanconfidence,derived.humanconfidencesource")
+    );
+    for name in ["protocol", "signature", "authorization"] {
+        assert_eq!(call.get(name), None, "{name} was sent");
+    }
+    // Sent once, last, as the connection's address, never the visitor's.
+    assert_eq!(call.form.last().unwrap().0, "client-ip");
+    assert_eq!(call.all("client-ip"), ["127.0.0.1"]);
+    assert!(!call.path.contains(LICENSE));
+}
+
+#[tokio::test]
+async fn ja4_keeps_the_answer_for_the_same_visitor_and_asks_again_for_another() {
+    let cloud = StandIn::start(|call| ja4_answer(call, r#""High""#)).await;
+    let example = Example::start(JA4, &cloud.base, &JA4_ENV);
+    let browser = Browser::new(&example, &MEASURED);
+    browser.visit("/products/1").await;
+    browser.visit("/products/1").await;
+    assert_eq!(browser.visit("/api/prices/1").await.status(), 200);
+    assert_eq!(cloud.calls_to("/json").len(), 1);
+    let another_ja4 = [("x-ja4", "another")];
+    browser.request("/products/1", None, &another_ja4).await;
+    assert_eq!(cloud.calls_to("/json").len(), 2);
+    let another_h2 = [("x-h2", "another")];
+    browser.request("/products/1", None, &another_h2).await;
+    assert_eq!(cloud.calls_to("/json").len(), 3);
+    // The list of headers is read once.
+    assert_eq!(cloud.calls_to("/evidencekeys").len(), 1);
+}
+
+async fn ja4_sends(answer: Answer, to: &str) {
+    let cloud = StandIn::start(answer).await;
+    let example = Example::start(JA4, &cloud.base, &JA4_ENV);
+    let browser = Browser::new(&example, &MEASURED);
+    let page = browser.visit("/products/1").await;
+    assert_eq!(location(&page).as_deref(), Some(to));
+    assert_eq!(browser.visit("/api/prices/1").await.status(), 403);
+}
+
+#[tokio::test]
+async fn ja4_sends_low_to_automated_access() {
+    ja4_sends(|call| ja4_answer(call, r#""Low""#), "/automated-access").await;
+}
+
+#[tokio::test]
+async fn ja4_sends_no_value_to_challenge() {
+    ja4_sends(|call| ja4_answer(call, "null"), "/challenge").await;
+}
+
+#[tokio::test]
+async fn ja4_sends_an_error_status_to_challenge() {
+    let answer: Answer = |call| {
+        if call.path.ends_with("evidencekeys") {
+            return Some((200, KEYS.to_owned()));
+        }
+        Some((500, r#"{"derived":{"humanconfidence":"High"}}"#.to_owned()))
+    };
+    ja4_sends(answer, "/challenge").await;
+}
+
+#[tokio::test]
+async fn ja4_counts_a_cloud_that_does_not_answer_in_time_as_medium() {
+    ja4_sends(|_| None, "/challenge").await;
+}
+
+#[tokio::test]
+async fn ja4_counts_a_cloud_that_cannot_be_reached_as_medium() {
+    let example = Example::start(JA4, &closed(), &JA4_ENV);
+    let browser = Browser::new(&example, &MEASURED);
+    let page = browser.visit("/products/1").await;
+    assert_eq!(location(&page).as_deref(), Some("/challenge"));
+    assert_eq!(browser.visit("/api/prices/1").await.status(), 403);
+}
+
+#[tokio::test]
+async fn ja4_never_sends_an_oversized_body() {
+    let cloud = StandIn::start(|call| ja4_answer(call, r#""High""#)).await;
+    let example = Example::start(JA4, &cloud.base, &JA4_ENV);
+    let long = "x".repeat(16385);
+    let browser = Browser::new(&example, &[("user-agent", long.as_str())]);
+    let page = browser.visit("/products/1").await;
+    assert_eq!(location(&page).as_deref(), Some("/challenge"));
+    assert_eq!(cloud.calls_to("/json").len(), 0);
+}
