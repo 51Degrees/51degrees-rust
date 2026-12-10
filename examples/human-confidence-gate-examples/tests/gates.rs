@@ -166,9 +166,14 @@ impl Example {
             .unwrap()
             .port();
         let mut command = Command::new(file);
+        // The test's own environment, as the other example tests pass it, so
+        // Windows keeps what its networking needs, less any 51Degrees name.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("_51DEGREES_") {
+                command.env_remove(name);
+            }
+        }
         command
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("_51DEGREES_CLOUD_ENDPOINT", base)
             .env("_51DEGREES_LICENSE_KEY", LICENSE)
             .env("_51DEGREES_RESOURCE_KEY", RESOURCE)
@@ -187,10 +192,14 @@ impl Example {
         });
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
+        let mut err = Some(err);
         loop {
             line.clear();
             let read = stdout.read_line(&mut line).unwrap();
-            assert!(read > 0, "the example ended before it started serving");
+            if read == 0 {
+                let printed = err.take().unwrap().join().unwrap_or_default();
+                panic!("the example ended before it started serving: {printed}");
+            }
             if line.contains("Open http://localhost:") {
                 break;
             }
@@ -202,7 +211,7 @@ impl Example {
         Example {
             url: format!("http://127.0.0.1:{port}"),
             child,
-            err: Some(err),
+            err,
         }
     }
 }
