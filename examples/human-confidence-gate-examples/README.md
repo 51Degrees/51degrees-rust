@@ -13,6 +13,12 @@ High serves `/products/1` and `/api/prices/1`. Low goes to
 `/automated-access`, and anything else to `/challenge`. A cloud that can't
 be reached in 2 seconds gives Medium. The answer is kept 30 minutes.
 
+With `_51DEGREES_GA4_MEASUREMENT_ID` and `_51DEGREES_GA4_API_SECRET` set, the
+`human-confidence-gate` holding page sends its GA4 client ID and session ID
+with the sealed value, and the server sends the level to GA4 as
+`derived_humanconfidence` on the page's `fod` event, through the Measurement
+Protocol. `_51DEGREES_GA4_ENDPOINT` replaces GA4's collect address.
+
 ```sh
 cd examples
 _51DEGREES_RESOURCE_KEY=... _51DEGREES_LICENSE_KEY=... \

@@ -415,8 +415,10 @@ cargo run -p device-detection-examples --bin dd-web-getting-started-cloud
 cargo run -p fodid-examples --bin fodid-web-creator-context
 cargo run -p human-confidence-examples --bin human-confidence-web
 
-# Human Confidence gates. Each also reads _51DEGREES_LICENSE_KEY, and the JA4
-# gate reads _51DEGREES_JA4_HEADER and _51DEGREES_H2_HEADER.
+# Human Confidence gates. Each also reads _51DEGREES_LICENSE_KEY, the step 1
+# gate reads _51DEGREES_GA4_MEASUREMENT_ID, _51DEGREES_GA4_API_SECRET and
+# _51DEGREES_GA4_ENDPOINT, and the JA4 gate reads _51DEGREES_JA4_HEADER and
+# _51DEGREES_H2_HEADER.
 cargo run -p human-confidence-gate-examples --bin human-confidence-gate
 cargo run -p human-confidence-gate-examples --bin human-confidence-ja4-gate
 ```

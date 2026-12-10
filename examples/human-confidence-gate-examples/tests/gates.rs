@@ -49,7 +49,9 @@ const SEALED: &str = "sealedResultNotReal_0123456789";
 #[derive(Clone, Debug)]
 struct Call {
     path: String,
+    query: String,
     headers: HashMap<String, String>,
+    body: String,
     form: Vec<(String, String)>,
 }
 
@@ -121,8 +123,8 @@ async fn record(
     let body = axum::body::to_bytes(body, usize::MAX)
         .await
         .unwrap_or_else(|_| Bytes::new());
-    let query = String::from_utf8_lossy(&body);
-    let form = reqwest::Url::parse(&format!("http://form/?{query}"))
+    let body = String::from_utf8_lossy(&body).into_owned();
+    let form = reqwest::Url::parse(&format!("http://form/?{body}"))
         .unwrap()
         .query_pairs()
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
@@ -137,7 +139,9 @@ async fn record(
         .collect();
     let call = Call {
         path: parts.uri.path().to_owned(),
+        query: parts.uri.query().unwrap_or_default().to_owned(),
         headers,
+        body,
         form,
     };
     calls.lock().unwrap().push(call.clone());
@@ -441,6 +445,120 @@ async fn step1_counts_a_cloud_that_cannot_be_reached_as_medium() {
     let page = browser.visit("/products/1").await;
     assert_eq!(location(&page).as_deref(), Some("/challenge"));
     assert_eq!(browser.visit("/api/prices/1").await.status(), 403);
+}
+
+const GA4_SECRET: &str = "NotARealGa4ApiSecret";
+
+/// The GA4 settings, with the stand-in as GA4's collect address.
+fn ga4_env(cloud: &StandIn) -> Vec<(&'static str, String)> {
+    vec![
+        ("_51DEGREES_GA4_MEASUREMENT_ID", "G-TEST123".to_owned()),
+        ("_51DEGREES_GA4_API_SECRET", GA4_SECRET.to_owned()),
+        (
+            "_51DEGREES_GA4_ENDPOINT",
+            cloud.base.replace("/api/v4/", "/mp/collect"),
+        ),
+    ]
+}
+
+fn borrowed<'a>(env: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    env.iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect()
+}
+
+async fn step1_sends_to_ga4(answer: Answer, level: &str) {
+    let cloud = StandIn::start(answer).await;
+    let env = ga4_env(&cloud);
+    let example = Example::start(STEP1, &cloud.base, &borrowed(&env));
+    let browser = Browser::new(&example, &[]);
+    let html = browser.visit("/products/1").await.text().await.unwrap();
+    assert!(html.contains("googletagmanager.com/gtag/js?id=G-TEST123"));
+    assert!(html.contains("send_page_view: false"));
+    assert!(!html.contains(GA4_SECRET));
+    let form = format!(
+        "humanconfidence={SEALED}&ga_client_id=1234567890.1765380000&ga_session_id=1765380000"
+    );
+    browser.request("/human-check", Some(form), &[]).await;
+    let sent = cloud.calls_to("/mp/collect");
+    assert_eq!(sent.len(), 1);
+    let url = reqwest::Url::parse(&format!("http://localhost/?{}", sent[0].query)).unwrap();
+    let query: HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(query["measurement_id"], "G-TEST123");
+    assert_eq!(query["api_secret"], GA4_SECRET);
+    assert_eq!(sent[0].headers["content-type"], "application/json");
+    let body: serde_json::Value = serde_json::from_str(&sent[0].body).unwrap();
+    let expected = serde_json::json!({
+        "client_id": "1234567890.1765380000",
+        "events": [{
+            "name": "fod",
+            "params": { "derived_humanconfidence": level, "session_id": 1765380000 }
+        }]
+    });
+    assert_eq!(body, expected);
+}
+
+#[tokio::test]
+async fn step1_sends_high_to_ga4_as_the_page_event_with_its_client_and_session_ids() {
+    let answer: Answer = |call| {
+        if call.path.starts_with("/mp/collect") {
+            return Some((204, String::new()));
+        }
+        redeemed("success", "High")
+    };
+    step1_sends_to_ga4(answer, "High").await;
+}
+
+#[tokio::test]
+async fn step1_sends_medium_to_ga4_when_the_cloud_does_not_answer() {
+    let answer: Answer = |call| {
+        if call.path.starts_with("/mp/collect") {
+            return Some((204, String::new()));
+        }
+        None
+    };
+    step1_sends_to_ga4(answer, "Medium").await;
+}
+
+async fn step1_sends_nothing_to_ga4(with_ga4: bool, extra: &str) {
+    let answer: Answer = |call| {
+        if call.path.starts_with("/mp/collect") {
+            return Some((204, String::new()));
+        }
+        redeemed("success", "High")
+    };
+    let cloud = StandIn::start(answer).await;
+    let env = if with_ga4 {
+        ga4_env(&cloud)
+    } else {
+        Vec::new()
+    };
+    let example = Example::start(STEP1, &cloud.base, &borrowed(&env));
+    let browser = Browser::new(&example, &[]);
+    let html = browser.visit("/products/1").await.text().await.unwrap();
+    if !with_ga4 {
+        assert!(!html.contains("googletagmanager"));
+    }
+    let form = format!("humanconfidence={SEALED}{extra}");
+    browser.request("/human-check", Some(form), &[]).await;
+    assert_eq!(cloud.calls_to("/mp/collect").len(), 0);
+    assert_eq!(browser.visit("/products/1").await.status(), 200);
+}
+
+#[tokio::test]
+async fn step1_sends_nothing_to_ga4_without_the_ga4_settings() {
+    step1_sends_nothing_to_ga4(false, "&ga_client_id=1.2").await;
+}
+
+#[tokio::test]
+async fn step1_sends_nothing_to_ga4_without_a_client_id() {
+    step1_sends_nothing_to_ga4(true, "").await;
+}
+
+#[tokio::test]
+async fn step1_sends_nothing_to_ga4_with_a_client_id_that_is_not_one() {
+    let extra = format!("&ga_client_id={}", urlencode("x\"><script>"));
+    step1_sends_nothing_to_ga4(true, &extra).await;
 }
 
 async fn step1_never_sends(sealed: &str) {

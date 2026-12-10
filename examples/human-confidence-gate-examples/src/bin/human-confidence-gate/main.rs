@@ -31,6 +31,11 @@
 //   _51DEGREES_LICENSE_KEY         stays on the server, and redeems
 //   _51DEGREES_CLOUD_ENDPOINT      the API base, ending /api/v4/
 //   _51DEGREES_EXAMPLE_HTTP_PORTS  the port, 5151 unless set
+//   _51DEGREES_GA4_MEASUREMENT_ID  your GA4 measurement ID, G-..., to send
+//                                  Human Confidence to Google Analytics
+//   _51DEGREES_GA4_API_SECRET      a Measurement Protocol API secret for
+//                                  that stream, which stays on the server
+//   _51DEGREES_GA4_ENDPOINT        GA4's collect address, unless set
 use std::collections::HashMap;
 use std::env;
 use std::net::{IpAddr, SocketAddr};
@@ -78,6 +83,17 @@ const KEEP: Duration = Duration::from_secs(30 * 60);
 const TIMEOUT: Duration = Duration::from_secs(2);
 // Larger than any sealed value, never sent.
 const MAX_SEALED: usize = 16384;
+static GA4_ID: LazyLock<String> = LazyLock::new(|| setting("_51DEGREES_GA4_MEASUREMENT_ID", ""));
+// Server only.
+static GA4_SECRET: LazyLock<String> = LazyLock::new(|| setting("_51DEGREES_GA4_API_SECRET", ""));
+// Google's validation server, /debug/mp/collect, answers with what is wrong
+// with an event and collects nothing.
+static GA4_ENDPOINT: LazyLock<String> = LazyLock::new(|| {
+    setting(
+        "_51DEGREES_GA4_ENDPOINT",
+        "https://www.google-analytics.com/mp/collect",
+    )
+});
 
 // One client for every call to the cloud, each limited to 2 seconds in all.
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
@@ -144,9 +160,64 @@ fn encode(value: &str) -> String {
         .collect()
 }
 
+/// Sends the level to GA4 as the page's own event, fod, through the
+/// Measurement Protocol, so it joins the visitor's visit. It sends only when
+/// both GA4 settings are set and the page sent its GA4 client ID. The answer
+/// is High, Medium or Low, and the client ID and session ID are the page's.
+async fn send_to_ga4(answer: &str, client_id: Option<&str>, session_id: Option<&str>) {
+    let client_id = client_id.unwrap_or_default();
+    let client_id_ok = (1..=100).contains(&client_id.len())
+        && client_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
+    if GA4_ID.is_empty() || GA4_SECRET.is_empty() || !client_id_ok {
+        return;
+    }
+    let mut params = serde_json::json!({ "derived_humanconfidence": answer });
+    // The session ID joins the event to the visit the page's tag started.
+    let session_id = session_id.unwrap_or_default();
+    if (1..=15).contains(&session_id.len()) && session_id.bytes().all(|b| b.is_ascii_digit()) {
+        params["session_id"] = session_id.parse::<u64>().unwrap_or_default().into();
+    }
+    let sent = CLIENT
+        .post(format!(
+            "{}?measurement_id={}&api_secret={}",
+            *GA4_ENDPOINT,
+            encode(&GA4_ID),
+            encode(&GA4_SECRET)
+        ))
+        .json(&serde_json::json!({
+            "client_id": client_id,
+            "events": [{ "name": "fod", "params": params }]
+        }))
+        .send()
+        .await;
+    let answered = match sent {
+        Ok(response) => {
+            let status = response.status();
+            response.text().await.map(|text| (status, text))
+        }
+        Err(error) => Err(error),
+    };
+    match answered {
+        // GA4 answers with no body. Its validation server answers with what
+        // is wrong with the event, if anything.
+        Ok((status, text)) => {
+            if !status.is_success() || !text.is_empty() {
+                println!("GA4: {} {text}", status.as_u16());
+            }
+        }
+        // The error's text holds the URL, and so the API secret, so only its
+        // kind is logged.
+        Err(error) if error.is_timeout() => eprintln!("GA4: timeout"),
+        Err(_) => eprintln!("GA4: request failed"),
+    }
+}
+
 /// The page an unchecked session gets. It loads the 51Degrees script with
 /// the Resource Key and the session's transaction value, posts the sealed
-/// value to /human-check, and reloads.
+/// value to /human-check, with the page's GA4 client ID and session ID when
+/// GA4 is set up, and reloads.
 fn holding_page(transaction: &str) -> String {
     let script = format!(
         "{}{}.js?transaction={}",
@@ -154,20 +225,58 @@ fn holding_page(transaction: &str) -> String {
         encode(&RESOURCE),
         encode(transaction)
     );
+    let id = serde_json::Value::from(GA4_ID.as_str()).to_string();
+    // Your Google tag, with no page view for this holding page.
+    let tag = if GA4_ID.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<script async src="https://www.googletagmanager.com/gtag/js?id={}"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag() {{ dataLayer.push(arguments); }}
+gtag('js', new Date());
+gtag('config', {id}, {{ send_page_view: false }});
+</script>
+"#,
+            encode(&GA4_ID)
+        )
+    };
     r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>One moment</title></head>
 <body><p>One moment, please.</p>
-<script src="SCRIPT"></script>
+GOOGLE_TAG<script src="SCRIPT"></script>
 <script>
+var GA4 = GA4_JSON;
 var sent = false;
 function send(value) {
   if (sent) return;
   sent = true;
-  fetch('/human-check', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: 'humanconfidence=' + encodeURIComponent(value || '')
-  }).finally(function () { location.reload(); });
+  var body = 'humanconfidence=' + encodeURIComponent(value || '');
+  var posted = false;
+  function post() {
+    if (posted) return;
+    posted = true;
+    fetch('/human-check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body
+    }).finally(function () { location.reload(); });
+  }
+  if (!GA4 || typeof gtag === 'undefined') return post();
+  // The GA4 client ID and session ID go with the sealed value, so the
+  // server's event joins this visit. A blocked tag never answers, so the
+  // page posts without them after a second.
+  var asked = 0;
+  function got(name) {
+    return function (id) {
+      if (id) body += '&' + name + '=' + encodeURIComponent(id);
+      if (++asked === 2) post();
+    };
+  }
+  gtag('get', GA4, 'client_id', got('ga_client_id'));
+  gtag('get', GA4, 'session_id', got('ga_session_id'));
+  setTimeout(post, 1000);
 }
 // If the script hasn't completed after 10 seconds, carry on without it.
 setTimeout(function () { send(''); }, 10000);
@@ -178,6 +287,9 @@ if (typeof fod !== 'undefined') {
 }
 </script></body></html>"#
         .replace("SCRIPT", &script)
+        .replace("GA4_JSON", &id)
+        // Last, so nothing in the tag is replaced.
+        .replace("GOOGLE_TAG", &tag)
 }
 
 /// The answer a session was given, until when, and for which IP address.
@@ -294,10 +406,8 @@ async fn answer(id: &str, ip: IpAddr, request: Request) -> Response {
     if method == Method::POST && path == "/human-check" {
         let user_agent = user_agent_of(request.headers());
         let form = Form::<HashMap<String, String>>::from_request(request, &()).await;
-        let sealed = form
-            .ok()
-            .and_then(|Form(mut form)| form.remove("humanconfidence"))
-            .unwrap_or_default();
+        let mut form = form.map(|Form(form)| form).unwrap_or_default();
+        let sealed = form.remove("humanconfidence").unwrap_or_default();
         // Take the transaction value out of the session, so it's used once.
         let transaction = SESSIONS
             .lock()
@@ -316,6 +426,8 @@ async fn answer(id: &str, ip: IpAddr, request: Request) -> Response {
         if let Some(session) = SESSIONS.lock().unwrap().get_mut(id) {
             session.human = Some(human);
         }
+        let ga4 = |name| form.get(name).map(String::as_str);
+        send_to_ga4(answer, ga4("ga_client_id"), ga4("ga_session_id")).await;
         return StatusCode::NO_CONTENT.into_response();
     }
 
