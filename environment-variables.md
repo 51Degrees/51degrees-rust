@@ -35,6 +35,9 @@ example, sets them for the example.
 | `_51DEGREES_EXAMPLE_HTTP_PORTS` | The port a web example listens on. Each web example listens on one port, so it takes the first of a list. |
 | `_51DEGREES_JA4_HEADER` | The request header a TLS terminator or load balancer puts the visitor's JA4 in, which the Human Confidence JA4 gate example reads. |
 | `_51DEGREES_H2_HEADER` | The request header a TLS terminator or load balancer puts the visitor's HTTP/2 settings in, which the Human Confidence JA4 gate example reads. |
+| `_51DEGREES_GA4_MEASUREMENT_ID` | A GA4 measurement ID, `G-...`. With `_51DEGREES_GA4_API_SECRET`, the Human Confidence gate example sends Human Confidence to Google Analytics. |
+| `_51DEGREES_GA4_API_SECRET` | A GA4 Measurement Protocol API secret for that stream, which the Human Confidence gate example's server keeps and never puts in a page. |
+| `_51DEGREES_GA4_ENDPOINT` | The address the Human Confidence gate example sends GA4 events to, in place of `https://www.google-analytics.com/mp/collect`. |
 | `_51DEGREES_CXX_DIR` | A checkout of the C sources for the native build, in place of the copy in the crate or the `cxx` submodule. |
 
 ## Keys the tests read
