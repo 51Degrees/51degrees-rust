@@ -17,7 +17,8 @@ against the files it describes.
 4. Each ExtraPaths is the workspace Cargo.toml, whose package keys and
    dependencies every crate inherits, and each submodule the crate takes
    files from at build time with the script that copies them, read from
-   ci/copy-cxx-sources.ps1 and ci/copy-owid-source.ps1, or whose commit
+   ci/copy-cxx-sources.ps1, ci/copy-translations.ps1 and
+   ci/copy-owid-source.ps1, or whose commit
    ci/record-derived-properties-commit.ps1 writes into the crate. A change to
    any of these can change what the crate is built from, so it releases the
    crate.
@@ -157,41 +158,40 @@ function Get-WorkspaceCrates([string]$Root) {
     }
 }
 
-# The script that copies each submodule's files, or its commit, into crates.
+# Each script that copies a submodule's files, or its commit, into crates,
+# with the submodule it reads. Two read cxx. One copies the C sources and the
+# other the IP Intelligence translations from the data repository inside it.
 $CopyScripts = @{
-    'cxx' = 'ci/copy-cxx-sources.ps1'
-    'owid-rust' = 'ci/copy-owid-source.ps1'
-    'derived-properties/vendor' = 'ci/record-derived-properties-commit.ps1'
+    'ci/copy-cxx-sources.ps1' = 'cxx'
+    'ci/copy-translations.ps1' = 'cxx'
+    'ci/copy-owid-source.ps1' = 'owid-rust'
+    'ci/record-derived-properties-commit.ps1' = 'derived-properties/vendor'
+}
+
+# How each script names the crate folders it copies into or writes into.
+$CopyTargets = @{
+    'ci/copy-cxx-sources.ps1' = '(?m)^\s*"([^"]+)"\s*=\s*@\('
+    'ci/copy-translations.ps1' = '(?m)^\$target\s*=\s*Join-Path\s+\$RepoRoot\s+"([^"/]+)/'
+    'ci/copy-owid-source.ps1' = '(?m)^\$target\s*=\s*Join-Path\s+\$RepoRoot\s+"([^"/]+)/'
+    'ci/record-derived-properties-commit.ps1' = '(?m)^\$crate\s*=\s*Join-Path\s+\$RepoRoot\s+"([^"/]+)"'
 }
 
 # The workspace manifest, which every crate inherits from.
 $WorkspaceManifest = 'Cargo.toml'
 
-# The crate folders each submodule's files are copied into, read from the
-# scripts that copy them.
+# The crate folders each script copies into, read from the scripts.
 function Get-SubmoduleCopies([string]$Root) {
-    $cxxScript = Get-Content -Raw (Join-Path $Root $CopyScripts['cxx'])
-    $cxx = @([regex]::Matches($cxxScript, '(?m)^\s*"([^"]+)"\s*=\s*@\(') |
-        ForEach-Object { $_.Groups[1].Value })
-    $owidScript = Get-Content -Raw (Join-Path $Root $CopyScripts['owid-rust'])
-    $owid = @([regex]::Matches($owidScript,
-        '(?m)^\$target\s*=\s*Join-Path\s+\$RepoRoot\s+"([^"/]+)/') |
-        ForEach-Object { $_.Groups[1].Value })
-    $recordScript = Get-Content -Raw (Join-Path $Root $CopyScripts['derived-properties/vendor'])
-    $record = @([regex]::Matches($recordScript,
-        '(?m)^\$crate\s*=\s*Join-Path\s+\$RepoRoot\s+"([^"/]+)"') |
-        ForEach-Object { $_.Groups[1].Value })
-    if ($cxx.Count -eq 0) {
-        throw "Could not read the crates ci/copy-cxx-sources.ps1 copies into"
+    $copies = @{}
+    foreach ($script in $CopyScripts.Keys) {
+        $text = Get-Content -Raw (Join-Path $Root $script)
+        $folders = @([regex]::Matches($text, $CopyTargets[$script]) |
+            ForEach-Object { $_.Groups[1].Value })
+        if ($folders.Count -eq 0) {
+            throw "Could not read the crates $script copies into"
+        }
+        $copies[$script] = $folders
     }
-    if ($owid.Count -eq 0) {
-        throw "Could not read the crate ci/copy-owid-source.ps1 copies into"
-    }
-    if ($record.Count -eq 0) {
-        throw "Could not read the crate ci/record-derived-properties-commit.ps1 writes into"
-    }
-    return @{ 'cxx' = $cxx; 'owid-rust' = $owid;
-        'derived-properties/vendor' = $record }
+    return $copies
 }
 
 function Format-List([string[]]$Names) {
@@ -263,9 +263,9 @@ foreach ($package in $packages) {
 
     # 4. ExtraPaths is the workspace manifest, and each submodule copied into
     # the crate with the script that copies it.
-    $copied = @($copies.Keys | Where-Object { $copies[$_] -contains $package.Path })
-    $expected = @(@($WorkspaceManifest) + $copied +
-        @($copied | ForEach-Object { $CopyScripts[$_] }) | Sort-Object)
+    $scripts = @($copies.Keys | Where-Object { $copies[$_] -contains $package.Path })
+    $copied = @($scripts | ForEach-Object { $CopyScripts[$_] } | Sort-Object -Unique)
+    $expected = @(@($WorkspaceManifest) + $copied + $scripts | Sort-Object)
     $extra = @($package.ExtraPaths | Where-Object { $_ } | Sort-Object)
     if (($expected -join ',') -cne ($extra -join ',')) {
         $failures += "$($package.Name) has ExtraPaths $(Format-List $extra), " +
