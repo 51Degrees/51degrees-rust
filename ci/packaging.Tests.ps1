@@ -13,6 +13,8 @@ BeforeDiscovery {
         'fiftyone-device-detection-cloud'
         'fiftyone-device-detection-onpremise'
         'fiftyone-device-detection'
+        'fiftyone-device-detection-property-keyed'
+        'fiftyone-device-detection-robots-txt'
     )
     # Crates whose tests read files outside the crate's folder, which a
     # packaged crate does not have, so a test run from the package would fail.
