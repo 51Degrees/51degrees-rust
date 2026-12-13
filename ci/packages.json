@@ -262,5 +262,65 @@
       "fiftyone-pipeline-engines-fiftyone"
     ],
     "Publish": true
+  },
+  {
+    "Name": "fiftyone-device-detection-property-keyed",
+    "Path": "device-detection-property-keyed",
+    "ExtraPaths": ["Cargo.toml"],
+    "DependsOn": [
+      "fiftyone-device-detection-onpremise",
+      "fiftyone-device-detection-shared",
+      "fiftyone-pipeline-core",
+      "fiftyone-pipeline-engines"
+    ],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
+  },
+  {
+    "Name": "fiftyone-device-detection-robots-txt",
+    "Path": "device-detection-robots-txt",
+    "ExtraPaths": ["Cargo.toml"],
+    "DependsOn": [
+      "fiftyone-device-detection-onpremise",
+      "fiftyone-native",
+      "fiftyone-pipeline-core",
+      "fiftyone-pipeline-engines"
+    ],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
+  },
+  {
+    "Name": "fiftyone-pipeline-translation",
+    "Path": "pipeline-translation",
+    "ExtraPaths": ["Cargo.toml"],
+    "DependsOn": ["fiftyone-pipeline-core", "fiftyone-pipeline-engines"],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
+  },
+  {
+    "Name": "fiftyone-ip-intelligence-translation",
+    "Path": "ip-intelligence-translation",
+    "ExtraPaths": ["cxx", "ci/copy-translations.ps1", "Cargo.toml"],
+    "DependsOn": [
+      "fiftyone-cloud-request-engine",
+      "fiftyone-ip-intelligence-shared",
+      "fiftyone-pipeline-core",
+      "fiftyone-pipeline-engines",
+      "fiftyone-pipeline-translation"
+    ],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
+  },
+  {
+    "Name": "fiftyone-agent-signature",
+    "Path": "agent-signature",
+    "ExtraPaths": ["Cargo.toml"],
+    "DependsOn": [
+      "fiftyone-caching",
+      "fiftyone-pipeline-core",
+      "fiftyone-pipeline-engines"
+    ],
+    "Publish": true,
+    "FirstVersion": "4.6.4"
   }
 ]
