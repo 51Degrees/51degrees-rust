@@ -1067,13 +1067,17 @@ impl Manager {
                 }
             })
             .collect::<Option<Vec<String>>>()?;
-        // The default value's place among the property's values.
-        let default_value = match u32::try_from(default_value_index) {
-            Ok(default) => {
-                let number = default.checked_sub(first_value_index)?;
-                Some(read_values(held, index, number..number + 1)?.pop()?)
-            }
-            Err(_) => None,
+        // The default value's place among the property's values. The C
+        // library finds the default by name between the first and last value
+        // indexes, so it can give an index outside the values the property
+        // counts, and such a property has no default.
+        let default_value = match u32::try_from(default_value_index)
+            .ok()
+            .and_then(|default| default.checked_sub(first_value_index))
+            .filter(|number| *number < value_count)
+        {
+            Some(number) => Some(read_values(held, index, number..number + 1)?.pop()?),
+            None => None,
         };
         Some(DataFileProperty {
             index,
