@@ -1505,12 +1505,19 @@ mod tests {
     }
 }
 '@
+        # A here-string and a quoted string over several lines take their line
+        # endings from this file as it is checked out, CRLF on Windows. The
+        # tests build their edits with "`n", so the source and each edit use
+        # LF on every platform.
+        $script:Source = $script:Source.Replace("`r`n", "`n")
 
         # The files the filter keeps when fodid-client/src/lib.rs changes from
-        # $Before to $After.
+        # $Before to $After. The file is stored as written, so no core.autocrlf
+        # setting changes its line endings.
         function Get-KeptSource([string]$Before, [string]$After) {
             $repo = New-TempFolder
             git init --quiet $repo
+            Set-Content -Path (Join-Path $repo '.gitattributes') -Value '* -text'
             $path = Join-Path $repo 'fodid-client/src/lib.rs'
             $null = New-Item -ItemType Directory -Force (Split-Path $path)
             Set-Content -Path $path -Value $Before -NoNewline
@@ -1522,8 +1529,11 @@ mod tests {
                 -From 'fodid-client/4.5.18' -Files @('fodid-client/src/lib.rs'))
         }
 
-        # $Text with $Old, which must be in it once, replaced by $New.
+        # $Text with $Old, which must be in it once, replaced by $New. $Old and
+        # $New use LF, as $script:Source does.
         function Edit-Source([string]$Text, [string]$Old, [string]$New) {
+            $Old = $Old.Replace("`r`n", "`n")
+            $New = $New.Replace("`r`n", "`n")
             ([regex]::Matches($Text, [regex]::Escape($Old))).Count | Should -Be 1 -Because $Old
             return $Text.Replace($Old, $New)
         }
@@ -1598,6 +1608,22 @@ mod tests {' "#[allow(dead_code)]`n#[cfg_attr(docsrs, doc(cfg(unix)))]`nmod oute
         $before += "}`n"
         $after = Edit-Source $before 'assert_eq!(add(1, 2), 3);' 'assert_eq!(add(2, 2), 4);'
         Get-KeptSource $before $after | Should -Be @()
+    }
+
+    It 'reads a Rust file with CRLF line endings as it reads one with LF' {
+        $before = $script:Source.Replace("`n", "`r`n")
+        $after = $before.Replace('assert_eq!(add(1, 2), 3);', 'assert_eq!(add(2, 2), 4);')
+        Get-KeptSource $before $after | Should -Be @()
+        $item = "`r`n`r`n    #[cfg(test)]`r`n    pub(crate) fn set(&mut self, count: u32) {`r`n" +
+            "        self.count = count;`r`n    }"
+        ([regex]::Matches($before, [regex]::Escape($item))).Count | Should -Be 1
+        Get-KeptSource $before $before.Replace($item, '') | Should -Be @()
+        $more = "`r`n#[cfg(test)]`r`nmod more_tests {`r`n    #[test]`r`n    fn runs() {}`r`n}`r`n"
+        Get-KeptSource ($before + "`r`n") ($before + "`r`n" + $more) | Should -Be @()
+        $after = $before.Replace('    a + b', '    b + a')
+        Get-KeptSource $before $after | Should -Be @('fodid-client/src/lib.rs')
+        # A change of line endings alone is a change to the file as written.
+        Get-KeptSource $script:Source $before | Should -Be @('fodid-client/src/lib.rs')
     }
 
     It 'keeps a Rust file that is not valid UTF-8, or is new' {
