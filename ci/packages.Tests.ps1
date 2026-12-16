@@ -1409,6 +1409,241 @@ Describe 'ci/release-plan-filter.ps1' {
         $after = Set-Line $before '    "A <*' '    "B <a@example.com>",'
         Get-Kept $before $after | Should -Be @('fodid-client/src/lib.rs')
     }
+
+    It 'drops a manifest whose only change is in its dev-dependencies' {
+        $before = $script:Manifest + @(
+            ''
+            '[dev-dependencies]'
+            'serde_json = "1"'
+            ''
+            '[target.''cfg(unix)''.dev-dependencies]'
+            'libc = "0.2"'
+        )
+        $after = Set-Line $before 'serde_json = *' 'serde_json = { version = "1.0.100", features = ["std"] }'
+        Get-Kept $before $after | Should -Be @('fodid-client/src/lib.rs')
+        $after = Set-Line $before 'libc = *' 'libc = "0.2.150"'
+        Get-Kept $before $after | Should -Be @('fodid-client/src/lib.rs')
+        $after = $before + @('', '[dev-dependencies.tokio]', 'version = "1"')
+        Get-Kept $before $after | Should -Be @('fodid-client/src/lib.rs')
+        Get-Kept $script:Manifest $before | Should -Be @('fodid-client/src/lib.rs')
+        # A dotted key reaches [dev-dependencies] from the top of the file.
+        $dotted = @('dev-dependencies.tokio = "1"') + $script:Manifest
+        $after = Set-Line $dotted 'dev-dependencies.tokio = *' 'dev-dependencies.tokio = "1.40"'
+        Get-Kept $dotted $after | Should -Be @('fodid-client/src/lib.rs')
+    }
+
+    It 'keeps a manifest whose change reaches outside its dev-dependencies' {
+        $before = $script:Manifest + @('', '[dev-dependencies]', 'serde_json = "1"')
+        $after = Set-Line $before 'serde_json = *' 'serde_json = "1.0.100"'
+        $after = Set-Line $after 'fodid = *' 'fodid = { path = "../fodid", version = "=4.5.6" }'
+        Get-Kept $before $after |
+            Should -Be @('fodid-client/Cargo.toml', 'fodid-client/src/lib.rs')
+        # A dependency moved into the dev-dependencies leaves the crate's
+        # build.
+        $after = Set-Line $before '`[dependencies`]' '[dev-dependencies.fodid-move]'
+        $after = Set-Line $after 'fodid = *' 'path = "../fodid"'
+        Get-Kept $before $after |
+            Should -Be @('fodid-client/Cargo.toml', 'fodid-client/src/lib.rs')
+        # [build-dependencies] and [dependencies] under a target are built
+        # into the crate.
+        $after = $before + @('', '[build-dependencies]', 'cc = "1"')
+        Get-Kept $before $after |
+            Should -Be @('fodid-client/Cargo.toml', 'fodid-client/src/lib.rs')
+        $after = $before + @('', '[target.''cfg(unix)''.dependencies]', 'libc = "0.2"')
+        Get-Kept $before $after |
+            Should -Be @('fodid-client/Cargo.toml', 'fodid-client/src/lib.rs')
+    }
+}
+
+Describe 'ci/release-plan-filter.ps1 with Rust source' {
+    BeforeAll {
+        $script:Filter = Join-Path $script:Root 'ci/release-plan-filter.ps1'
+        $script:Crate = [pscustomobject]@{ Name = 'fodid-client'; Path = 'fodid-client' }
+        # Braces, quotes and '#' sit in strings, a raw string, characters and
+        # comments in the tests, where counting braces would end the module
+        # early.
+        $script:Source = @'
+//! A crate.
+
+pub fn add(a: u32, b: u32) -> u32 {
+    a + b
+}
+
+pub struct Counter<'a> {
+    name: &'a str,
+    count: u32,
+}
+
+impl<'a> Counter<'a> {
+    pub fn get(&self) -> u32 {
+        self.count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set(&mut self, count: u32) {
+        self.count = count;
+    }
+}
+
+#[cfg(test)]
+use std::collections::HashMap;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A closing brace here: }
+    /* And here, in a /* nested */ comment: } */
+    const OPEN: &str = "{ \" }";
+    const RAW: &str = r#"} " {"#;
+    const CLOSE: char = '}';
+    const QUOTE: char = '"';
+
+    #[test]
+    fn adds() {
+        assert_eq!(add(1, 2), 3);
+    }
+}
+'@
+        # A here-string and a quoted string over several lines take their line
+        # endings from this file as it is checked out, CRLF on Windows. The
+        # tests build their edits with "`n", so the source and each edit use
+        # LF on every platform.
+        $script:Source = $script:Source.Replace("`r`n", "`n")
+
+        # The files the filter keeps when fodid-client/src/lib.rs changes from
+        # $Before to $After. The file is stored as written, so no core.autocrlf
+        # setting changes its line endings.
+        function Get-KeptSource([string]$Before, [string]$After) {
+            $repo = New-TempFolder
+            git init --quiet $repo
+            Set-Content -Path (Join-Path $repo '.gitattributes') -Value '* -text'
+            $path = Join-Path $repo 'fodid-client/src/lib.rs'
+            $null = New-Item -ItemType Directory -Force (Split-Path $path)
+            Set-Content -Path $path -Value $Before -NoNewline
+            Add-Commit $repo 'Start'
+            git -C $repo tag 'fodid-client/4.5.18'
+            Set-Content -Path $path -Value $After -NoNewline
+            Add-Commit $repo 'Change'
+            return @(& $script:Filter -RepoPath $repo -Package $script:Crate `
+                -From 'fodid-client/4.5.18' -Files @('fodid-client/src/lib.rs'))
+        }
+
+        # $Text with $Old, which must be in it once, replaced by $New. $Old and
+        # $New use LF, as $script:Source does.
+        function Edit-Source([string]$Text, [string]$Old, [string]$New) {
+            $Old = $Old.Replace("`r`n", "`n")
+            $New = $New.Replace("`r`n", "`n")
+            ([regex]::Matches($Text, [regex]::Escape($Old))).Count | Should -Be 1 -Because $Old
+            return $Text.Replace($Old, $New)
+        }
+    }
+
+    It 'drops a Rust file whose only change is inside #[cfg(test)] items' {
+        $after = Edit-Source $script:Source 'assert_eq!(add(1, 2), 3);' 'assert_eq!(add(2, 2), 4);'
+        $after = Edit-Source $after 'self.count = count;' 'self.count = count + 0;'
+        $after = Edit-Source $after 'r#"} " {"#' 'r#"} " {}"#'
+        $after = Edit-Source $after 'use std::collections::HashMap;' 'use std::collections::HashSet;'
+        Get-KeptSource $script:Source $after | Should -Be @()
+    }
+
+    It 'drops a Rust file that gains or loses a whole #[cfg(test)] item' {
+        $before = $script:Source + "`n"
+        $after = $before + "`n#[cfg(test)]`nmod more_tests {`n    #[test]`n    fn runs() {}`n}`n"
+        Get-KeptSource $before $after | Should -Be @()
+        $after = Edit-Source $script:Source (
+            "`n`n    #[cfg(test)]`n    pub(crate) fn set(&mut self, count: u32) {`n" +
+            "        self.count = count;`n    }") ''
+        Get-KeptSource $script:Source $after | Should -Be @()
+    }
+
+    It 'keeps a Rust file whose code outside #[cfg(test)] items changes too' {
+        $after = Edit-Source $script:Source 'assert_eq!(add(1, 2), 3);' 'assert_eq!(add(2, 2), 4);'
+        $after = Edit-Source $after '    a + b' '    b + a'
+        Get-KeptSource $script:Source $after | Should -Be @('fodid-client/src/lib.rs')
+        $after = Edit-Source $script:Source 'assert_eq!(add(1, 2), 3);' 'assert_eq!(add(2, 2), 4);'
+        $after = Edit-Source $after '//! A crate.' '//! A crate that adds.'
+        Get-KeptSource $script:Source $after | Should -Be @('fodid-client/src/lib.rs')
+    }
+
+    It 'keeps a Rust file whose change is under any attribute but exactly #[cfg(test)]' {
+        foreach ($attribute in '#[cfg(any(test, unix))]', '#[cfg(not(test))]',
+            '#[cfg_attr(test, allow(dead_code))]') {
+            $before = $script:Source + "`n$attribute`nfn helper() -> u32 {`n    1`n}`n"
+            $after = Edit-Source $before "    1`n}" "    2`n}"
+            Get-KeptSource $before $after |
+                Should -Be @('fodid-client/src/lib.rs') -Because $attribute
+        }
+    }
+
+    It 'keeps a Rust file it cannot read reliably, whatever changed' {
+        $test = @('assert_eq!(add(1, 2), 3);', 'assert_eq!(add(2, 2), 4);')
+        $cases = [ordered]@{
+            'a string not closed' = @('    #[test]', "    const S: &str = `"x;`n    #[test]")
+            'a raw string not closed' = @('    #[test]', "    const R: &str = r#`"x`";`n    #[test]")
+            'a comment not closed' = @('    #[test]', "    /* x`n    #[test]")
+            'a brace that does not match' = @('    use super::*;', '    use super::*; }')
+            '#[cfg(test)] on a statement' = @('    a + b', "    #[cfg(test)]`n    let _ = 1;`n    a + b")
+            '#[cfg(test)] in a struct' = @('    count: u32,', "    #[cfg(test)]`n    count: u32,")
+            '#[cfg(test)] on a macro call' = @('#[cfg(test)]
+mod tests {', "#[cfg(test)]`nmacro_rules! tests {`n    () => {};`n}`n#[cfg(test)]`nmod tests {")
+            'an inner #![cfg(test)]' = @('//! A crate.', "//! A crate.`n#![cfg(test)]")
+            'an attribute not known on the module around the tests' = @('#[cfg(test)]
+mod tests {', "#[my_macro]`nmod outer {`n#[cfg(test)]`nmod tests {")
+        }
+        foreach ($case in $cases.GetEnumerator()) {
+            $before = Edit-Source $script:Source $case.Value[0] $case.Value[1]
+            if ($case.Key -ceq 'an attribute not known on the module around the tests') {
+                $before += "}`n"
+            }
+            $after = Edit-Source $before $test[0] $test[1]
+            Get-KeptSource $before $after |
+                Should -Be @('fodid-client/src/lib.rs') -Because $case.Key
+        }
+    }
+
+    It 'reads the modules and impl blocks around a test with only known attributes' {
+        $before = Edit-Source $script:Source '#[cfg(test)]
+mod tests {' "#[allow(dead_code)]`n#[cfg_attr(docsrs, doc(cfg(unix)))]`nmod outer {`n#![allow(unused)]`n#[cfg(test)]`nmod tests {"
+        $before += "}`n"
+        $after = Edit-Source $before 'assert_eq!(add(1, 2), 3);' 'assert_eq!(add(2, 2), 4);'
+        Get-KeptSource $before $after | Should -Be @()
+    }
+
+    It 'reads a Rust file with CRLF line endings as it reads one with LF' {
+        $before = $script:Source.Replace("`n", "`r`n")
+        $after = $before.Replace('assert_eq!(add(1, 2), 3);', 'assert_eq!(add(2, 2), 4);')
+        Get-KeptSource $before $after | Should -Be @()
+        $item = "`r`n`r`n    #[cfg(test)]`r`n    pub(crate) fn set(&mut self, count: u32) {`r`n" +
+            "        self.count = count;`r`n    }"
+        ([regex]::Matches($before, [regex]::Escape($item))).Count | Should -Be 1
+        Get-KeptSource $before $before.Replace($item, '') | Should -Be @()
+        $more = "`r`n#[cfg(test)]`r`nmod more_tests {`r`n    #[test]`r`n    fn runs() {}`r`n}`r`n"
+        Get-KeptSource ($before + "`r`n") ($before + "`r`n" + $more) | Should -Be @()
+        $after = $before.Replace('    a + b', '    b + a')
+        Get-KeptSource $before $after | Should -Be @('fodid-client/src/lib.rs')
+        # A change of line endings alone is a change to the file as written.
+        Get-KeptSource $script:Source $before | Should -Be @('fodid-client/src/lib.rs')
+    }
+
+    It 'keeps a Rust file that is not valid UTF-8, or is new' {
+        $repo = New-TempFolder
+        git init --quiet $repo
+        $path = Join-Path $repo 'fodid-client/src/lib.rs'
+        $null = New-Item -ItemType Directory -Force (Split-Path $path)
+        [IO.File]::WriteAllBytes($path, [byte[]](0x2F, 0x2F, 0xE9, 0x0A))
+        Add-Commit $repo 'Start'
+        git -C $repo tag 'fodid-client/4.5.18'
+        [IO.File]::WriteAllBytes($path, [byte[]](0x2F, 0x2F, 0xE8, 0x0A))
+        Add-Commit $repo 'Change'
+        @(& $script:Filter -RepoPath $repo -Package $script:Crate `
+            -From 'fodid-client/4.5.18' -Files @('fodid-client/src/lib.rs')) |
+            Should -Be @('fodid-client/src/lib.rs')
+        Add-Change $repo @('fodid-client/src/new.rs')
+        @(& $script:Filter -RepoPath $repo -Package $script:Crate `
+            -From 'fodid-client/4.5.18' -Files @('fodid-client/src/new.rs')) |
+            Should -Be @('fodid-client/src/new.rs')
+    }
 }
 
 Describe 'ci/release-plan-filter.ps1 with the workspace Cargo.toml' {
