@@ -300,7 +300,9 @@ submodule, the submodule and the script in `ci/` that copies it in, or, for
 commit. common-ci's plan leaves out its ignore list, being a change only to
 Markdown, `docs`, `tests`, `test`, `examples` or LICENSE files, and calls
 `ci/release-plan-filter.ps1`, which leaves out a change to a crate's
-`Cargo.toml` only in the keys that describe it on crates.io, and a change to
+`Cargo.toml` only in the keys that describe it on crates.io or in its
+`[dev-dependencies]`, a change to a Rust source file only inside items marked
+exactly `#[cfg(test)]` (a file it cannot read reliably counts), and a change to
 the workspace `Cargo.toml` outside `[workspace.package]` and
 `[workspace.dependencies]` or only in their descriptive keys, a dotted key
 counting in the table it reaches as TOML reads it. A change only
