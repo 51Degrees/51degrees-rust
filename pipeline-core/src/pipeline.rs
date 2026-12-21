@@ -61,6 +61,9 @@ pub struct Pipeline {
     /// The data key of each element in `elements`, lowercased as flow data
     /// stores it.
     stored_data_keys: Vec<String>,
+    /// The data keys each element in `elements` shares with the element that
+    /// provides them, lowercased, which it may write while it processes.
+    stored_shared_keys: Vec<Vec<String>>,
     steps: Vec<Step>,
     /// The elements in the order [`Pipeline::flow_elements`] lists them.
     listed: Vec<Arc<dyn FlowElement>>,
@@ -157,6 +160,12 @@ impl Pipeline {
     /// lowercased as flow data stores it.
     pub(crate) fn stored_data_key(&self, index: usize) -> &str {
         &self.stored_data_keys[index]
+    }
+
+    /// The data keys the element at `index` shares, lowercased as flow data
+    /// stores them.
+    pub(crate) fn stored_shared_keys(&self, index: usize) -> &[String] {
+        &self.stored_shared_keys[index]
     }
 
     /// Create a new, unprocessed flow data bound to this pipeline, with no
@@ -584,9 +593,21 @@ impl PipelineBuilder {
             .iter()
             .map(|element| element.data_key().to_lowercase())
             .collect();
+        let stored_shared_keys = self
+            .elements
+            .iter()
+            .map(|element| {
+                element
+                    .shared_data_keys()
+                    .iter()
+                    .map(|key| key.to_lowercase())
+                    .collect()
+            })
+            .collect();
         let pipeline = Arc::new(Pipeline {
             elements: self.elements,
             stored_data_keys,
+            stored_shared_keys,
             steps: self.steps,
             listed,
             evidence_key_filter: aggregator,
