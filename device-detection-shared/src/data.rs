@@ -729,6 +729,14 @@ impl ProvidesValuesAsString for DeviceDataBase {
 }
 
 impl ElementData for DeviceDataBase {
+    /// A value set by a flow element that shares the device data, such as
+    /// `IsCrawler` from the agent signature element, goes into the bag,
+    /// which is read before the values held with no value and the reader.
+    fn set_value(&mut self, name: &str, value: PropertyValue) -> bool {
+        self.insert(name, value);
+        true
+    }
+
     fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
         match self.lookup(name) {
             Lookup::Found(value) => Ok(value),

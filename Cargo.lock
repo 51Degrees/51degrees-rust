@@ -646,6 +646,8 @@ dependencies = [
  "fiftyone-agent-signature",
  "fiftyone-agent-signature-test-helpers",
  "fiftyone-caching",
+ "fiftyone-derived-properties",
+ "fiftyone-device-detection-shared",
  "fiftyone-pipeline-core",
  "fiftyone-pipeline-engines",
  "log",

@@ -173,6 +173,14 @@ pub const REASON_VERIFIED: &str = "Verified";
 /// The tag a Web Bot Auth request signature carries.
 pub const TAG_WEB_BOT_AUTH: &str = "web-bot-auth";
 
+/// The data key of device detection's element data, which this element
+/// shares so it can set [`DEVICE_IS_CRAWLER`] in it.
+pub const DEVICE_DATA_KEY: &str = "device";
+
+/// The device detection property this element sets True for a request that
+/// carries a Web Bot Auth signature, verified or not.
+pub const DEVICE_IS_CRAWLER: &str = "IsCrawler";
+
 /// The tag the signature over a key directory response carries.
 pub const TAG_DIRECTORY: &str = "http-message-signatures-directory";
 

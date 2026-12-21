@@ -386,7 +386,7 @@ pub fn process_with_request(
 }
 
 /// The evidence of a signed request arriving at `example.com` over HTTPS.
-fn signed_evidence(signed: &Signed) -> Vec<(&str, &str)> {
+pub fn signed_evidence(signed: &Signed) -> Vec<(&str, &str)> {
     let mut evidence = vec![
         ("header.signature", signed.signature.as_str()),
         ("header.signature-input", signed.signature_input.as_str()),

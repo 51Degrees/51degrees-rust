@@ -1,0 +1,379 @@
+/* *********************************************************************
+ * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
+ * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
+ *
+ * This Original Work is licensed under the European Union Public Licence
+ * (EUPL) v.1.2 and is subject to its terms as set out below.
+ *
+ * If a copy of the EUPL was not distributed with this file, You can obtain
+ * one at https://opensource.org/licenses/EUPL-1.2.
+ *
+ * The 'Compatible Licences' set out in the Appendix to the EUPL (as may be
+ * amended by the European Commission) shall be deemed incompatible for
+ * the purposes of the Work and the provisions of the compatibility
+ * clause in Article 5 of the EUPL shall not apply.
+ *
+ * If using the Work as, or as part of, a network application, by
+ * including the attribution notice(s) required under Article 5 of the EUPL
+ * in the end user terms of the application under an appropriate heading,
+ * such notice(s) shall fulfill the requirements of that article.
+ * ********************************************************************* */
+
+//! A request that carries a Web Bot Auth signature is a crawler's, whether or
+//! not the signature verifies, so the element sets device detection's
+//! IsCrawler True and Human Confidence gives Low. A request carrying none is
+//! left as device detection found it.
+
+use fiftyone_agent_signature_test_helpers as common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use fiftyone_agent_signature::constants::*;
+use fiftyone_agent_signature::{AgentSignatureElement, AgentSignatureElementBuilder};
+use fiftyone_derived_properties::{
+    BuiltInScript, DerivedPropertyElement, DERIVED_DEFAULT_ELEMENT_DATA_KEY,
+};
+use fiftyone_device_detection_shared::{DeviceDataBase, DEVICE_DATA_KEY};
+use fiftyone_pipeline_core::{
+    ElementData, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
+    MapElementData, Pipeline, PropertyMetaData, PropertyValue, PropertyValueType, Result, TypedKey,
+};
+
+use common::*;
+
+/// A desktop Chrome on Windows user agent, which device detection gives as
+/// no crawler.
+const DESKTOP_CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+
+/// The request line the signatures in these tests are checked against.
+const REQUEST_LINE: [(&str, &str); 3] = [
+    ("server.request-method", "GET"),
+    ("server.request-path", "/articles/rust"),
+    ("server.request-query", ""),
+];
+
+/// The properties Human Confidence reads from device detection, with the
+/// values device detection gives a desktop Chrome whose page has run the
+/// 51Degrees JavaScript, in view and with no web driver, so Human
+/// Confidence gives High when nothing says it is a crawler.
+fn desktop_chrome() -> DeviceDataBase {
+    DeviceDataBase::new()
+        .set("IsCrawler", false)
+        .set("IsHeadless", false)
+        .set("HasWebDriver", "False")
+        .set("IsVisible", "True")
+        .set("BrowserReleaseYear", 2026i64)
+        .set("BrowserReleaseAge", 1i64)
+        .set("BrowserPreviewYear", 2026i64)
+        .set("BrowserPreviewAge", 2i64)
+}
+
+/// The properties Human Confidence reads from IP intelligence, for an
+/// address a person is likely to use.
+fn broadband() -> MapElementData {
+    MapElementData::new()
+        .set("HumanProbability", 9i64)
+        .set("ConnectionType", "Broadband")
+}
+
+/// An element that adds the data `make` gives, standing in for device
+/// detection or IP intelligence. It holds the function rather than the data,
+/// because an element is shared between threads and device data is not.
+struct Supplies<T: ElementData> {
+    key: TypedKey<T>,
+    make: fn() -> T,
+    filter: EvidenceKeyFilterWhitelist,
+    properties: Vec<PropertyMetaData>,
+}
+
+impl<T: ElementData> Supplies<T> {
+    fn new(key: TypedKey<T>, make: fn() -> T) -> Self {
+        let properties = make()
+            .keys()
+            .iter()
+            .map(|name| PropertyMetaData::new(name, key.name(), PropertyValueType::String))
+            .collect();
+        Supplies {
+            key,
+            make,
+            filter: EvidenceKeyFilterWhitelist::new(["header.user-agent"]),
+            properties,
+        }
+    }
+}
+
+impl<T: ElementData> FlowElement for Supplies<T> {
+    fn process(&self, data: &mut FlowData) -> Result<()> {
+        data.get_or_add(self.key, self.make)?;
+        Ok(())
+    }
+
+    fn data_key(&self) -> &str {
+        self.key.name()
+    }
+
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.filter
+    }
+
+    fn properties(&self) -> &[PropertyMetaData] {
+        &self.properties
+    }
+}
+
+/// Device detection, then the agent signature element with `client`, then
+/// IP intelligence and Human Confidence.
+fn pipeline(
+    client: FakeClient,
+    configure: impl FnOnce(AgentSignatureElementBuilder) -> AgentSignatureElementBuilder,
+) -> Arc<Pipeline> {
+    let element = configure(AgentSignatureElement::builder().set_http_client(Arc::new(client)))
+        .build()
+        .expect("the element");
+    let human_confidence = DerivedPropertyElement::builder()
+        .add_built_in(BuiltInScript::HumanConfidence)
+        .build()
+        .expect("the shipped script is sound");
+    Pipeline::builder()
+        .add_element(Arc::new(Supplies::new(DEVICE_DATA_KEY, desktop_chrome)))
+        .add_element(Arc::new(element))
+        .add_element(Arc::new(Supplies::new(
+            TypedKey::<MapElementData>::new("ip"),
+            broadband,
+        )))
+        .add_element(Arc::new(human_confidence))
+        .build()
+        .expect("the pipeline")
+}
+
+/// The pipeline with a client that serves the test key's directory.
+fn with_test_key() -> Arc<Pipeline> {
+    pipeline(
+        FakeClient::default().with(
+            DIRECTORY_URL,
+            FakeResponse::directory(test_key_directory(None)),
+        ),
+        |builder| builder,
+    )
+}
+
+/// What a request from a desktop Chrome with `evidence` gives: the agent
+/// signature status and reason, device detection's IsCrawler, and
+/// HumanConfidence.
+struct Result4 {
+    status: String,
+    reason: String,
+    is_crawler: PropertyValue,
+    human_confidence: PropertyValue,
+}
+
+fn run(pipeline: &Arc<Pipeline>, evidence: &[(&str, &str)]) -> Result4 {
+    let mut builder = Evidence::builder().add("header.user-agent", DESKTOP_CHROME);
+    for (key, value) in evidence {
+        builder = builder.add(key, *value);
+    }
+    let mut data = pipeline.create_flow_data_with(builder.build());
+    data.process().expect("processing");
+    let signature = data
+        .get(AgentSignatureElement::KEY)
+        .expect("the agent signature data");
+    let (status, reason) = outcome(signature);
+    let is_crawler = data
+        .get_str("device")
+        .expect("the device data")
+        .get("IsCrawler")
+        .expect("IsCrawler has a value");
+    let human_confidence = data
+        .get_str(DERIVED_DEFAULT_ELEMENT_DATA_KEY)
+        .expect("the derived data")
+        .get("HumanConfidence")
+        .expect("HumanConfidence has a value");
+    Result4 {
+        status,
+        reason,
+        is_crawler,
+        human_confidence,
+    }
+}
+
+fn signed(signed: &Signed, extra: &[(&str, &str)]) -> Vec<(String, String)> {
+    signed_evidence(signed)
+        .into_iter()
+        .chain(extra.iter().copied())
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+fn borrowed(evidence: &[(String, String)]) -> Vec<(&str, &str)> {
+    evidence
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect()
+}
+
+/// Assert the request was found to carry a Web Bot Auth signature with
+/// `status`, so it is a crawler's and Human Confidence gives Low.
+fn assert_crawler(result: &Result4, status: &str) {
+    assert_eq!(
+        result.status, status,
+        "the outcome, reason {}",
+        result.reason
+    );
+    assert_eq!(
+        result.is_crawler,
+        PropertyValue::Bool(true),
+        "a request carrying a Web Bot Auth signature is a crawler's whatever its outcome"
+    );
+    assert_eq!(
+        result.human_confidence,
+        PropertyValue::String("Low".to_owned()),
+        "a crawler gets HumanConfidence Low"
+    );
+}
+
+/// Assert the request was left as device detection found it.
+fn assert_unchanged(result: &Result4) {
+    assert_eq!(
+        result.is_crawler,
+        PropertyValue::Bool(false),
+        "device detection's value is kept when no Web Bot Auth signature is carried"
+    );
+    assert_eq!(
+        result.human_confidence,
+        PropertyValue::String("High".to_owned()),
+        "Human Confidence is as it was without the element"
+    );
+}
+
+#[test]
+fn a_desktop_chrome_with_no_signature_is_unchanged() {
+    let result = run(&with_test_key(), &REQUEST_LINE);
+    assert_eq!(result.status, STATUS_ABSENT);
+    assert_unchanged(&result);
+}
+
+#[test]
+fn a_verified_signature_makes_a_desktop_chrome_a_crawler() {
+    let evidence = signed(&Signer::default().sign(), &REQUEST_LINE);
+    assert_crawler(
+        &run(&with_test_key(), &borrowed(&evidence)),
+        STATUS_VERIFIED,
+    );
+}
+
+#[test]
+fn an_invalid_signature_makes_a_desktop_chrome_a_crawler() {
+    // A signature over another path doesn't check out against this request.
+    let signer = Signer {
+        extra: vec![("\"@path\"".to_owned(), "/articles/other".to_owned())],
+        ..Signer::default()
+    };
+    let evidence = signed(&signer.sign(), &REQUEST_LINE);
+    let result = run(&with_test_key(), &borrowed(&evidence));
+    assert_eq!(result.reason, REASON_SIGNATURE_MISMATCH);
+    assert_crawler(&result, STATUS_INVALID);
+}
+
+#[test]
+fn an_unverified_signature_makes_a_desktop_chrome_a_crawler() {
+    // The agent header is sent, but the signature doesn't cover it, so there
+    // is no agent to fetch a key from.
+    let signer = Signer {
+        agent: None,
+        ..Signer::default()
+    };
+    let evidence = signed(
+        &signer.sign(),
+        &[(
+            "header.signature-agent",
+            "agent1=\"https://signature-agent.test\"",
+        )],
+    );
+    let result = run(&with_test_key(), &borrowed(&evidence));
+    assert_eq!(result.reason, REASON_NO_AGENT);
+    assert_crawler(&result, STATUS_UNVERIFIED);
+}
+
+#[test]
+fn a_signature_whose_directory_times_out_makes_a_desktop_chrome_a_crawler() {
+    let agent = "https://slow-agent.test";
+    let directory = "https://slow-agent.test/.well-known/http-message-signatures-directory";
+    let mut response = FakeResponse::directory(test_key_directory(None));
+    response.delay = Duration::from_millis(1500);
+    let pipeline = pipeline(FakeClient::default().with(directory, response), |builder| {
+        builder.set_wait_budget(Duration::from_millis(100))
+    });
+    let signer = Signer {
+        agent: Some(agent.to_owned()),
+        ..Signer::default()
+    };
+    let evidence = signed(&signer.sign(), &[]);
+    assert_crawler(&run(&pipeline, &borrowed(&evidence)), STATUS_TIMEOUT);
+}
+
+#[test]
+fn a_signature_with_another_tag_is_not_web_bot_auth() {
+    let signer = Signer {
+        tag: Some("other".to_owned()),
+        ..Signer::default()
+    };
+    let evidence = signed(&signer.sign(), &[]);
+    let result = run(&with_test_key(), &borrowed(&evidence));
+    assert_eq!(result.reason, REASON_TAG_MISMATCH);
+    assert_unchanged(&result);
+}
+
+#[test]
+fn one_signature_header_without_the_other_is_not_web_bot_auth() {
+    let signed = Signer::default().sign();
+    let result = run(
+        &with_test_key(),
+        &[("header.signature", signed.signature.as_str())],
+    );
+    assert_eq!(result.reason, REASON_MALFORMED);
+    assert_unchanged(&result);
+}
+
+#[test]
+fn a_signature_agent_header_alone_is_not_web_bot_auth() {
+    let result = run(
+        &with_test_key(),
+        &[(
+            "header.signature-agent",
+            "agent1=\"https://signature-agent.test\"",
+        )],
+    );
+    assert_eq!(result.status, STATUS_ABSENT);
+    assert_unchanged(&result);
+}
+
+#[test]
+fn a_pipeline_with_no_device_detection_still_runs_the_element() {
+    let element = AgentSignatureElement::builder()
+        .set_http_client(Arc::new(FakeClient::default().with(
+            DIRECTORY_URL,
+            FakeResponse::directory(test_key_directory(None)),
+        )))
+        .build()
+        .expect("the element");
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::new(element))
+        .build()
+        .expect("the pipeline");
+    let evidence = signed(&Signer::default().sign(), &REQUEST_LINE);
+    let mut builder = Evidence::builder();
+    for (key, value) in borrowed(&evidence) {
+        builder = builder.add(key, value);
+    }
+    let mut data = pipeline.create_flow_data_with(builder.build());
+    data.process()
+        .expect("processing with nothing to set IsCrawler in");
+    assert!(data.get_str("device").is_none());
+    assert_eq!(
+        outcome(data.get(AgentSignatureElement::KEY).expect("the data")).0,
+        STATUS_VERIFIED
+    );
+}

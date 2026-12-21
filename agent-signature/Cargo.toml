@@ -60,6 +60,10 @@ tiny_http = "0.12"
 # The signer and the in-memory HTTP client the tests share, as a crate so that
 # each test uses what it needs from it.
 fiftyone-agent-signature-test-helpers = { path = "test-helpers" }
+# Device detection's data and Human Confidence, to show that a signed request
+# is a crawler's and gets HumanConfidence Low.
+fiftyone-device-detection-shared = { path = "../device-detection-shared" }
+fiftyone-derived-properties = { path = "../derived-properties" }
 
 [package.metadata.docs.rs]
 all-features = true

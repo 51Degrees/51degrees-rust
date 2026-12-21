@@ -336,17 +336,19 @@ impl AgentSignatureElement {
     /// The values for a request. Nearly every request has no signature at
     /// all, so that case is answered before anything is parsed or allocated,
     /// from values shared by every such request.
-    fn values_for(&self, evidence: &Evidence) -> Arc<AgentSignatureValues> {
+    ///
+    /// Beside the values it says whether the request carries a Web Bot Auth
+    /// signature, which makes it a crawler's, verified or not.
+    fn values_for(&self, evidence: &Evidence) -> (Arc<AgentSignatureValues>, bool) {
         let source = self.find_source(evidence);
         let signature = evidence.get(source.signature);
         let input = evidence.get(source.input);
         if signature.is_none() && input.is_none() {
-            return Arc::clone(&self.absent);
+            return (Arc::clone(&self.absent), false);
         }
-        Arc::new(
-            self.evaluate(evidence, source, signature, input)
-                .into_values(),
-        )
+        let outcome = self.evaluate(evidence, source, signature, input);
+        let web_bot_auth = outcome.web_bot_auth;
+        (Arc::new(outcome.into_values()), web_bot_auth)
     }
 
     /// The source a request's signature arrived under. Evidence under the
@@ -373,7 +375,7 @@ impl AgentSignatureElement {
         signature: Option<&str>,
         input: Option<&str>,
     ) -> Outcome {
-        let mut outcome = Outcome::new(NO_VALUE_DETAIL_NOT_SENT);
+        let outcome = Outcome::new(NO_VALUE_DETAIL_NOT_SENT);
         let candidates = match (signature, input) {
             (Some(signature), Some(input)) => parse_dictionary(input)
                 .zip(parse_dictionary(signature))
@@ -383,6 +385,27 @@ impl AgentSignatureElement {
         let Some(candidates) = candidates else {
             return outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
         };
+        // A request carries a Web Bot Auth signature when the two headers
+        // hold at least one signature tagged web-bot-auth, whatever the
+        // outcome of checking it, as the protocol draft's section 5.2 has
+        // the tag mark one.
+        let web_bot_auth = candidates
+            .iter()
+            .any(|candidate| candidate.tag.as_deref() == Some(TAG_WEB_BOT_AUTH));
+        let mut result = self.evaluate_signatures(evidence, source, &candidates, outcome);
+        result.web_bot_auth = web_bot_auth;
+        result
+    }
+
+    /// Check the request's signatures, once the two headers have been read
+    /// into them.
+    fn evaluate_signatures(
+        &self,
+        evidence: &Evidence,
+        source: &Source,
+        candidates: &[SignatureCandidate],
+        mut outcome: Outcome,
+    ) -> Outcome {
         let mut agents = None;
         if let Some(header) = evidence.get(source.agent) {
             let Some(parsed) =
@@ -701,15 +724,26 @@ impl Drop for AgentSignatureElement {
 
 impl FlowElement for AgentSignatureElement {
     fn process(&self, data: &mut FlowData) -> Result<()> {
-        let values = self.values_for(data.evidence());
+        let (values, web_bot_auth) = self.values_for(data.evidence());
         let element_data =
             data.get_or_add(Self::KEY, || AgentSignatureData::new(Arc::clone(&values)))?;
         *element_data = AgentSignatureData::new(values);
+        // A request that carries a Web Bot Auth signature is a crawler's,
+        // whatever device detection found from its user agent, so Human
+        // Confidence after this element gives it Low. Where no device data
+        // was added before this element, nothing is set.
+        if web_bot_auth {
+            data.set_value(DEVICE_DATA_KEY, DEVICE_IS_CRAWLER, true)?;
+        }
         Ok(())
     }
 
     fn data_key(&self) -> &str {
         DEFAULT_ELEMENT_DATA_KEY
+    }
+
+    fn shared_data_keys(&self) -> &[&str] {
+        &[DEVICE_DATA_KEY]
     }
 
     fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
@@ -739,6 +773,8 @@ struct Outcome {
     directory_was_read: bool,
     /// The message a detail property carries when it has no value.
     missing: &'static str,
+    /// Whether the request carries a Web Bot Auth signature, verified or not.
+    web_bot_auth: bool,
 }
 
 impl Outcome {
@@ -758,6 +794,7 @@ impl Outcome {
             card_url: None,
             directory_was_read: false,
             missing,
+            web_bot_auth: false,
         }
     }
 
