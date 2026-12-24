@@ -55,7 +55,7 @@ use crate::signature_base::{
     ComponentResolver,
 };
 use crate::signature_input::{carries_web_bot_auth, SignatureCandidate};
-use crate::structured_field::{parse_dictionary, serialize_member, Dictionary, Item};
+use crate::structured_field::{parse_dictionary, serialize_member, BareItem, Dictionary, Item};
 use crate::verify::{resolve_algorithm, verify};
 
 /// The number of signatures carrying the Web Bot Auth tag one request has
@@ -947,14 +947,18 @@ fn find_agent<'a>(
         .covered_components
         .iter()
         .find(|component| component.as_string() == Some(EVIDENCE_SIGNATURE_AGENT_NAME))?;
-    match component.string_parameter("key") {
+    // RFC 9421 section 2.1.2 has the key parameter name the member "as a
+    // String value", so a key of any other type names no member.
+    // See <https://www.rfc-editor.org/rfc/rfc9421#section-2.1.2>
+    match component.parameter("key") {
         // The whole header is covered, so it has to name one agent for there
         // to be no doubt which one signed.
         None => match agents {
             [only] => Some(only),
             _ => None,
         },
-        Some(label) => agents.iter().find(|agent| agent.label == label),
+        Some(BareItem::String(label)) => agents.iter().find(|agent| agent.label == *label),
+        Some(_) => None,
     }
 }
 
@@ -1060,7 +1064,10 @@ impl ComponentResolver for EvidenceResolver<'_> {
             return self.derived(name);
         }
         let header = self.covered_header(name)?;
-        if let Some(label) = component.string_parameter("key") {
+        if component.parameter("key").is_some() {
+            // A key that isn't a String names no member, as RFC 9421 section
+            // 2.1.2 has the key be "a String value".
+            let label = component.string_only_parameter("key")?;
             // RFC 9421 section 2.1.2 puts the strict serialisation of the
             // member value on the line, not the text the sender wrote.
             let mut dictionaries = self.dictionaries.borrow_mut();

@@ -97,6 +97,10 @@ pub struct Signer {
     pub tag: Option<String>,
     /// Write the tag as a Token rather than a String.
     pub tag_as_token: bool,
+    /// Signature parameters, from keyid, alg and nonce, and the key of the
+    /// covered Signature-Agent component, to write as a Token rather than a
+    /// String.
+    pub as_tokens: Vec<&'static str>,
     /// More components, as their identifier and their value.
     pub extra: Vec<(String, String)>,
 }
@@ -117,6 +121,7 @@ impl Default for Signer {
             nonce: None,
             tag: Some("web-bot-auth".to_owned()),
             tag_as_token: false,
+            as_tokens: Vec::new(),
             extra: Vec::new(),
         }
     }
@@ -145,7 +150,12 @@ impl Signer {
             match &self.agent_label {
                 Some(label) => {
                     signature_agent = Some(format!("{label}={member}"));
-                    components.push((format!("\"signature-agent\";key=\"{label}\""), member));
+                    let key = if self.as_tokens.contains(&"key") {
+                        label.clone()
+                    } else {
+                        format!("\"{label}\"")
+                    };
+                    components.push((format!("\"signature-agent\";key={key}"), member));
                 }
                 None => {
                     signature_agent = Some(member.clone());
@@ -169,7 +179,9 @@ impl Signer {
             ("tag", &self.tag),
         ] {
             match value {
-                Some(value) if name == "tag" && self.tag_as_token => {
+                Some(value)
+                    if (name == "tag" && self.tag_as_token) || self.as_tokens.contains(&name) =>
+                {
                     params.push_str(&format!(";{name}={value}"));
                 }
                 Some(value) => params.push_str(&format!(";{name}=\"{value}\"")),

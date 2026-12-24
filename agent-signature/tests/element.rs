@@ -475,6 +475,45 @@ fn a_tag_written_as_a_token_is_a_tag_mismatch() {
     assert_eq!(harness.client.total(), 0);
 }
 
+/// RFC 9421 section 2.3 gives keyid, alg and nonce each "a String value",
+/// and section 2.1.2 has a component's key name the member "as a String
+/// value". So a keyid written as a Token is missing, an alg or a nonce
+/// written as a Token isn't read, and a key written as a Token names no
+/// Signature-Agent member.
+#[test]
+fn signature_parameters_and_a_key_are_read_only_as_strings() {
+    let harness = Harness::with_test_key();
+    let token = |names: &[&'static str]| {
+        Signer {
+            nonce: Some("n0nce".to_owned()),
+            as_tokens: names.to_vec(),
+            ..Signer::default()
+        }
+        .sign()
+    };
+    let keyid = token(&["keyid"]);
+    assert!(keyid.signature_input.contains(";keyid=poqk"));
+    assert_eq!(
+        outcome(&harness.process_signed(&keyid, &[])),
+        (
+            STATUS_INVALID.to_owned(),
+            REASON_MISSING_PARAMETER.to_owned()
+        )
+    );
+    let nonce_and_alg = harness.process_signed(&token(&["alg", "nonce"]), &[]);
+    assert_eq!(
+        outcome(&nonce_and_alg),
+        (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+    );
+    assert!(text_or_reason(nonce_and_alg.agent_signature_nonce()).is_err());
+    let key = token(&["key"]);
+    assert!(key.signature_input.contains("key=agent1"));
+    assert_eq!(
+        outcome(&harness.process_signed(&key, &[])),
+        (STATUS_UNVERIFIED.to_owned(), REASON_NO_AGENT.to_owned())
+    );
+}
+
 #[test]
 fn a_missing_key_id_is_a_missing_parameter() {
     let harness = Harness::with_test_key();

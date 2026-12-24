@@ -25,10 +25,14 @@
 
 use crate::constants::TAG_WEB_BOT_AUTH;
 use crate::structured_field::{
-    parameter, serialize_member, string_parameter, BareItem, Dictionary, Item, Member,
+    parameter, serialize_member, string_only_parameter, BareItem, Dictionary, Item, Member,
 };
 
 /// One signature from the request, with the parameters it was made with.
+/// RFC 9421 section 2.3 gives `keyid`, `alg`, `nonce` and `tag` each "a
+/// String value", so each is read only where it is a String, and one written
+/// as any other type is not read.
+/// See <https://www.rfc-editor.org/rfc/rfc9421#section-2.3>
 #[derive(Debug, Clone)]
 pub(crate) struct SignatureCandidate {
     /// The components the signature covers, in the order the signer listed
@@ -77,10 +81,10 @@ impl SignatureCandidate {
                     signature: bytes.clone(),
                     created: integer_parameter(parameters, "created"),
                     expires: integer_parameter(parameters, "expires"),
-                    key_id: string_parameter(parameters, "keyid").map(str::to_owned),
+                    key_id: string_only_parameter(parameters, "keyid").map(str::to_owned),
                     tag: tag_parameter(parameters),
-                    nonce: string_parameter(parameters, "nonce").map(str::to_owned),
-                    algorithm: string_parameter(parameters, "alg").map(str::to_owned),
+                    nonce: string_only_parameter(parameters, "nonce").map(str::to_owned),
+                    algorithm: string_only_parameter(parameters, "alg").map(str::to_owned),
                 })
             })
             .collect()
@@ -117,10 +121,7 @@ pub(crate) fn carries_web_bot_auth(input: &Dictionary, signature: &Dictionary) -
 /// reads, for a request signature or a key directory response alike.
 /// See <https://www.rfc-editor.org/rfc/rfc9421#section-2.3>
 fn tag_parameter(parameters: &[(String, BareItem)]) -> Option<String> {
-    match parameter(parameters, "tag")? {
-        BareItem::String(text) => Some(text.clone()),
-        _ => None,
-    }
+    string_only_parameter(parameters, "tag").map(str::to_owned)
 }
 
 fn integer_parameter(parameters: &[(String, BareItem)], name: &str) -> Option<i64> {

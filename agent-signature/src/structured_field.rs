@@ -75,6 +75,11 @@ impl Item {
         string_parameter(&self.parameters, name)
     }
 
+    /// The named parameter where it is a String.
+    pub(crate) fn string_only_parameter(&self, name: &str) -> Option<&str> {
+        string_only_parameter(&self.parameters, name)
+    }
+
     /// The value as text, where it is a string.
     pub(crate) fn as_string(&self) -> Option<&str> {
         match &self.value {
@@ -144,6 +149,18 @@ pub(crate) fn parameter<'a>(parameters: &'a [Parameter], name: &str) -> Option<&
 pub(crate) fn string_parameter<'a>(parameters: &'a [Parameter], name: &str) -> Option<&'a str> {
     match parameter(parameters, name)? {
         BareItem::String(text) | BareItem::Token(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// The named parameter where it is a String, and `None` where it is absent
+/// or of any other type.
+pub(crate) fn string_only_parameter<'a>(
+    parameters: &'a [Parameter],
+    name: &str,
+) -> Option<&'a str> {
+    match parameter(parameters, name)? {
+        BareItem::String(text) => Some(text),
         _ => None,
     }
 }
