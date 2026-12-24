@@ -47,6 +47,10 @@ const MAXIMUM_RSA_EXPONENT_BYTES: usize = 4;
 /// 2^31 - 1.
 const MAXIMUM_RSA_EXPONENT_BITS: u32 = 31;
 
+/// The fewest bits an RSA modulus may have. A key with a shorter modulus
+/// counts as a key that cannot be read.
+const MINIMUM_RSA_MODULUS_BITS: usize = 2048;
+
 /// The algorithm a signature is checked with, and whether this element
 /// checks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,9 +167,20 @@ fn verify_rsa_pss(key: &JsonWebKey, message: &[u8], signature: &[u8]) -> bool {
     if !is_usable_rsa_exponent(&e) {
         return false;
     }
+    if modulus_bits(&n) < MINIMUM_RSA_MODULUS_BITS {
+        return false;
+    }
     RsaPublicKeyComponents { n, e }
         .verify(&RSA_PSS_2048_8192_SHA512, message, signature)
         .is_ok()
+}
+
+/// The number of bits in a big-endian modulus, leading zero bits left out.
+fn modulus_bits(modulus: &[u8]) -> usize {
+    let Some(first) = modulus.iter().position(|byte| *byte != 0) else {
+        return 0;
+    };
+    (modulus.len() - first) * 8 - modulus[first].leading_zeros() as usize
 }
 
 /// Whether an RSA exponent is one to `MAXIMUM_RSA_EXPONENT_BYTES` bytes
@@ -229,5 +244,49 @@ mod tests {
         ] {
             assert!(!is_usable_rsa_exponent(exponent), "{exponent:?}");
         }
+    }
+
+    /// The RSA-PSS vectors in `tests/fixtures/rsapss_minimum.json`.
+    fn rsa_vector(bits: u64) -> (JsonWebKey, Vec<u8>, Vec<u8>) {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/rsapss_minimum.json"))
+                .expect("the RSA vectors should be JSON");
+        let vector = vectors
+            .as_array()
+            .and_then(|all| all.iter().find(|one| one["bits"] == bits))
+            .expect("the RSA vector should be there");
+        let text = |name: &str| vector[name].as_str().expect("a string").to_owned();
+        let key = JsonWebKey {
+            key_type: "RSA".to_owned(),
+            key_id: None,
+            algorithm: None,
+            curve: None,
+            x: None,
+            y: None,
+            modulus: Some(text("n")),
+            exponent: Some(text("e")),
+            not_before: None,
+            expires: None,
+            times_were_in_milliseconds: false,
+            thumbprint: String::new(),
+        };
+        let signature =
+            codec::decode_url_safe(&text("signature")).expect("the signature should decode");
+        (key, text("message").into_bytes(), signature)
+    }
+
+    /// An RSA key with a modulus shorter than 2048 bits isn't used, so its
+    /// signature doesn't verify, while a 2048 bit key's does.
+    #[test]
+    fn an_rsa_key_under_2048_bits_is_not_used() {
+        for bits in [1536, 2047] {
+            let (key, message, signature) = rsa_vector(bits);
+            assert!(
+                !verify(ALGORITHM_RSA_PSS_SHA512, &key, &message, &signature),
+                "a {bits} bit key should not be used"
+            );
+        }
+        let (key, message, signature) = rsa_vector(2048);
+        assert!(verify(ALGORITHM_RSA_PSS_SHA512, &key, &message, &signature));
     }
 }

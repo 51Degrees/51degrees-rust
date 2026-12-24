@@ -21,3 +21,13 @@ test_data), under the Apache License 2.0. It records a key directory
 response signed with the Ed25519 test key of RFC 9421 Appendix B.1.4 over
 the request's authority and the response's Content-Digest, together with
 the signature base that signature was made over.
+
+rsapss_minimum.json holds three RSA-PSS SHA-512 signatures with a 64-byte
+salt, made for these tests with OpenSSL 3.6.3, one for each key size of
+1536, 2047 and 2048 bits, each with the exponent 65537. Each key was made
+with `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:<bits>`,
+and the message was signed with `openssl dgst -sha512 -sign` and the
+options `rsa_padding_mode:pss`, `rsa_pss_saltlen:64` and
+`rsa_mgf1_md:sha512`. Each entry keeps only the public key, as the
+modulus `n` and the exponent `e` in base64url, with the message and the
+signature. The private keys were not kept.
