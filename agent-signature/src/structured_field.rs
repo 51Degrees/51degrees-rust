@@ -28,6 +28,8 @@
 //! Every character the standard allows is ASCII, so the parser works on bytes
 //! and refuses any other byte.
 
+use std::collections::HashMap;
+
 use crate::codec;
 
 /// A value with no parameters.
@@ -89,10 +91,19 @@ pub(crate) enum Member {
     InnerList(Vec<Item>, Parameters),
 }
 
-/// A dictionary, with its members in the order they were written.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// A dictionary, with its members in the order they were written, and an
+/// index from each key to its position, so a member is found in one lookup
+/// and reading a header takes time in proportion to its length.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Dictionary {
     members: Vec<(String, Member)>,
+    index: HashMap<String, usize>,
+}
+
+impl PartialEq for Dictionary {
+    fn eq(&self, other: &Self) -> bool {
+        self.members == other.members
+    }
 }
 
 impl Dictionary {
@@ -103,18 +114,20 @@ impl Dictionary {
 
     /// The member with the given key.
     pub(crate) fn get(&self, key: &str) -> Option<&Member> {
-        self.members
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, member)| member)
+        self.index
+            .get(key)
+            .map(|&position| &self.members[position].1)
     }
 
     /// Add a member. RFC 8941 section 4.2.2 step 5 overwrites a repeated key
     /// in its original position.
     fn add(&mut self, key: String, member: Member) {
-        match self.members.iter_mut().find(|(name, _)| *name == key) {
-            Some(existing) => existing.1 = member,
-            None => self.members.push((key, member)),
+        match self.index.get(&key) {
+            Some(&position) => self.members[position].1 = member,
+            None => {
+                self.index.insert(key.clone(), self.members.len());
+                self.members.push((key, member));
+            }
         }
     }
 }
@@ -362,6 +375,9 @@ impl<'a> Parser<'a> {
 
     fn parameters(&mut self) -> Option<Parameters> {
         let mut parameters: Parameters = Vec::new();
+        // Where each name was first written, so a repeated parameter is found
+        // in one lookup.
+        let mut positions: HashMap<String, usize> = HashMap::new();
         while self.peek() == Some(b';') {
             self.position += 1;
             self.skip_spaces();
@@ -373,9 +389,12 @@ impl<'a> Parser<'a> {
             }
             // RFC 8941 section 4.2.3.2 step 7 overwrites a repeated parameter
             // in its original position, so the last one written wins.
-            match parameters.iter_mut().find(|(key, _)| *key == name) {
-                Some(existing) => existing.1 = value,
-                None => parameters.push((name, value)),
+            match positions.get(&name) {
+                Some(&position) => parameters[position].1 = value,
+                None => {
+                    positions.insert(name.clone(), parameters.len());
+                    parameters.push((name, value));
+                }
             }
         }
         Some(parameters)
@@ -581,6 +600,44 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
+
+    /// The fastest of three readings of `text`.
+    fn fastest_reading(text: &str) -> Duration {
+        (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                assert!(parse_dictionary(text).is_some());
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    }
+
+    /// Reading a header takes time in proportion to its length. Four times
+    /// as many members, or parameters, take well under sixteen times as long,
+    /// which is how a search through every earlier one grows.
+    #[test]
+    fn reading_a_header_grows_linearly() {
+        let members = |count: usize| {
+            (0..count)
+                .map(|index| format!("m{index}=1"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let parameters = |count: usize| {
+            let list: String = (0..count).map(|index| format!(";p{index}=1")).collect();
+            format!("m=1{list}")
+        };
+        for make in [&members as &dyn Fn(usize) -> String, &parameters] {
+            let small = fastest_reading(&make(4_000));
+            let large = fastest_reading(&make(16_000));
+            assert!(
+                large < small * 8,
+                "{small:?} for 4,000, then {large:?} for 16,000"
+            );
+        }
+    }
 
     #[test]
     fn a_signature_input_reads_and_writes_back_strictly() {
