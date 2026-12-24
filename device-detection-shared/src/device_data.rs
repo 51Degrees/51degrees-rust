@@ -35,6 +35,7 @@
 //! by the position its reader resolved rather than by name.
 //! Each property resolves to a single typed value (or a list for the
 //! list-valued properties).
+#![allow(rustdoc::bare_urls, rustdoc::invalid_html_tags)]
 
 use crate::data::DeviceDataBase;
 use fiftyone_pipeline_core::PropertyValueType;
@@ -50,6 +51,8 @@ pub trait DeviceData: AspectData {
     fn ajax_request_type(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports 'window.requestAnimationFrame()' method.
+    ///
+    /// [More information](<http://www.w3.org/TR/animation-timing/>)
     fn animation_timing(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the resolution of the device's back camera in megapixels. For a device that has a rotating camera the same value is returned for front and back megapixels properties.
@@ -62,6 +65,8 @@ pub trait DeviceData: AspectData {
     fn bits_per_pixel(&self) -> AspectPropertyValue<i64>;
 
     /// Indicates if the browser fully supports BlobBuilder, containing a BlobBuilder interface, a FileSaver interface, a FileWriter interface, and a FileWriterSync interface.
+    ///
+    /// [More information](<http://dev.w3.org/2009/dap/file-system/file-writer.html#the-blobbuilder-interface>)
     fn blob_builder(&self) -> AspectPropertyValue<bool>;
 
     /// Refers to the list of audio codecs in specific formats supported for Decode by the Web Browser. This list of codecs is supported for playback on a basic browser installation.
@@ -86,6 +91,8 @@ pub trait DeviceData: AspectData {
     fn browser_logos(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// Indicates the name of the browser. Many mobile browsers, by default, come with an operating system (OS). Unless specifically named, these browsers are named after the accompanying OS and/or the layout engine.
+    ///
+    /// [More information](<http://en.wikipedia.org/wiki/Web_browser>)
     fn browser_name(&self) -> AspectPropertyValue<String>;
 
     /// Indicates the age in months of the browser since the BrowserPreviewYear and BrowserPreviewMonth.
@@ -119,9 +126,13 @@ pub trait DeviceData: AspectData {
     fn browser_source_project_version(&self) -> AspectPropertyValue<String>;
 
     /// Indicates the name of the company which created the browser.
+    ///
+    /// [More information](<http://reference.sitepoint.com/css/vendorspecific>)
     fn browser_vendor(&self) -> AspectPropertyValue<String>;
 
-    /// Indicates the version or subversion of the browser.
+    /// Indicates the version or subversion of the browser or app. Where the publicly known version of the browser cannot be determined from the evidence, the build number from the evidence will be used. Unknown is returned where it is not possible to determine a browser version from the evidence or where the browser is seen in low volumes.
+    ///
+    /// [More information](<http://www.webdevelopersnotes.com/how-do-i/check-browser-version.php>)
     fn browser_version(&self) -> AspectPropertyValue<String>;
 
     /// Refers to the list of video codecs in specific formats supported for Decode by the Web Browser. This list of codecs is supported for playback on a basic browser installation.
@@ -134,18 +145,26 @@ pub trait DeviceData: AspectData {
     fn camera_types(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// Indicates if the browser supports the canvas element, useful for drawing graphics via scripting (usually JavaScript).
+    ///
+    /// [More information](<http://www.whatwg.org/specs/web-apps/current-work/multipage/the-canvas-element.html>)
     fn canvas(&self) -> AspectPropertyValue<bool>;
 
     /// Stands for Composite Capability/Preference Profiles.  Refers to the list of MIME types supported by the operating system. The list does not include MIME types that are only enabled through the use of 3rd party applications.
+    ///
+    /// [More information](<http://en.wikipedia.org/wiki/Composite_Capability/Preference_Profiles>)
     fn ccpp_accept(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// Indicates which version of the Connected Limited Device Configuration the device supports for use with Java ME.
+    ///
+    /// [More information](<http://java.sun.com/products/cldc/>)
     fn cldc(&self) -> AspectPropertyValue<f64>;
 
     /// Indicates the contrast ratio of the device.
     fn contrast_ratio(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports http Cookies. However, the user may have disabled Cookies in their own configuration. Where data cannot be validated, it is assumed that the browser supports cookies.
+    ///
+    /// [More information](<http://en.wikipedia.org/wiki/HTTP_cookie>)
     fn cookies_capable(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the official name of the CPU within the SoC, e.g. ARM Cortex A9 or Krait (Qualcomm).
@@ -160,6 +179,9 @@ pub trait DeviceData: AspectData {
     /// Indicates the maximum frequency of the CPU of the device in gigahertz (GHz).
     fn cpu_maximum_frequency(&self) -> AspectPropertyValue<f64>;
 
+    /// A list of logos associated with the Crawler. The string contains the caption, followed by the full image URL separated with a tab character.
+    fn crawler_logos(&self) -> AspectPropertyValue<Vec<String>>;
+
     /// Indicates the crawler name when applicable. Returns NotCrawler when the device is not a crawler.
     fn crawler_name(&self) -> AspectPropertyValue<String>;
 
@@ -173,60 +195,94 @@ pub trait DeviceData: AspectData {
     fn crawler_usage(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// Indicates if the browser supports CSS3 background properties (such as background-image, background-color, etc.) that allow styling of the border and the background of an object, and create a shadow effect.
+    ///
+    /// [More information](<http://www.w3.org/TR/css3-background/>)
     fn css_background(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports border images, allowing decoration of the border around an object.
+    ///
+    /// [More information](<http://www.w3.org/TR/css3-background/>)
     fn css_border_image(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser can draw CSS images into a Canvas.
+    ///
+    /// [More information](<http://www.webkit.org/blog/176/css-canvas-drawing/>)
     fn css_canvas(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports CSS3 Color, allowing author control of the foreground colour and opacity of an element.
+    ///
+    /// [More information](<http://www.w3.org/TR/css3-color/>)
     fn css_color(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports CSS3 columns for setting column- width and column-count.
+    ///
+    /// [More information](<http://www.w3schools.com/css3/css3_multiple_columns.asp>)
     fn css_column(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports flexbox, allowing the automatic reordering of elements on the page when accessed from devices with different screen sizes.
+    ///
+    /// [More information](<http://www.w3.org/TR/css3-flexbox/>)
     fn css_flexbox(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports CSS3 fonts, including non-standard fonts, e.g. @font-face.
+    ///
+    /// [More information](<http://www.w3.org/TR/css3-fonts/>)
     fn css_font(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports all CSS grid properties.
     fn css_grid(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports CSS3 images, allowing for fall-back images, gradients and other effects.
+    ///
+    /// [More information](<http://dev.w3.org/csswg/css3-images/>)
     fn css_images(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports MediaQueries for dynamic CSS that uses the @media rule.
+    ///
+    /// [More information](<http://www.w3.org/TR/css3-mediaqueries/>)
     fn css_media_queries(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports the CSS 'min-width' and 'max-width' element.
+    ///
+    /// [More information](<http://www.w3.org/TR/CSS21/visudet.html#min-max-widths>)
     fn css_min_max(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports overflowing of clipped blocks.
+    ///
+    /// [More information](<http://www.w3.org/TR/CSS2/visufx.html>)
     fn css_overflow(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports CSS position, allowing for different box placement algorithms, e.g. static, relative, absolute, fixed and initial.
+    ///
+    /// [More information](<http://www.w3.org/TR/CSS21/visuren.html#choose-position>)
     fn css_position(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports all CSS3 text features including: text-overflow, word-wrap and word-break.
+    ///
+    /// [More information](<http://www.w3.org/TR/css3-text/>)
     fn css_text(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports 2D transformations in CSS3 including rotating, scaling, etc. This property includes support for both transform and transform-origin properties.
+    ///
+    /// [More information](<http://www.w3.org/TR/css3-2d-transforms/>)
     fn css_transforms(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports CSS3 transitions elements, used for animating changes to properties.
+    ///
+    /// [More information](<http://www.w3schools.com/css3/css3_transitions.asp>)
     fn css_transitions(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports CSS UI stylings, including text-overflow, css3-boxsizing and pointer properties.
+    ///
+    /// [More information](<http://www.w3.org/TR/css3-ui/>)
     fn css_ui(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser has the ability to embed custom data attributes on all HTML elements using the 'data-' prefix.
     fn data_set(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser allows encoded data to be contained in a URL.
+    ///
+    /// [More information](<http://www.ietf.org/rfc/rfc2397>)
     fn data_url(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates which app stores are available on the device and come pre-installed by the manufacturer.
@@ -239,6 +295,8 @@ pub trait DeviceData: AspectData {
     fn device_id(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports DOM events for device orientation, e.g. 'deviceorientation', 'devicemotion' and 'compassneedscalibration'.
+    ///
+    /// [More information](<http://www.w3.org/TR/orientation-event/>)
     fn device_orientation(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the maximum volatile RAM capacity of the device in megabytes (MB). Where a device has different RAM capacity options, the largest option available is returned.
@@ -275,15 +333,23 @@ pub trait DeviceData: AspectData {
     fn fetch(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports file reading with events to show progress and errors.
+    ///
+    /// [More information](<http://www.w3.org/TR/FileAPI/>)
     fn file_reader(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser allows Blobs to be saved to client machines with events to show progress and errors. The End-User may opt to decline these files.
+    ///
+    /// [More information](<http://www.w3.org/TR/file-writer-api/#idl-def-FileSaver>)
     fn file_saver(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser allows files to be saved to client machines with events to show progress and errors. The End-User may opt to decline these files.
+    ///
+    /// [More information](<http://www.w3.org/TR/file-writer-api/>)
     fn file_writer(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports the 'FormData' object. This property also refers to XMLHttpRequest. If the browser supports 'xhr2', the 'FormData' element will be also supported.
+    ///
+    /// [More information](<http://www.w3.org/TR/XMLHttpRequest/#interface-formdata>)
     fn form_data(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the list of frequency bands supported by the device.
@@ -293,9 +359,13 @@ pub trait DeviceData: AspectData {
     fn front_camera_mega_pixels(&self) -> AspectPropertyValue<f64>;
 
     /// Indicates if the browser supports requests from a video or canvas element to be displayed in full-screen mode.
+    ///
+    /// [More information](<http://dvcs.w3.org/hg/fullscreen/raw-file/tip/Overview.html>)
     fn fullscreen(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports a feature to acquire the geographical location. For information on which GeoLoc API the browser supports, refer to another property called JavaScriptPreferredGeoLocApi.
+    ///
+    /// [More information](<http://www.w3.org/TR/geolocation-API/>)
     fn geo_location(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the official name of the graphical chip within the SoC.
@@ -382,22 +452,40 @@ pub trait DeviceData: AspectData {
     /// Indicates if the device has a virtual qwerty keyboard capability.
     fn has_virtual_qwerty(&self) -> AspectPropertyValue<bool>;
 
+    /// Indicates whether the browser advertises a web driver, as a browser under automation is required to do. Returns True where the browser advertises a web driver, and False where it advertises none. The value reports what the browser advertises and not what an automated client may be concealing.
+    fn has_web_driver(&self) -> AspectPropertyValue<bool>;
+
+    /// JavaScript which overrides the HasWebDriver property to report whether the browser advertised a web driver when the 51Degrees JavaScript ran.
+    fn has_web_driver_java_script(&self) -> AspectPropertyValue<String>;
+
     /// Indicates if the browser stores the session history for a web page that contains the URLs visited by the browser's user.
+    ///
+    /// [More information](<http://www.whatwg.org/specs/web-apps/current-work/multipage/history.html>)
     fn history(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser is able to use media inputs, e.g. webcam and microphone, in a script and as an input for forms, e.g. '&lt;input type="file" accept="image/*" id="capture"&gt;' would prompt image- capturing software to open.
+    ///
+    /// [More information](<http://www.w3.org/TR/html-media-capture/>)
     fn html_media_capture(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports the new markup in HTML 5 that also refers to 'New Semantic Elements' such as \<header>, \<nav>, \<section>, \<aside>,\<footer> etc.
+    ///
+    /// [More information](<http://www.w3.org/TR/html5/>)
     fn html5(&self) -> AspectPropertyValue<bool>;
 
     /// Lists what audio formats, if any, the browser supports using the HTML5 \<audio> tag.
+    ///
+    /// [More information](<http://www.w3schools.com/html5/html5_audio.asp>)
     fn html5_audio(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// Lists what video formats, if any, the browser supports using the HTLM5 \<video> tag.
+    ///
+    /// [More information](<http://www.w3schools.com/html5/html5_video.asp>)
     fn html5_video(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// Refers to the latest version of HyperText Markup Language (HTML) supported by the browser.
+    ///
+    /// [More information](<http://www.w3schools.com/w3c/w3c_html.asp>)
     fn html_version(&self) -> AspectPropertyValue<f64>;
 
     /// Indicates if the browser supports HTTP version 2.
@@ -407,9 +495,13 @@ pub trait DeviceData: AspectData {
     fn http_live_streaming(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports the 'Iframe' element, used to embed another document within a current HTML document.
+    ///
+    /// [More information](<http://dev.w3.org/html5/spec/the-iframe-element.html#the-iframe-element>)
     fn iframe(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports an indexed local database.
+    ///
+    /// [More information](<http://www.w3.org/TR/IndexedDB/>)
     fn indexed_db(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the internal persistent storage (ROM capacity) options the device can be supplied with in gigabytes (GB), including the device's Operating System and bundled applications. This could also be referred to as "Electrically Erasable Programmable Read-Only Memory (EEPROM)" or "Non Volatile Random Access Memory (NVRAM)". If no variants are found, then the value returned will be the same as "MaxInternalStorage".
@@ -418,7 +510,7 @@ pub trait DeviceData: AspectData {
     /// Indicates if a web page is accessed through a VR headset.
     fn in_vr_mode(&self) -> AspectPropertyValue<bool>;
 
-    /// Indicates whether the crawler operates for an AI related purpose, as defined by the values in the CrawlerUsage property. This is based on our judgement of information available from the crawler controller or other trusted research.
+    /// Indicates whether the crawler operates for at least one AI related purpose, as defined by the values in the CrawlerUsage property. This is based on our judgement of information available from the crawler controller or other trusted research.
     fn is_artificial_intelligence(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the device is primarily a game console, such as an Xbox or Playstation.
@@ -444,6 +536,9 @@ pub trait DeviceData: AspectData {
 
     /// Indicates a profile which contains more than a single hardware device. When this is true all returned properties represent the default value or lowest given specification of all grouped devices. E.g. the profile representing unknown Windows 10 tablets will return true. Apple devices detected through JavascriptHardwareProfile that do not uniquely identify a device will also return true, and HardwareModelVariants will return a list of model numbers associated with that device group.
     fn is_hardware_group(&self) -> AspectPropertyValue<bool>;
+
+    /// Indicates whether the browser identifies itself as running without a visible window, for example through the HeadlessChrome token in the User-Agent. The value reflects what the browser advertises about itself and does not indicate whether the session is automated or controlled by a web driver.
+    fn is_headless(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the device is a media hub or set top box that requires an external display(s).
     fn is_media_hub(&self) -> AspectPropertyValue<bool>;
@@ -472,13 +567,29 @@ pub trait DeviceData: AspectData {
     /// Indicates if the device is a TV running on a smart operating system e.g. Android.
     fn is_tv(&self) -> AspectPropertyValue<bool>;
 
+    /// Indicates whether the device is likely to be a genuine iPhone based on interrogation by JavaScript contained in the JavaScriptHardwareProfile property.
+    fn is_verifiedi_phone(&self) -> AspectPropertyValue<String>;
+
+    /// JavaScript which overrides the IsVerifiediPhone property to report whether an iPhone is genuine. This is only used where the device is presenting as an iPhone with the evidence provided. Requires JavascriptHardwareProfile property.
+    fn is_verifiedi_phone_java_script(&self) -> AspectPropertyValue<String>;
+
+    /// Indicates whether the browser window was in view when the 51Degrees JavaScript ran on the page. A false value means the page was in a background tab, in a minimised window, entirely obscured by another window, or on a device whose screen was off at that moment. The value describes that moment only and is not updated if the window later comes into view.
+    fn is_visible(&self) -> AspectPropertyValue<bool>;
+
+    /// JavaScript which overrides the IsVisible property to report whether the browser window was in view when the 51Degrees JavaScript ran on the page.
+    fn is_visible_java_script(&self) -> AspectPropertyValue<String>;
+
     /// Indicates if the browser or app is being used to access a web page through a WebView.
+    ///
+    /// [More information](<https://en.wikipedia.org/wiki/WebView>)
     fn is_web_app(&self) -> AspectPropertyValue<bool>;
 
     /// The number of iterations carried out in order to find a match. This is the number of nodes in the graph which have been visited.
     fn iterations(&self) -> AspectPropertyValue<i64>;
 
     /// Indicates if the browser supports JavaScript.
+    ///
+    /// [More information](<http://www.w3schools.com/js/js_intro.asp>)
     fn javascript(&self) -> AspectPropertyValue<bool>;
 
     /// JavaScript that checks for browser specific features and overrides the ProfileID.
@@ -521,15 +632,23 @@ pub trait DeviceData: AspectData {
     fn jpeg2000(&self) -> AspectPropertyValue<bool>;
 
     /// Refers to the grade of the level the device has with the jQuery Mobile Framework, as posted by jQuery.
+    ///
+    /// [More information](<http://jquerymobile.com/gbs/>)
     fn j_query_mobile_support(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports the 'JSON' object. This property may need a vendor prefix, e.g. webkit, moz, etc.
+    ///
+    /// [More information](<http://es5.github.com/x15.12.html>)
     fn json(&self) -> AspectPropertyValue<bool>;
 
     /// Refers to the name of the embedded technology the browser uses to display formatted content on the screen.
+    ///
+    /// [More information](<http://en.wikipedia.org/wiki/Web_browser_engine>)
     fn layout_engine(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports the CSS-mask element that allows users to alter the visibility of an item by either partially or fully hiding the item.
+    ///
+    /// [More information](<http://www.webkit.org/blog/181/css-masks/>)
     fn masking(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the number of hash nodes matched within the evidence.
@@ -551,6 +670,8 @@ pub trait DeviceData: AspectData {
     fn max_usage_time(&self) -> AspectPropertyValue<i64>;
 
     /// Indicates if the browser supports a meter element that represents a scalar measurement within a known range or fractional value. This property does not indicate whether the browser supports the progress bar indication. For this purpose, the progress property should be used.
+    ///
+    /// [More information](<http://www.w3.org/TR/html-markup/meter.html>)
     fn meter(&self) -> AspectPropertyValue<bool>;
 
     /// The method used to determine the match result.
@@ -602,6 +723,8 @@ pub trait DeviceData: AspectData {
     fn platform_logos(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// Indicates the name of the operating system the device is using.
+    ///
+    /// [More information](<http://en.wikipedia.org/wiki/List_of_operating_systems>)
     fn platform_name(&self) -> AspectPropertyValue<String>;
 
     /// Indicates the age in months of the operating system since the PlatformPreviewYear and PlatformPreviewMonth.
@@ -626,15 +749,21 @@ pub trait DeviceData: AspectData {
     fn platform_release_year(&self) -> AspectPropertyValue<i64>;
 
     /// Indicates the name of the company that developed the operating system.
+    ///
+    /// [More information](<http://en.wikipedia.org/wiki/Mobile_operating_system>)
     fn platform_vendor(&self) -> AspectPropertyValue<String>;
 
     /// Indicates the version or subversion of the software platform. Where the PlatformVendor is Apple, the PlatformVersion returned will be the most likely version. It may be different to the value provided in the evidence.
+    ///
+    /// [More information](<http://en.wikipedia.org/wiki/Mobile_operating_system>)
     fn platform_version(&self) -> AspectPropertyValue<String>;
 
     /// Refers to the number of unique client IPs from which this device has been seen.
     fn popularity(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports messages between different documents.
+    ///
+    /// [More information](<http://www.w3.org/TR/webmessaging/>)
     fn post_message(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser can prefetch resources without executing them.
@@ -647,12 +776,16 @@ pub trait DeviceData: AspectData {
     fn profiles(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports progress reports, such as with HTTP requests. The progress element can be used to display the progress of the task. This property doesn't represent a scalar measurement. If the browser supports a gauge, the meter property should be used.
+    ///
+    /// [More information](<http://www.w3.org/TR/progress-events/>)
     fn progress(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the level of support for the Promise object. The Promise object represents the eventual completion (or failure) of an asynchronous operation, and its resulting value.
     fn promise(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports simple dialogues (window.alert, window.confirm and window.prompt).
+    ///
+    /// [More information](<http://www.w3.org/TR/html5/timers.html#user-prompts>)
     fn prompts(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the maximum number of frames per second of the output image of the device in Hertz.
@@ -764,15 +897,28 @@ pub trait DeviceData: AspectData {
     fn second_screen_pixels_width(&self) -> AspectPropertyValue<i64>;
 
     /// Indicates if the browser supports the querySelector() method that returns the first element matching a specified CSS selector(s) in the document.
+    ///
+    /// [More information](<http://www.w3.org/TR/selectors-api2/>)
     fn selector(&self) -> AspectPropertyValue<bool>;
 
+    /// Indicates if the browser supports service workers, scripts that run in the background separately from any web page. A browser that supports them can still refuse one in a private window.
+    ///
+    /// [More information](<https://www.w3.org/TR/service-workers/>)
+    fn service_workers(&self) -> AspectPropertyValue<bool>;
+
     /// Contains the Accept-CH HTTP header values to add to the HTTP response for the browser component. UACH values Sec-CH-UA, and Sec-CH-UA-Full-Version are relevant. The default value is Unknown if the browser does not fully support UACH.
+    ///
+    /// [More information](<https://learnclienthints.com>)
     fn set_header_browser_accept_ch(&self) -> AspectPropertyValue<String>;
 
     /// Contains the Accept-CH HTTP header values to add to the HTTP response for the hardware component. UACH values Sec-CH-UA-Model, and Sec-CH-UA-Mobile are relevant. The default value is Unknown if the browser does not fully support UACH.
+    ///
+    /// [More information](<https://learnclienthints.com>)
     fn set_header_hardware_accept_ch(&self) -> AspectPropertyValue<String>;
 
     /// Contains the Accept-CH HTTP header values to add to the HTTP response for the platform component. UACH values Sec-CH-UA-Platform, and Sec-CH-UA-Platform-Version are relevant. The default value is Unknown if the browser does not fully support UACH.
+    ///
+    /// [More information](<https://learnclienthints.com>)
     fn set_header_platform_accept_ch(&self) -> AspectPropertyValue<String>;
 
     /// Indicates the primary marketing name of the System on Chip (chipset) which includes the CPU, GPU and modem. e.g. Snapdragon S4
@@ -818,15 +964,21 @@ pub trait DeviceData: AspectData {
     fn suggested_link_size_points(&self) -> AspectPropertyValue<f64>;
 
     /// Indicates the list of wireless data technologies supported by the device, including Bluetooth and Wi-Fi. For example, 4G cellular network technologies includes 'LTE' (Long Term Evolution), and 5G technologies includes 'NR' (New Radio). If the device supports phone calls, the SMS value is also returned.
+    ///
+    /// [More information](<http://en.wikipedia.org/wiki/Wireless_Application_Protocol>)
     fn supported_bearers(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// Indicates the highest version of Bluetooth the device supports.
     fn supported_bluetooth(&self) -> AspectPropertyValue<f64>;
 
     /// Indicates the Bluetooth profiles the device supports.
+    ///
+    /// [More information](<https://en.wikipedia.org/wiki/List_of_Bluetooth_profiles>)
     fn supported_bluetooth_profiles(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// This Property is no longer being supported. Please see Properties, SupportedBluetooth and SupportedBluetoothProfiles for the relevant data.
+    ///
+    /// [More information](<http://en.wikipedia.org/wiki/Bluetooth>)
     fn supported_bluetooth_version(&self) -> AspectPropertyValue<String>;
 
     /// Indicates the list of features the device's camera supports.
@@ -860,6 +1012,8 @@ pub trait DeviceData: AspectData {
     fn supports_wi_di(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports SVG (scalable vector graphics), useful for 2D animations and applications where all objects within the SVG can be accessed via the DOM and can have assigned event listener elements.
+    ///
+    /// [More information](<http://www.w3.org/TR/SVG/>)
     fn svg(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the Type Allocation Code (TAC) for devices supporting GSM/3GPP networks which come from multiple sources. This property will return 'N/A' if we cannot determine the device TAC authenticy.
@@ -872,24 +1026,34 @@ pub trait DeviceData: AspectData {
     fn third_party_cookies_enabled_java_script(&self) -> AspectPropertyValue<String>;
 
     /// Indicates if the browser supports the method of registering and interpreting finder (or stylus) activity on touch screens or trackpads.
+    ///
+    /// [More information](<http://www.w3.org/TR/touch-events/>)
     fn touch_events(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports a method of tracking text being played with media, e.g. subtitles and captions.
+    ///
+    /// [More information](<http://www.whatwg.org/specs/web-apps/current-work/multipage/the-video-element.html#the-track-element>)
     fn track(&self) -> AspectPropertyValue<bool>;
 
     /// The matched User-Agents.
     fn user_agents(&self) -> AspectPropertyValue<Vec<String>>;
 
     /// Indicates if the browser supports the 'Video' element for playing videos on web pages without requiring a plug-in.
+    ///
+    /// [More information](<http://www.whatwg.org/specs/web-apps/current-work/multipage/the-video-element.html>)
     fn video(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports Viewport, to give control over view for different screen sizes and resolutions of devices accessing a website.
+    ///
+    /// [More information](<http://www.w3.org/TR/mwabp/#bp-viewport>)
     fn viewport(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports the WebP image format.
     fn web_p(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates if the browser supports background workers in JavaScript.
+    ///
+    /// [More information](<http://www.w3.org/TR/workers/>)
     fn web_workers(&self) -> AspectPropertyValue<bool>;
 
     /// Indicates the weight of the device with battery in grams.
@@ -899,6 +1063,8 @@ pub trait DeviceData: AspectData {
     fn weight_without_battery(&self) -> AspectPropertyValue<f64>;
 
     /// Indicates if the browser supports client-to-server communication with XmlHttpRequests. If the browser supports 'Xhr2' will also support 'DataForm' element. This property may need a vendor prefix, e.g. webkit, moz, etc.
+    ///
+    /// [More information](<http://www.w3.org/TR/XMLHttpRequest/>)
     fn xhr2(&self) -> AspectPropertyValue<bool>;
 }
 
@@ -1055,992 +1221,1028 @@ impl DeviceData for DeviceDataBase {
         self.double_property_at(37, "CPUMaximumFrequency")
     }
 
+    fn crawler_logos(&self) -> AspectPropertyValue<Vec<String>> {
+        self.string_list_property_at(38, "CrawlerLogos")
+    }
+
     fn crawler_name(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(38, "CrawlerName")
+        self.string_property_at(39, "CrawlerName")
     }
 
     fn crawler_product_tokens(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(39, "CrawlerProductTokens")
+        self.string_list_property_at(40, "CrawlerProductTokens")
     }
 
     fn crawler_url(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(40, "CrawlerUrl")
+        self.string_property_at(41, "CrawlerUrl")
     }
 
     fn crawler_usage(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(41, "CrawlerUsage")
+        self.string_list_property_at(42, "CrawlerUsage")
     }
 
     fn css_background(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(42, "CssBackground")
+        self.bool_property_at(43, "CssBackground")
     }
 
     fn css_border_image(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(43, "CssBorderImage")
+        self.bool_property_at(44, "CssBorderImage")
     }
 
     fn css_canvas(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(44, "CssCanvas")
+        self.bool_property_at(45, "CssCanvas")
     }
 
     fn css_color(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(45, "CssColor")
+        self.bool_property_at(46, "CssColor")
     }
 
     fn css_column(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(46, "CssColumn")
+        self.bool_property_at(47, "CssColumn")
     }
 
     fn css_flexbox(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(47, "CssFlexbox")
+        self.bool_property_at(48, "CssFlexbox")
     }
 
     fn css_font(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(48, "CssFont")
+        self.bool_property_at(49, "CssFont")
     }
 
     fn css_grid(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(49, "CssGrid")
+        self.bool_property_at(50, "CssGrid")
     }
 
     fn css_images(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(50, "CssImages")
+        self.bool_property_at(51, "CssImages")
     }
 
     fn css_media_queries(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(51, "CssMediaQueries")
+        self.bool_property_at(52, "CssMediaQueries")
     }
 
     fn css_min_max(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(52, "CssMinMax")
+        self.bool_property_at(53, "CssMinMax")
     }
 
     fn css_overflow(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(53, "CssOverflow")
+        self.bool_property_at(54, "CssOverflow")
     }
 
     fn css_position(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(54, "CssPosition")
+        self.bool_property_at(55, "CssPosition")
     }
 
     fn css_text(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(55, "CssText")
+        self.bool_property_at(56, "CssText")
     }
 
     fn css_transforms(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(56, "CssTransforms")
+        self.bool_property_at(57, "CssTransforms")
     }
 
     fn css_transitions(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(57, "CssTransitions")
+        self.bool_property_at(58, "CssTransitions")
     }
 
     fn css_ui(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(58, "CssUI")
+        self.bool_property_at(59, "CssUI")
     }
 
     fn data_set(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(59, "DataSet")
+        self.bool_property_at(60, "DataSet")
     }
 
     fn data_url(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(60, "DataUrl")
+        self.bool_property_at(61, "DataUrl")
     }
 
     fn default_app_stores(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(61, "DefaultAppStores")
+        self.string_list_property_at(62, "DefaultAppStores")
     }
 
     fn device_certifications(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(62, "DeviceCertifications")
+        self.string_list_property_at(63, "DeviceCertifications")
     }
 
     fn device_id(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(63, "DeviceId")
+        self.string_property_at(64, "DeviceId")
     }
 
     fn device_orientation(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(64, "DeviceOrientation")
+        self.bool_property_at(65, "DeviceOrientation")
     }
 
     fn device_ram(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(65, "DeviceRAM")
+        self.integer_property_at(66, "DeviceRAM")
     }
 
     fn device_ram_variants(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(66, "DeviceRAMVariants")
+        self.string_list_property_at(67, "DeviceRAMVariants")
     }
 
     fn device_type(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(67, "DeviceType")
+        self.string_property_at(68, "DeviceType")
     }
 
     fn difference(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(68, "Difference")
+        self.integer_property_at(69, "Difference")
     }
 
     fn drift(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(69, "Drift")
+        self.integer_property_at(70, "Drift")
     }
 
     fn durability(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(70, "Durability")
+        self.string_list_property_at(71, "Durability")
     }
 
     fn dynamic_contrast_ratio(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(71, "DynamicContrastRatio")
+        self.string_property_at(72, "DynamicContrastRatio")
     }
 
     fn energy_consumption_per_year(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(72, "EnergyConsumptionPerYear")
+        self.integer_property_at(73, "EnergyConsumptionPerYear")
     }
 
     fn expansion_slot_max_size(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(73, "ExpansionSlotMaxSize")
+        self.integer_property_at(74, "ExpansionSlotMaxSize")
     }
 
     fn expansion_slot_type(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(74, "ExpansionSlotType")
+        self.string_list_property_at(75, "ExpansionSlotType")
     }
 
     fn fetch(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(75, "Fetch")
+        self.bool_property_at(76, "Fetch")
     }
 
     fn file_reader(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(76, "FileReader")
+        self.bool_property_at(77, "FileReader")
     }
 
     fn file_saver(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(77, "FileSaver")
+        self.bool_property_at(78, "FileSaver")
     }
 
     fn file_writer(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(78, "FileWriter")
+        self.bool_property_at(79, "FileWriter")
     }
 
     fn form_data(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(79, "FormData")
+        self.bool_property_at(80, "FormData")
     }
 
     fn frequency_bands(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(80, "FrequencyBands")
+        self.string_list_property_at(81, "FrequencyBands")
     }
 
     fn front_camera_mega_pixels(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(81, "FrontCameraMegaPixels")
+        self.double_property_at(82, "FrontCameraMegaPixels")
     }
 
     fn fullscreen(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(82, "Fullscreen")
+        self.bool_property_at(83, "Fullscreen")
     }
 
     fn geo_location(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(83, "GeoLocation")
+        self.bool_property_at(84, "GeoLocation")
     }
 
     fn gpu(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(84, "GPU")
+        self.string_property_at(85, "GPU")
     }
 
     fn gpu_designer(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(85, "GPUDesigner")
+        self.string_property_at(86, "GPUDesigner")
     }
 
     fn hardware_audio_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(86, "HardwareAudioCodecsDecode")
+        self.string_list_property_at(87, "HardwareAudioCodecsDecode")
     }
 
     fn hardware_audio_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(87, "HardwareAudioCodecsEncode")
+        self.string_list_property_at(88, "HardwareAudioCodecsEncode")
     }
 
     fn hardware_carrier(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(88, "HardwareCarrier")
+        self.string_property_at(89, "HardwareCarrier")
     }
 
     fn hardware_family(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(89, "HardwareFamily")
+        self.string_property_at(90, "HardwareFamily")
     }
 
     fn hardware_images(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(90, "HardwareImages")
+        self.string_list_property_at(91, "HardwareImages")
     }
 
     fn hardware_model(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(91, "HardwareModel")
+        self.string_property_at(92, "HardwareModel")
     }
 
     fn hardware_model_variants(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(92, "HardwareModelVariants")
+        self.string_list_property_at(93, "HardwareModelVariants")
     }
 
     fn hardware_name(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(93, "HardwareName")
+        self.string_list_property_at(94, "HardwareName")
     }
 
     fn hardware_name_prefix(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(94, "HardwareNamePrefix")
+        self.string_property_at(95, "HardwareNamePrefix")
     }
 
     fn hardware_name_version(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(95, "HardwareNameVersion")
+        self.string_property_at(96, "HardwareNameVersion")
     }
 
     fn hardware_profile_source(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(96, "HardwareProfileSource")
+        self.string_property_at(97, "HardwareProfileSource")
     }
 
     fn hardware_rank(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(97, "HardwareRank")
+        self.integer_property_at(98, "HardwareRank")
     }
 
     fn hardware_vendor(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(98, "HardwareVendor")
+        self.string_property_at(99, "HardwareVendor")
     }
 
     fn hardware_video_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(99, "HardwareVideoCodecsDecode")
+        self.string_list_property_at(100, "HardwareVideoCodecsDecode")
     }
 
     fn hardware_video_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(100, "HardwareVideoCodecsEncode")
+        self.string_list_property_at(101, "HardwareVideoCodecsEncode")
     }
 
     fn has3_d_camera(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(101, "Has3DCamera")
+        self.bool_property_at(102, "Has3DCamera")
     }
 
     fn has3_d_screen(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(102, "Has3DScreen")
+        self.bool_property_at(103, "Has3DScreen")
     }
 
     fn has_camera(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(103, "HasCamera")
+        self.bool_property_at(104, "HasCamera")
     }
 
     fn has_click_wheel(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(104, "HasClickWheel")
+        self.bool_property_at(105, "HasClickWheel")
     }
 
     fn has_keypad(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(105, "HasKeypad")
+        self.bool_property_at(106, "HasKeypad")
     }
 
     fn has_nfc(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(106, "HasNFC")
+        self.bool_property_at(107, "HasNFC")
     }
 
     fn has_qwerty_pad(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(107, "HasQwertyPad")
+        self.bool_property_at(108, "HasQwertyPad")
     }
 
     fn has_removable_battery(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(108, "HasRemovableBattery")
+        self.bool_property_at(109, "HasRemovableBattery")
     }
 
     fn has_touch_screen(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(109, "HasTouchScreen")
+        self.bool_property_at(110, "HasTouchScreen")
     }
 
     fn has_track_pad(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(110, "HasTrackPad")
+        self.bool_property_at(111, "HasTrackPad")
     }
 
     fn has_virtual_qwerty(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(111, "HasVirtualQwerty")
+        self.bool_property_at(112, "HasVirtualQwerty")
+    }
+
+    fn has_web_driver(&self) -> AspectPropertyValue<bool> {
+        self.bool_property_at(113, "HasWebDriver")
+    }
+
+    fn has_web_driver_java_script(&self) -> AspectPropertyValue<String> {
+        self.string_property_at(114, "HasWebDriverJavaScript")
     }
 
     fn history(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(112, "History")
+        self.bool_property_at(115, "History")
     }
 
     fn html_media_capture(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(113, "Html-Media-Capture")
+        self.bool_property_at(116, "Html-Media-Capture")
     }
 
     fn html5(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(114, "Html5")
+        self.bool_property_at(117, "Html5")
     }
 
     fn html5_audio(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(115, "Html5Audio")
+        self.string_list_property_at(118, "Html5Audio")
     }
 
     fn html5_video(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(116, "Html5Video")
+        self.string_list_property_at(119, "Html5Video")
     }
 
     fn html_version(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(117, "HtmlVersion")
+        self.double_property_at(120, "HtmlVersion")
     }
 
     fn http2(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(118, "Http2")
+        self.bool_property_at(121, "Http2")
     }
 
     fn http_live_streaming(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(119, "HttpLiveStreaming")
+        self.string_property_at(122, "HttpLiveStreaming")
     }
 
     fn iframe(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(120, "Iframe")
+        self.bool_property_at(123, "Iframe")
     }
 
     fn indexed_db(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(121, "IndexedDB")
+        self.bool_property_at(124, "IndexedDB")
     }
 
     fn internal_storage_variants(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(122, "InternalStorageVariants")
+        self.string_list_property_at(125, "InternalStorageVariants")
     }
 
     fn in_vr_mode(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(123, "InVRMode")
+        self.bool_property_at(126, "InVRMode")
     }
 
     fn is_artificial_intelligence(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(124, "IsArtificialIntelligence")
+        self.string_property_at(127, "IsArtificialIntelligence")
     }
 
     fn is_console(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(125, "IsConsole")
+        self.bool_property_at(128, "IsConsole")
     }
 
     fn is_crawler(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(126, "IsCrawler")
+        self.bool_property_at(129, "IsCrawler")
     }
 
     fn is_data_minimising(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(127, "IsDataMinimising")
+        self.bool_property_at(130, "IsDataMinimising")
     }
 
     fn is_email_browser(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(128, "IsEmailBrowser")
+        self.bool_property_at(131, "IsEmailBrowser")
     }
 
     fn is_emulating_desktop(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(129, "IsEmulatingDesktop")
+        self.bool_property_at(132, "IsEmulatingDesktop")
     }
 
     fn is_emulating_device(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(130, "IsEmulatingDevice")
+        self.bool_property_at(133, "IsEmulatingDevice")
     }
 
     fn is_e_reader(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(131, "IsEReader")
+        self.bool_property_at(134, "IsEReader")
     }
 
     fn is_hardware_group(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(132, "IsHardwareGroup")
+        self.bool_property_at(135, "IsHardwareGroup")
+    }
+
+    fn is_headless(&self) -> AspectPropertyValue<bool> {
+        self.bool_property_at(136, "IsHeadless")
     }
 
     fn is_media_hub(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(133, "IsMediaHub")
+        self.bool_property_at(137, "IsMediaHub")
     }
 
     fn is_mobile(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(134, "IsMobile")
+        self.bool_property_at(138, "IsMobile")
     }
 
     fn is_platform_version_frozen(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(135, "IsPlatformVersionFrozen")
+        self.bool_property_at(139, "IsPlatformVersionFrozen")
     }
 
     fn is_screen_foldable(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(136, "IsScreenFoldable")
+        self.bool_property_at(140, "IsScreenFoldable")
     }
 
     fn is_small_screen(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(137, "IsSmallScreen")
+        self.bool_property_at(141, "IsSmallScreen")
     }
 
     fn is_smart_phone(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(138, "IsSmartPhone")
+        self.bool_property_at(142, "IsSmartPhone")
     }
 
     fn is_smart_watch(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(139, "IsSmartWatch")
+        self.bool_property_at(143, "IsSmartWatch")
     }
 
     fn is_tablet(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(140, "IsTablet")
+        self.bool_property_at(144, "IsTablet")
     }
 
     fn is_tv(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(141, "IsTv")
+        self.bool_property_at(145, "IsTv")
+    }
+
+    fn is_verifiedi_phone(&self) -> AspectPropertyValue<String> {
+        self.string_property_at(146, "IsVerifiediPhone")
+    }
+
+    fn is_verifiedi_phone_java_script(&self) -> AspectPropertyValue<String> {
+        self.string_property_at(147, "IsVerifiediPhoneJavaScript")
+    }
+
+    fn is_visible(&self) -> AspectPropertyValue<bool> {
+        self.bool_property_at(148, "IsVisible")
+    }
+
+    fn is_visible_java_script(&self) -> AspectPropertyValue<String> {
+        self.string_property_at(149, "IsVisibleJavaScript")
     }
 
     fn is_web_app(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(142, "IsWebApp")
+        self.bool_property_at(150, "IsWebApp")
     }
 
     fn iterations(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(143, "Iterations")
+        self.integer_property_at(151, "Iterations")
     }
 
     fn javascript(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(144, "Javascript")
+        self.bool_property_at(152, "Javascript")
     }
 
     fn java_script_browser_override(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(145, "JavaScriptBrowserOverride")
+        self.string_property_at(153, "JavaScriptBrowserOverride")
     }
 
     fn javascript_can_manipulate_css(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(146, "JavascriptCanManipulateCSS")
+        self.bool_property_at(154, "JavascriptCanManipulateCSS")
     }
 
     fn javascript_can_manipulate_dom(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(147, "JavascriptCanManipulateDOM")
+        self.bool_property_at(155, "JavascriptCanManipulateDOM")
     }
 
     fn javascript_get_element_by_id(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(148, "JavascriptGetElementById")
+        self.bool_property_at(156, "JavascriptGetElementById")
     }
 
     fn javascript_get_high_entropy_values(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(149, "JavascriptGetHighEntropyValues")
+        self.string_property_at(157, "JavascriptGetHighEntropyValues")
     }
 
     fn javascript_hardware_profile(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(150, "JavascriptHardwareProfile")
+        self.string_property_at(158, "JavascriptHardwareProfile")
     }
 
     fn javascript_image_optimiser(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(151, "JavascriptImageOptimiser")
+        self.string_property_at(159, "JavascriptImageOptimiser")
     }
 
     fn javascript_preferred_geo_loc_api(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(152, "JavascriptPreferredGeoLocApi")
+        self.string_property_at(160, "JavascriptPreferredGeoLocApi")
     }
 
     fn javascript_supports_event_listener(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(153, "JavascriptSupportsEventListener")
+        self.bool_property_at(161, "JavascriptSupportsEventListener")
     }
 
     fn javascript_supports_events(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(154, "JavascriptSupportsEvents")
+        self.bool_property_at(162, "JavascriptSupportsEvents")
     }
 
     fn javascript_supports_inner_html(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(155, "JavascriptSupportsInnerHtml")
+        self.bool_property_at(163, "JavascriptSupportsInnerHtml")
     }
 
     fn javascript_version(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(156, "JavascriptVersion")
+        self.string_property_at(164, "JavascriptVersion")
     }
 
     fn jpeg2000(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(157, "Jpeg2000")
+        self.bool_property_at(165, "Jpeg2000")
     }
 
     fn j_query_mobile_support(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(158, "jQueryMobileSupport")
+        self.string_property_at(166, "jQueryMobileSupport")
     }
 
     fn json(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(159, "Json")
+        self.bool_property_at(167, "Json")
     }
 
     fn layout_engine(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(160, "LayoutEngine")
+        self.string_property_at(168, "LayoutEngine")
     }
 
     fn masking(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(161, "Masking")
+        self.bool_property_at(169, "Masking")
     }
 
     fn matched_nodes(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(162, "MatchedNodes")
+        self.integer_property_at(170, "MatchedNodes")
     }
 
     fn max_internal_storage(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(163, "MaxInternalStorage")
+        self.double_property_at(171, "MaxInternalStorage")
     }
 
     fn max_number_of_sim_cards(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(164, "MaxNumberOfSIMCards")
+        self.integer_property_at(172, "MaxNumberOfSIMCards")
     }
 
     fn max_standby_time(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(165, "MaxStandbyTime")
+        self.integer_property_at(173, "MaxStandbyTime")
     }
 
     fn max_talk_time(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(166, "MaxTalkTime")
+        self.integer_property_at(174, "MaxTalkTime")
     }
 
     fn max_usage_time(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(167, "MaxUsageTime")
+        self.integer_property_at(175, "MaxUsageTime")
     }
 
     fn meter(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(168, "Meter")
+        self.bool_property_at(176, "Meter")
     }
 
     fn method(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(169, "Method")
+        self.string_property_at(177, "Method")
     }
 
     fn midp(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(170, "MIDP")
+        self.double_property_at(178, "MIDP")
     }
 
     fn native_brand(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(171, "NativeBrand")
+        self.string_list_property_at(179, "NativeBrand")
     }
 
     fn native_device(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(172, "NativeDevice")
+        self.string_list_property_at(180, "NativeDevice")
     }
 
     fn native_model(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(173, "NativeModel")
+        self.string_list_property_at(181, "NativeModel")
     }
 
     fn native_name(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(174, "NativeName")
+        self.string_list_property_at(182, "NativeName")
     }
 
     fn native_platform(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(175, "NativePlatform")
+        self.string_property_at(183, "NativePlatform")
     }
 
     fn number_of_screens(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(176, "NumberOfScreens")
+        self.integer_property_at(184, "NumberOfScreens")
     }
 
     fn oem(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(177, "OEM")
+        self.string_property_at(185, "OEM")
     }
 
     fn on_power_consumption(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(178, "OnPowerConsumption")
+        self.integer_property_at(186, "OnPowerConsumption")
     }
 
     fn pixel_ratio(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(179, "PixelRatio")
+        self.double_property_at(187, "PixelRatio")
     }
 
     fn pixel_ratio_javascript(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(180, "PixelRatioJavascript")
+        self.string_property_at(188, "PixelRatioJavascript")
     }
 
     fn platform_discontinued_age(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(181, "PlatformDiscontinuedAge")
+        self.integer_property_at(189, "PlatformDiscontinuedAge")
     }
 
     fn platform_discontinued_month(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(182, "PlatformDiscontinuedMonth")
+        self.string_property_at(190, "PlatformDiscontinuedMonth")
     }
 
     fn platform_discontinued_year(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(183, "PlatformDiscontinuedYear")
+        self.integer_property_at(191, "PlatformDiscontinuedYear")
     }
 
     fn platform_logos(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(184, "PlatformLogos")
+        self.string_list_property_at(192, "PlatformLogos")
     }
 
     fn platform_name(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(185, "PlatformName")
+        self.string_property_at(193, "PlatformName")
     }
 
     fn platform_preview_age(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(186, "PlatformPreviewAge")
+        self.integer_property_at(194, "PlatformPreviewAge")
     }
 
     fn platform_preview_month(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(187, "PlatformPreviewMonth")
+        self.string_property_at(195, "PlatformPreviewMonth")
     }
 
     fn platform_preview_year(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(188, "PlatformPreviewYear")
+        self.integer_property_at(196, "PlatformPreviewYear")
     }
 
     fn platform_rank(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(189, "PlatformRank")
+        self.integer_property_at(197, "PlatformRank")
     }
 
     fn platform_release_age(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(190, "PlatformReleaseAge")
+        self.integer_property_at(198, "PlatformReleaseAge")
     }
 
     fn platform_release_month(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(191, "PlatformReleaseMonth")
+        self.string_property_at(199, "PlatformReleaseMonth")
     }
 
     fn platform_release_year(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(192, "PlatformReleaseYear")
+        self.integer_property_at(200, "PlatformReleaseYear")
     }
 
     fn platform_vendor(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(193, "PlatformVendor")
+        self.string_property_at(201, "PlatformVendor")
     }
 
     fn platform_version(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(194, "PlatformVersion")
+        self.string_property_at(202, "PlatformVersion")
     }
 
     fn popularity(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(195, "Popularity")
+        self.string_property_at(203, "Popularity")
     }
 
     fn post_message(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(196, "PostMessage")
+        self.bool_property_at(204, "PostMessage")
     }
 
     fn preload(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(197, "Preload")
+        self.bool_property_at(205, "Preload")
     }
 
     fn price_band(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(198, "PriceBand")
+        self.string_property_at(206, "PriceBand")
     }
 
     fn profiles(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(199, "Profiles")
+        self.string_property_at(207, "Profiles")
     }
 
     fn progress(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(200, "Progress")
+        self.bool_property_at(208, "Progress")
     }
 
     fn promise(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(201, "Promise")
+        self.string_property_at(209, "Promise")
     }
 
     fn prompts(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(202, "Prompts")
+        self.bool_property_at(210, "Prompts")
     }
 
     fn refresh_rate(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(203, "RefreshRate")
+        self.integer_property_at(211, "RefreshRate")
     }
 
     fn release_age(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(204, "ReleaseAge")
+        self.integer_property_at(212, "ReleaseAge")
     }
 
     fn release_month(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(205, "ReleaseMonth")
+        self.string_property_at(213, "ReleaseMonth")
     }
 
     fn release_year(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(206, "ReleaseYear")
+        self.integer_property_at(214, "ReleaseYear")
     }
 
     fn satellite_navigation_types(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(207, "SatelliteNavigationTypes")
+        self.string_list_property_at(215, "SatelliteNavigationTypes")
     }
 
     fn screen_inches_diagonal(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(208, "ScreenInchesDiagonal")
+        self.double_property_at(216, "ScreenInchesDiagonal")
     }
 
     fn screen_inches_diagonal_rounded(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(209, "ScreenInchesDiagonalRounded")
+        self.integer_property_at(217, "ScreenInchesDiagonalRounded")
     }
 
     fn screen_inches_height(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(210, "ScreenInchesHeight")
+        self.double_property_at(218, "ScreenInchesHeight")
     }
 
     fn screen_inches_square(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(211, "ScreenInchesSquare")
+        self.integer_property_at(219, "ScreenInchesSquare")
     }
 
     fn screen_inches_width(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(212, "ScreenInchesWidth")
+        self.double_property_at(220, "ScreenInchesWidth")
     }
 
     fn screen_mm_diagonal(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(213, "ScreenMMDiagonal")
+        self.double_property_at(221, "ScreenMMDiagonal")
     }
 
     fn screen_mm_diagonal_rounded(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(214, "ScreenMMDiagonalRounded")
+        self.integer_property_at(222, "ScreenMMDiagonalRounded")
     }
 
     fn screen_mm_height(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(215, "ScreenMMHeight")
+        self.double_property_at(223, "ScreenMMHeight")
     }
 
     fn screen_mm_square(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(216, "ScreenMMSquare")
+        self.integer_property_at(224, "ScreenMMSquare")
     }
 
     fn screen_mm_width(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(217, "ScreenMMWidth")
+        self.double_property_at(225, "ScreenMMWidth")
     }
 
     fn screen_pixels_height(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(218, "ScreenPixelsHeight")
+        self.integer_property_at(226, "ScreenPixelsHeight")
     }
 
     fn screen_pixels_height_java_script(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(219, "ScreenPixelsHeightJavaScript")
+        self.string_property_at(227, "ScreenPixelsHeightJavaScript")
     }
 
     fn screen_pixels_physical_height(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(220, "ScreenPixelsPhysicalHeight")
+        self.integer_property_at(228, "ScreenPixelsPhysicalHeight")
     }
 
     fn screen_pixels_physical_width(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(221, "ScreenPixelsPhysicalWidth")
+        self.integer_property_at(229, "ScreenPixelsPhysicalWidth")
     }
 
     fn screen_pixels_width(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(222, "ScreenPixelsWidth")
+        self.integer_property_at(230, "ScreenPixelsWidth")
     }
 
     fn screen_pixels_width_java_script(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(223, "ScreenPixelsWidthJavaScript")
+        self.string_property_at(231, "ScreenPixelsWidthJavaScript")
     }
 
     fn screen_type(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(224, "ScreenType")
+        self.string_property_at(232, "ScreenType")
     }
 
     fn second_back_camera_mega_pixels(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(225, "SecondBackCameraMegaPixels")
+        self.double_property_at(233, "SecondBackCameraMegaPixels")
     }
 
     fn second_front_camera_mega_pixels(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(226, "SecondFrontCameraMegaPixels")
+        self.double_property_at(234, "SecondFrontCameraMegaPixels")
     }
 
     fn second_screen_inches_diagonal(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(227, "SecondScreenInchesDiagonal")
+        self.double_property_at(235, "SecondScreenInchesDiagonal")
     }
 
     fn second_screen_inches_diagonal_rounded(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(228, "SecondScreenInchesDiagonalRounded")
+        self.integer_property_at(236, "SecondScreenInchesDiagonalRounded")
     }
 
     fn second_screen_inches_height(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(229, "SecondScreenInchesHeight")
+        self.double_property_at(237, "SecondScreenInchesHeight")
     }
 
     fn second_screen_inches_square(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(230, "SecondScreenInchesSquare")
+        self.integer_property_at(238, "SecondScreenInchesSquare")
     }
 
     fn second_screen_inches_width(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(231, "SecondScreenInchesWidth")
+        self.double_property_at(239, "SecondScreenInchesWidth")
     }
 
     fn second_screen_mm_diagonal(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(232, "SecondScreenMMDiagonal")
+        self.double_property_at(240, "SecondScreenMMDiagonal")
     }
 
     fn second_screen_mm_diagonal_rounded(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(233, "SecondScreenMMDiagonalRounded")
+        self.integer_property_at(241, "SecondScreenMMDiagonalRounded")
     }
 
     fn second_screen_mm_height(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(234, "SecondScreenMMHeight")
+        self.double_property_at(242, "SecondScreenMMHeight")
     }
 
     fn second_screen_mm_square(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(235, "SecondScreenMMSquare")
+        self.integer_property_at(243, "SecondScreenMMSquare")
     }
 
     fn second_screen_mm_width(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(236, "SecondScreenMMWidth")
+        self.double_property_at(244, "SecondScreenMMWidth")
     }
 
     fn second_screen_pixels_height(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(237, "SecondScreenPixelsHeight")
+        self.integer_property_at(245, "SecondScreenPixelsHeight")
     }
 
     fn second_screen_pixels_width(&self) -> AspectPropertyValue<i64> {
-        self.integer_property_at(238, "SecondScreenPixelsWidth")
+        self.integer_property_at(246, "SecondScreenPixelsWidth")
     }
 
     fn selector(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(239, "Selector")
+        self.bool_property_at(247, "Selector")
+    }
+
+    fn service_workers(&self) -> AspectPropertyValue<bool> {
+        self.bool_property_at(248, "ServiceWorkers")
     }
 
     fn set_header_browser_accept_ch(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(240, "SetHeaderBrowserAccept-CH")
+        self.string_property_at(249, "SetHeaderBrowserAccept-CH")
     }
 
     fn set_header_hardware_accept_ch(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(241, "SetHeaderHardwareAccept-CH")
+        self.string_property_at(250, "SetHeaderHardwareAccept-CH")
     }
 
     fn set_header_platform_accept_ch(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(242, "SetHeaderPlatformAccept-CH")
+        self.string_property_at(251, "SetHeaderPlatformAccept-CH")
     }
 
     fn so_c(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(243, "SoC")
+        self.string_property_at(252, "SoC")
     }
 
     fn so_c_designer(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(244, "SoCDesigner")
+        self.string_property_at(253, "SoCDesigner")
     }
 
     fn so_c_model(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(245, "SoCModel")
+        self.string_property_at(254, "SoCModel")
     }
 
     fn software_audio_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(246, "SoftwareAudioCodecsDecode")
+        self.string_list_property_at(255, "SoftwareAudioCodecsDecode")
     }
 
     fn software_audio_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(247, "SoftwareAudioCodecsEncode")
+        self.string_list_property_at(256, "SoftwareAudioCodecsEncode")
     }
 
     fn software_video_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(248, "SoftwareVideoCodecsDecode")
+        self.string_list_property_at(257, "SoftwareVideoCodecsDecode")
     }
 
     fn software_video_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(249, "SoftwareVideoCodecsEncode")
+        self.string_list_property_at(258, "SoftwareVideoCodecsEncode")
     }
 
     fn specific_absorbtion_rate_eu(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(250, "SpecificAbsorbtionRateEU")
+        self.double_property_at(259, "SpecificAbsorbtionRateEU")
     }
 
     fn specific_absorbtion_rate_us(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(251, "SpecificAbsorbtionRateUS")
+        self.double_property_at(260, "SpecificAbsorbtionRateUS")
     }
 
     fn streaming_accept(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(252, "StreamingAccept")
+        self.string_list_property_at(261, "StreamingAccept")
     }
 
     fn suggested_image_button_height_mms(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(253, "SuggestedImageButtonHeightMms")
+        self.double_property_at(262, "SuggestedImageButtonHeightMms")
     }
 
     fn suggested_image_button_height_pixels(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(254, "SuggestedImageButtonHeightPixels")
+        self.double_property_at(263, "SuggestedImageButtonHeightPixels")
     }
 
     fn suggested_link_size_pixels(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(255, "SuggestedLinkSizePixels")
+        self.double_property_at(264, "SuggestedLinkSizePixels")
     }
 
     fn suggested_link_size_points(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(256, "SuggestedLinkSizePoints")
+        self.double_property_at(265, "SuggestedLinkSizePoints")
     }
 
     fn supported_bearers(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(257, "SupportedBearers")
+        self.string_list_property_at(266, "SupportedBearers")
     }
 
     fn supported_bluetooth(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(258, "SupportedBluetooth")
+        self.double_property_at(267, "SupportedBluetooth")
     }
 
     fn supported_bluetooth_profiles(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(259, "SupportedBluetoothProfiles")
+        self.string_list_property_at(268, "SupportedBluetoothProfiles")
     }
 
     fn supported_bluetooth_version(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(260, "SupportedBluetoothVersion")
+        self.string_property_at(269, "SupportedBluetoothVersion")
     }
 
     fn supported_camera_features(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(261, "SupportedCameraFeatures")
+        self.string_list_property_at(270, "SupportedCameraFeatures")
     }
 
     fn supported_charger_types(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(262, "SupportedChargerTypes")
+        self.string_list_property_at(271, "SupportedChargerTypes")
     }
 
     fn supported_io(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(263, "SupportedI/O")
+        self.string_list_property_at(272, "SupportedI/O")
     }
 
     fn supported_sensor_types(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(264, "SupportedSensorTypes")
+        self.string_list_property_at(273, "SupportedSensorTypes")
     }
 
     fn supported_sim_card_types(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(265, "SupportedSIMCardTypes")
+        self.string_list_property_at(274, "SupportedSIMCardTypes")
     }
 
     fn supports24p(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(266, "Supports24p")
+        self.bool_property_at(275, "Supports24p")
     }
 
     fn supports_phone_calls(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(267, "SupportsPhoneCalls")
+        self.bool_property_at(276, "SupportsPhoneCalls")
     }
 
     fn supports_tls_ssl(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(268, "SupportsTls/Ssl")
+        self.bool_property_at(277, "SupportsTls/Ssl")
     }
 
     fn supports_web_gl(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(269, "SupportsWebGL")
+        self.bool_property_at(278, "SupportsWebGL")
     }
 
     fn supports_wi_di(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(270, "SupportsWiDi")
+        self.bool_property_at(279, "SupportsWiDi")
     }
 
     fn svg(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(271, "Svg")
+        self.bool_property_at(280, "Svg")
     }
 
     fn tac(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(272, "TAC")
+        self.string_list_property_at(281, "TAC")
     }
 
     fn third_party_cookies_enabled(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(273, "ThirdPartyCookiesEnabled")
+        self.string_property_at(282, "ThirdPartyCookiesEnabled")
     }
 
     fn third_party_cookies_enabled_java_script(&self) -> AspectPropertyValue<String> {
-        self.string_property_at(274, "ThirdPartyCookiesEnabledJavaScript")
+        self.string_property_at(283, "ThirdPartyCookiesEnabledJavaScript")
     }
 
     fn touch_events(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(275, "TouchEvents")
+        self.bool_property_at(284, "TouchEvents")
     }
 
     fn track(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(276, "Track")
+        self.bool_property_at(285, "Track")
     }
 
     fn user_agents(&self) -> AspectPropertyValue<Vec<String>> {
-        self.string_list_property_at(277, "UserAgents")
+        self.string_list_property_at(286, "UserAgents")
     }
 
     fn video(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(278, "Video")
+        self.bool_property_at(287, "Video")
     }
 
     fn viewport(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(279, "Viewport")
+        self.bool_property_at(288, "Viewport")
     }
 
     fn web_p(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(280, "WebP")
+        self.bool_property_at(289, "WebP")
     }
 
     fn web_workers(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(281, "WebWorkers")
+        self.bool_property_at(290, "WebWorkers")
     }
 
     fn weight_with_battery(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(282, "WeightWithBattery")
+        self.double_property_at(291, "WeightWithBattery")
     }
 
     fn weight_without_battery(&self) -> AspectPropertyValue<f64> {
-        self.double_property_at(283, "WeightWithoutBattery")
+        self.double_property_at(292, "WeightWithoutBattery")
     }
 
     fn xhr2(&self) -> AspectPropertyValue<bool> {
-        self.bool_property_at(284, "Xhr2")
+        self.bool_property_at(293, "Xhr2")
     }
 }
 
@@ -2085,6 +2287,7 @@ pub const GENERATED_PROPERTY_TYPES: &[(&str, PropertyValueType)] = &[
     ("CPUCores", PropertyValueType::Integer),
     ("CPUDesigner", PropertyValueType::String),
     ("CPUMaximumFrequency", PropertyValueType::Double),
+    ("CrawlerLogos", PropertyValueType::StringList),
     ("CrawlerName", PropertyValueType::String),
     ("CrawlerProductTokens", PropertyValueType::StringList),
     ("CrawlerUrl", PropertyValueType::String),
@@ -2159,6 +2362,8 @@ pub const GENERATED_PROPERTY_TYPES: &[(&str, PropertyValueType)] = &[
     ("HasTouchScreen", PropertyValueType::Bool),
     ("HasTrackPad", PropertyValueType::Bool),
     ("HasVirtualQwerty", PropertyValueType::Bool),
+    ("HasWebDriver", PropertyValueType::Bool),
+    ("HasWebDriverJavaScript", PropertyValueType::JavaScript),
     ("History", PropertyValueType::Bool),
     ("Html-Media-Capture", PropertyValueType::Bool),
     ("Html5", PropertyValueType::Bool),
@@ -2180,6 +2385,7 @@ pub const GENERATED_PROPERTY_TYPES: &[(&str, PropertyValueType)] = &[
     ("IsEmulatingDevice", PropertyValueType::Bool),
     ("IsEReader", PropertyValueType::Bool),
     ("IsHardwareGroup", PropertyValueType::Bool),
+    ("IsHeadless", PropertyValueType::Bool),
     ("IsMediaHub", PropertyValueType::Bool),
     ("IsMobile", PropertyValueType::Bool),
     ("IsPlatformVersionFrozen", PropertyValueType::Bool),
@@ -2189,6 +2395,10 @@ pub const GENERATED_PROPERTY_TYPES: &[(&str, PropertyValueType)] = &[
     ("IsSmartWatch", PropertyValueType::Bool),
     ("IsTablet", PropertyValueType::Bool),
     ("IsTv", PropertyValueType::Bool),
+    ("IsVerifiediPhone", PropertyValueType::String),
+    ("IsVerifiediPhoneJavaScript", PropertyValueType::JavaScript),
+    ("IsVisible", PropertyValueType::Bool),
+    ("IsVisibleJavaScript", PropertyValueType::JavaScript),
     ("IsWebApp", PropertyValueType::Bool),
     ("Iterations", PropertyValueType::Integer),
     ("Javascript", PropertyValueType::Bool),
@@ -2296,6 +2506,7 @@ pub const GENERATED_PROPERTY_TYPES: &[(&str, PropertyValueType)] = &[
     ("SecondScreenPixelsHeight", PropertyValueType::Integer),
     ("SecondScreenPixelsWidth", PropertyValueType::Integer),
     ("Selector", PropertyValueType::Bool),
+    ("ServiceWorkers", PropertyValueType::Bool),
     ("SetHeaderBrowserAccept-CH", PropertyValueType::String),
     ("SetHeaderHardwareAccept-CH", PropertyValueType::String),
     ("SetHeaderPlatformAccept-CH", PropertyValueType::String),
@@ -2392,6 +2603,7 @@ pub const TYPED_PROPERTY_NAMES: &[&str] = &[
     "CPUCores",
     "CPUDesigner",
     "CPUMaximumFrequency",
+    "CrawlerLogos",
     "CrawlerName",
     "CrawlerProductTokens",
     "CrawlerUrl",
@@ -2466,6 +2678,8 @@ pub const TYPED_PROPERTY_NAMES: &[&str] = &[
     "HasTouchScreen",
     "HasTrackPad",
     "HasVirtualQwerty",
+    "HasWebDriver",
+    "HasWebDriverJavaScript",
     "History",
     "Html-Media-Capture",
     "Html5",
@@ -2487,6 +2701,7 @@ pub const TYPED_PROPERTY_NAMES: &[&str] = &[
     "IsEmulatingDevice",
     "IsEReader",
     "IsHardwareGroup",
+    "IsHeadless",
     "IsMediaHub",
     "IsMobile",
     "IsPlatformVersionFrozen",
@@ -2496,6 +2711,10 @@ pub const TYPED_PROPERTY_NAMES: &[&str] = &[
     "IsSmartWatch",
     "IsTablet",
     "IsTv",
+    "IsVerifiediPhone",
+    "IsVerifiediPhoneJavaScript",
+    "IsVisible",
+    "IsVisibleJavaScript",
     "IsWebApp",
     "Iterations",
     "Javascript",
@@ -2594,6 +2813,7 @@ pub const TYPED_PROPERTY_NAMES: &[&str] = &[
     "SecondScreenPixelsHeight",
     "SecondScreenPixelsWidth",
     "Selector",
+    "ServiceWorkers",
     "SetHeaderBrowserAccept-CH",
     "SetHeaderHardwareAccept-CH",
     "SetHeaderPlatformAccept-CH",
