@@ -108,9 +108,12 @@ pub(crate) use reqwest_client::{checked_addresses, Lookup};
 
 #[cfg(feature = "reqwest-client")]
 mod reqwest_client {
+    use std::future::Future;
     use std::io::Read;
     use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-    use std::sync::Arc;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll, Waker};
 
     use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
@@ -177,19 +180,21 @@ mod reqwest_client {
     }
 
     /// Resolves a host name once and gives the client only the addresses
-    /// that passed the checks, in the order the lookup gave them.
+    /// that passed the checks, in the order the lookup gave them. The lookup
+    /// runs on a thread of its own, so the client's thread, which drives
+    /// every fetch, goes on with the others while it runs. The fetch's time
+    /// limit covers the lookup, as it covers the rest of the fetch.
     struct CheckedResolver {
         lookup: Arc<Lookup>,
     }
 
     impl Resolve for CheckedResolver {
         fn resolve(&self, name: Name) -> Resolving {
-            let checked = checked_addresses(&*self.lookup, name.as_str());
+            let checked = CheckedLookup::start(Arc::clone(&self.lookup), name.as_str().to_owned());
             Box::pin(async move {
-                let addresses =
-                    checked.map_err(|reason| -> Box<dyn std::error::Error + Send + Sync> {
-                        reason.into()
-                    })?;
+                let addresses = checked.await.map_err(
+                    |reason| -> Box<dyn std::error::Error + Send + Sync> { reason.into() },
+                )?;
                 let addrs: Addrs = Box::new(
                     addresses
                         .into_iter()
@@ -197,6 +202,56 @@ mod reqwest_client {
                 );
                 Ok(addrs)
             })
+        }
+    }
+
+    /// What a lookup on its own thread has found, and the task waiting on it.
+    type LookupState = (Option<Result<Vec<IpAddr>, String>>, Option<Waker>);
+
+    /// The checked addresses of a host, looked up on a thread of its own and
+    /// given to the task that waits on them.
+    struct CheckedLookup {
+        state: Arc<Mutex<LookupState>>,
+    }
+
+    impl CheckedLookup {
+        fn start(lookup: Arc<Lookup>, host: String) -> Self {
+            let state: Arc<Mutex<LookupState>> = Arc::new(Mutex::new((None, None)));
+            let shared = Arc::clone(&state);
+            let spawned = std::thread::Builder::new()
+                .name("agent-signature-lookup".to_owned())
+                .spawn(move || {
+                    let found = checked_addresses(&*lookup, &host);
+                    let waker = {
+                        let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        state.0 = Some(found);
+                        state.1.take()
+                    };
+                    if let Some(waker) = waker {
+                        waker.wake();
+                    }
+                });
+            if let Err(error) = spawned {
+                state.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(Err(format!(
+                    "the host name lookup could not start: {error}"
+                )));
+            }
+            CheckedLookup { state }
+        }
+    }
+
+    impl Future for CheckedLookup {
+        type Output = Result<Vec<IpAddr>, String>;
+
+        fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match state.0.take() {
+                Some(found) => Poll::Ready(found),
+                None => {
+                    state.1 = Some(context.waker().clone());
+                    Poll::Pending
+                }
+            }
         }
     }
 
@@ -361,5 +416,55 @@ mod tests {
         assert_eq!(direct.map(|response| response.status), Ok(200));
         answered.join().unwrap();
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    }
+
+    /// A lookup that takes two seconds doesn't hold up another fetch the
+    /// same client makes meanwhile, which is answered at once.
+    #[test]
+    fn a_slow_lookup_does_not_delay_another_fetch() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let lookup: Arc<Lookup> = Arc::new(|host: &str| {
+            if host == "slow.example" {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            Ok(addresses(&["127.0.0.1"]))
+        });
+        let client = Arc::new(ReqwestClient::with_lookup(lookup).unwrap());
+        let get = |client: &ReqwestClient, url: &str| {
+            client.get(&HttpRequest {
+                url,
+                accept: "application/json",
+                user_agent: "test",
+                timeout: Duration::from_secs(5),
+                max_response_bytes: 1024,
+            })
+        };
+        let slow_client = Arc::clone(&client);
+        let slow = std::thread::spawn(move || {
+            get(&slow_client, &format!("http://slow.example:{port}/keys"))
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        let answered = std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            request
+                .respond(tiny_http::Response::from_string("{}"))
+                .unwrap();
+        });
+        let started = std::time::Instant::now();
+        let direct = get(&client, &format!("http://127.0.0.1:{port}/keys"));
+        let took = started.elapsed();
+        assert_eq!(direct.map(|response| response.status), Ok(200));
+        assert!(
+            took < Duration::from_secs(1),
+            "the second fetch took {took:?} while the slow lookup ran"
+        );
+        answered.join().unwrap();
+        let slow = slow.join().unwrap();
+        assert!(
+            slow.as_ref()
+                .is_err_and(|reason| reason.contains("the address may not be fetched")),
+            "{slow:?}"
+        );
     }
 }
