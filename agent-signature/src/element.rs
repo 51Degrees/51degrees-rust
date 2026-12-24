@@ -22,6 +22,7 @@
 
 //! The agent signature element.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,7 +55,7 @@ use crate::signature_base::{
     ComponentResolver,
 };
 use crate::signature_input::{carries_web_bot_auth, SignatureCandidate};
-use crate::structured_field::{parse_dictionary, serialize_member, Item};
+use crate::structured_field::{parse_dictionary, serialize_member, Dictionary, Item};
 use crate::verify::{resolve_algorithm, verify};
 
 /// The number of signatures carrying the Web Bot Auth tag one request has
@@ -545,6 +546,8 @@ impl AgentSignatureElement {
             evidence,
             source,
             filter: &self.filter,
+            dictionaries: RefCell::new(HashMap::new()),
+            readings: Cell::new(0),
         };
         let base = match build_signature_base(
             &candidate.covered_components,
@@ -962,6 +965,11 @@ struct EvidenceResolver<'a> {
     evidence: &'a Evidence,
     source: &'a Source,
     filter: &'a EvidenceKeyFilterWhitelist,
+    /// Each covered header read as a dictionary, by name, so a header is
+    /// read once however many components name its members.
+    dictionaries: RefCell<HashMap<String, Option<Dictionary>>>,
+    /// How many headers were read as a dictionary.
+    readings: Cell<usize>,
 }
 
 impl EvidenceResolver<'_> {
@@ -1055,8 +1063,12 @@ impl ComponentResolver for EvidenceResolver<'_> {
         if let Some(label) = component.string_parameter("key") {
             // RFC 9421 section 2.1.2 puts the strict serialisation of the
             // member value on the line, not the text the sender wrote.
-            let dictionary = parse_dictionary(header)?;
-            return dictionary.get(label).map(serialize_member);
+            let mut dictionaries = self.dictionaries.borrow_mut();
+            let dictionary = dictionaries.entry(name.to_owned()).or_insert_with(|| {
+                self.readings.set(self.readings.get() + 1);
+                parse_dictionary(header)
+            });
+            return dictionary.as_ref()?.get(label).map(serialize_member);
         }
         // The strict and byte sequence forms need the header written again,
         // which this element does not do.
@@ -1111,4 +1123,52 @@ fn to_time_delta(duration: Duration) -> chrono::TimeDelta {
 fn deadline_after(timeout: Duration) -> Instant {
     let now = Instant::now();
     now.checked_add(timeout).unwrap_or(now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::structured_field::Member;
+
+    /// Each covered header is read as a dictionary once, however many
+    /// components name its members, and each member is still the one named.
+    #[test]
+    fn a_header_named_by_several_key_components_is_read_once() {
+        let evidence = Evidence::builder()
+            .add(
+                "header.signature-agent",
+                "a=\"https://a.example\", b=\"https://b.example\", c=\"https://c.example\"",
+            )
+            .build();
+        let filter = accepted_evidence(false);
+        let resolver = EvidenceResolver {
+            evidence: &evidence,
+            source: &HEADER_SOURCE,
+            filter: &filter,
+            dictionaries: RefCell::new(HashMap::new()),
+            readings: Cell::new(0),
+        };
+        let input = parse_dictionary(
+            "sig=(\"signature-agent\";key=\"a\" \"signature-agent\";key=\"b\" \
+             \"signature-agent\";key=\"c\" \"signature-agent\";key=\"d\")",
+        )
+        .unwrap();
+        let Some(Member::InnerList(components, _)) = input.get("sig") else {
+            panic!("no inner list");
+        };
+        let values: Vec<Option<String>> = components
+            .iter()
+            .map(|component| resolver.resolve("signature-agent", component))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                Some("\"https://a.example\"".to_owned()),
+                Some("\"https://b.example\"".to_owned()),
+                Some("\"https://c.example\"".to_owned()),
+                None,
+            ]
+        );
+        assert_eq!(resolver.readings.get(), 1);
+    }
 }
