@@ -74,7 +74,6 @@ pub(crate) enum Lookup {
 pub(crate) struct CacheTimes {
     pub(crate) lifetime: TimeDelta,
     pub(crate) negative_lifetime: TimeDelta,
-    pub(crate) wait_budget: Duration,
     pub(crate) fetch_timeout: Duration,
 }
 
@@ -105,8 +104,9 @@ impl DirectoryCache {
         }
     }
 
-    /// Find the directory for an agent.
-    pub(crate) fn lookup(&self, agent: &SignatureAgentEntry) -> Lookup {
+    /// Find the directory for an agent, waiting for a fetch until
+    /// `wait_end`, the end of the request's wait budget.
+    pub(crate) fn lookup(&self, agent: &SignatureAgentEntry, wait_end: Instant) -> Lookup {
         if let Some(inline) = &agent.inline_directory {
             // The agent carried the directory in the header itself, so there
             // is nothing to fetch and nothing to cache.
@@ -114,7 +114,7 @@ impl DirectoryCache {
         }
         let url = agent.key_url.as_deref().unwrap_or_default();
         let slot = self.slot(url, &agent.agent_type);
-        match slot.resolve(&self.clock, &self.times) {
+        match slot.resolve(&self.clock, &self.times, wait_end) {
             Some(entry) => Lookup::Resolved(entry),
             None => Lookup::Pending,
         }
@@ -256,11 +256,16 @@ struct SlotState {
 
 impl Slot {
     /// The directory to answer with, or `None` where the fetch had not
-    /// finished when the wait budget ran out.
-    fn resolve(&self, clock: &Clock, times: &CacheTimes) -> Option<Arc<DirectoryEntry>> {
+    /// finished by `wait_end`.
+    fn resolve(
+        &self,
+        clock: &Clock,
+        times: &CacheTimes,
+        wait_end: Instant,
+    ) -> Option<Arc<DirectoryEntry>> {
         let current = self.current_or_start();
         let Some(entry) = current.get() else {
-            return self.wait(&current, clock, times);
+            return self.wait(&current, clock, times, wait_end);
         };
         self.remember(&entry);
         let now = clock();
@@ -281,7 +286,7 @@ impl Slot {
             return Some(known);
         }
         let latest = self.current_or_start();
-        self.wait(&latest, clock, times)
+        self.wait(&latest, clock, times, wait_end)
     }
 
     fn wait(
@@ -289,13 +294,14 @@ impl Slot {
         pending: &Arc<PendingEntry>,
         clock: &Clock,
         times: &CacheTimes,
+        wait_end: Instant,
     ) -> Option<Arc<DirectoryEntry>> {
         // Keys already held answer at once, which serves every request that
         // arrives whilst a refresh of a stale directory runs.
         if let Some(known) = self.usable_known(clock, times) {
             return Some(known);
         }
-        let entry = pending.wait(times.wait_budget)?;
+        let entry = pending.wait(wait_end.saturating_duration_since(Instant::now()))?;
         self.remember(&entry);
         Some(self.answer(entry, clock, times))
     }

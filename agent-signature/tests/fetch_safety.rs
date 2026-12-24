@@ -632,3 +632,68 @@ fn no_more_key_directory_fetches_run_at_once_than_the_limit() {
         thread::sleep(WAIT_BUDGET);
     }
 }
+
+/// A request waits for one wait budget in all, across its signatures, their
+/// directories and the registry cards. The first of three signatures names an
+/// agent whose directory is read and whose card waits on a slow registry, and
+/// the other two name agents whose directories are slow.
+#[test]
+fn a_request_waits_one_budget_across_its_signatures() {
+    let registry = "https://registry.test/cards";
+    let slow = |response: FakeResponse| FakeResponse {
+        delay: Duration::from_secs(4),
+        ..response
+    };
+    let mut client = FakeClient::default().with(
+        registry,
+        slow(FakeResponse {
+            content_type: Some(REGISTRY_MEDIA_TYPE.to_owned()),
+            ..FakeResponse::directory("https://agent1.test/card\n".to_owned())
+        }),
+    );
+    let mut signatures = Vec::new();
+    for i in 1..=3 {
+        let origin = format!("https://agent{i}.test");
+        let directory = FakeResponse::directory(test_key_directory(None));
+        let url = format!("{origin}{DIRECTORY_PATH}");
+        client = client.with(&url, if i == 1 { directory } else { slow(directory) });
+        signatures.push(
+            Signer {
+                label: format!("sig{i}"),
+                agent: Some(origin),
+                agent_label: Some(format!("agent{i}")),
+                key_id: if i == 1 {
+                    Some("a-key-the-directory-lacks".to_owned())
+                } else {
+                    Signer::default().key_id
+                },
+                ..Signer::default()
+            }
+            .sign(),
+        );
+    }
+    let agents: Vec<String> = signatures
+        .iter()
+        .filter_map(|signed| signed.signature_agent.clone())
+        .collect();
+    let signed = Signed {
+        signature_agent: Some(agents.join(", ")),
+        ..merge(&signatures)
+    };
+    let harness = Harness::new(client, |builder| {
+        builder
+            .set_wait_budget(Duration::from_millis(300))
+            .set_registry(registry)
+    });
+    let started = Instant::now();
+    let data = harness.process_signed(&signed, &[]);
+    let took = started.elapsed();
+    assert_eq!(
+        outcome(&data),
+        (STATUS_INVALID.to_owned(), REASON_UNKNOWN_KEY.to_owned())
+    );
+    assert!(
+        took < Duration::from_millis(500),
+        "the request took {took:?} with a 300 ms wait budget"
+    );
+}

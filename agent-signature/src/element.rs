@@ -60,8 +60,8 @@ use crate::verify::{resolve_algorithm, verify};
 
 /// The number of signatures carrying the Web Bot Auth tag one request has
 /// checked. The protocol draft's reverse proxy case sends two, so three
-/// leaves room for a longer chain whilst holding the worst case, being one
-/// directory wait for each signature, to a few wait budgets.
+/// leaves room for a longer chain. However many are checked, the request
+/// waits for one wait budget in all.
 const MAXIMUM_SIGNATURES_CHECKED: usize = 3;
 
 /// The number of key ids and directories remembered for the warnings written
@@ -250,7 +250,6 @@ impl AgentSignatureElement {
         let times = CacheTimes {
             lifetime: to_time_delta(settings.cache_lifetime),
             negative_lifetime: to_time_delta(settings.negative_cache_lifetime),
-            wait_budget: settings.wait_budget,
             fetch_timeout: settings.fetch_timeout,
         };
         let cache = DirectoryCache::new(
@@ -430,6 +429,11 @@ impl AgentSignatureElement {
         // and where none does the first tagged signature's outcome is
         // reported. The number checked is bounded, because each can cost a
         // directory wait and the header is written by the sender.
+        // The request waits for one wait budget in all, across every
+        // signature, directory and card, counted from here.
+        let wait_end = Instant::now()
+            .checked_add(self.settings.wait_budget)
+            .unwrap_or_else(Instant::now);
         let mut first_tagged = None;
         let tagged = candidates
             .iter()
@@ -438,8 +442,14 @@ impl AgentSignatureElement {
         for candidate in tagged {
             let mut attempt = Outcome::new(NO_VALUE_DETAIL_NOT_SENT);
             attempt.agent = outcome.agent.clone();
-            let result =
-                self.evaluate_candidate(evidence, source, candidate, agents.as_deref(), attempt);
+            let result = self.evaluate_candidate(
+                evidence,
+                source,
+                candidate,
+                agents.as_deref(),
+                attempt,
+                wait_end,
+            );
             if result.status == STATUS_VERIFIED {
                 return result;
             }
@@ -466,6 +476,7 @@ impl AgentSignatureElement {
         candidate: &SignatureCandidate,
         agents: Option<&[SignatureAgentEntry]>,
         mut outcome: Outcome,
+        wait_end: Instant,
     ) -> Outcome {
         outcome.key_id = candidate.key_id.clone();
         outcome.nonce = candidate.nonce.clone();
@@ -570,7 +581,7 @@ impl AgentSignatureElement {
                 )
             }
         };
-        let entry = match self.cache.lookup(agent) {
+        let entry = match self.cache.lookup(agent, wait_end) {
             Lookup::Pending => {
                 self.log_directory_pending(agent.key_url.as_deref().unwrap_or_default());
                 return outcome.fail(
@@ -595,7 +606,7 @@ impl AgentSignatureElement {
         match &entry.card {
             Some(card) => apply_card(&mut outcome, card),
             None => {
-                if let Some(cards) = self.registry_cards() {
+                if let Some(cards) = self.registry_cards(wait_end) {
                     let card = agent.key_url.as_ref().and_then(|url| cards.get(url));
                     if let Some(card) = card {
                         apply_card(&mut outcome, card);
@@ -661,10 +672,10 @@ impl AgentSignatureElement {
 
     /// The cards from the configured registries. The registries are read
     /// once, on a thread of its own, the first time a request needs them. A
-    /// request that arrives before the read finishes waits for it for at most
-    /// the wait budget and then gets no card, because a card never changes
-    /// whether a signature is valid.
-    fn registry_cards(&self) -> Option<CardsByKeyUrl> {
+    /// request that arrives before the read finishes waits for it until
+    /// `wait_end`, the end of its wait budget, and then gets no card, because
+    /// a card never changes whether a signature is valid.
+    fn registry_cards(&self, wait_end: Instant) -> Option<CardsByKeyUrl> {
         if self.settings.registries.is_empty() {
             return None;
         }
@@ -695,7 +706,7 @@ impl AgentSignatureElement {
             }
             pending
         });
-        pending.wait(self.settings.wait_budget)
+        pending.wait(wait_end.saturating_duration_since(Instant::now()))
     }
 
     /// A shared secret arriving from an agent points at a misconfigured
