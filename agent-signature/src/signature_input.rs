@@ -77,12 +77,23 @@ impl SignatureCandidate {
                     created: integer_parameter(parameters, "created"),
                     expires: integer_parameter(parameters, "expires"),
                     key_id: string_parameter(parameters, "keyid").map(str::to_owned),
-                    tag: string_parameter(parameters, "tag").map(str::to_owned),
+                    tag: tag_parameter(parameters),
                     nonce: string_parameter(parameters, "nonce").map(str::to_owned),
                     algorithm: string_parameter(parameters, "alg").map(str::to_owned),
                 })
             })
             .collect()
+    }
+}
+
+/// The `tag` parameter where it is a String. RFC 9421 section 2.3 defines
+/// the tag as a String, so a tag written as a Token is no tag the element
+/// reads, for a request signature or a key directory response alike.
+/// See <https://www.rfc-editor.org/rfc/rfc9421#section-2.3>
+fn tag_parameter(parameters: &[(String, BareItem)]) -> Option<String> {
+    match parameter(parameters, "tag")? {
+        BareItem::String(text) => Some(text.clone()),
+        _ => None,
     }
 }
 

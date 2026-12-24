@@ -281,6 +281,41 @@ fn a_directory_response_whose_signature_does_not_check_out_is_unavailable() {
     );
 }
 
+/// RFC 9421 section 2.3 defines the tag as a String. A directory response
+/// whose tag is written as a Token is signed under another tag, so it is
+/// accepted as an unsigned response is, even where its signature doesn't
+/// check out. The same response with the tag as a String is unavailable, as
+/// the test above shows.
+#[test]
+fn a_directory_tag_written_as_a_token_is_another_tag() {
+    let mut response = signed_directory_response(str::to_owned, |signature| {
+        corrupt(Signed {
+            signature: signature.to_owned(),
+            signature_input: String::new(),
+            signature_agent: None,
+        })
+        .signature
+    });
+    for (name, value) in &mut response.headers {
+        if name.eq_ignore_ascii_case("signature-input") {
+            let changed = value.replace(
+                "tag=\"http-message-signatures-directory\"",
+                "tag=http-message-signatures-directory",
+            );
+            assert_ne!(&changed, value);
+            *value = changed;
+        }
+    }
+    let harness = Harness::new(
+        FakeClient::default().with(DIRECTORY_URL, response),
+        |builder| builder,
+    );
+    assert_eq!(
+        outcome(&harness.process_signed(&Signer::default().sign(), &[])),
+        (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+    );
+}
+
 /// A request signed under the label given.
 fn labelled(label: &str) -> Signer {
     Signer {

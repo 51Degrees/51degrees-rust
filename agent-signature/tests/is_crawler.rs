@@ -327,6 +327,18 @@ fn a_signature_with_another_tag_is_not_web_bot_auth() {
 }
 
 #[test]
+fn a_signature_tagged_with_a_token_is_not_web_bot_auth() {
+    let signer = Signer {
+        tag_as_token: true,
+        ..Signer::default()
+    };
+    let evidence = signed(&signer.sign(), &[]);
+    let result = run(&with_test_key(), &borrowed(&evidence));
+    assert_eq!(result.reason, REASON_TAG_MISMATCH);
+    assert_unchanged(&result);
+}
+
+#[test]
 fn one_signature_header_without_the_other_is_not_web_bot_auth() {
     let signed = Signer::default().sign();
     let result = run(

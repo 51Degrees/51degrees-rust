@@ -95,6 +95,8 @@ pub struct Signer {
     pub algorithm: Option<String>,
     pub nonce: Option<String>,
     pub tag: Option<String>,
+    /// Write the tag as a Token rather than a String.
+    pub tag_as_token: bool,
     /// More components, as their identifier and their value.
     pub extra: Vec<(String, String)>,
 }
@@ -114,6 +116,7 @@ impl Default for Signer {
             algorithm: Some("ed25519".to_owned()),
             nonce: None,
             tag: Some("web-bot-auth".to_owned()),
+            tag_as_token: false,
             extra: Vec::new(),
         }
     }
@@ -165,8 +168,12 @@ impl Signer {
             ("nonce", &self.nonce),
             ("tag", &self.tag),
         ] {
-            if let Some(value) = value {
-                params.push_str(&format!(";{name}=\"{value}\""));
+            match value {
+                Some(value) if name == "tag" && self.tag_as_token => {
+                    params.push_str(&format!(";{name}={value}"));
+                }
+                Some(value) => params.push_str(&format!(";{name}=\"{value}\"")),
+                None => {}
             }
         }
         let mut base = String::new();

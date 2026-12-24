@@ -456,6 +456,25 @@ fn a_signature_base_over_64_kb_is_base_too_large() {
     );
 }
 
+/// RFC 9421 section 2.3 defines the tag as a String, so `tag=web-bot-auth`
+/// written as a Token is another tag, and the signature is a TagMismatch
+/// with nothing fetched.
+#[test]
+fn a_tag_written_as_a_token_is_a_tag_mismatch() {
+    let harness = Harness::with_test_key();
+    let signed = Signer {
+        tag_as_token: true,
+        ..Signer::default()
+    }
+    .sign();
+    assert!(signed.signature_input.contains(";tag=web-bot-auth"));
+    assert_eq!(
+        outcome(&harness.process_signed(&signed, &[])),
+        (STATUS_INVALID.to_owned(), REASON_TAG_MISMATCH.to_owned())
+    );
+    assert_eq!(harness.client.total(), 0);
+}
+
 #[test]
 fn a_missing_key_id_is_a_missing_parameter() {
     let harness = Harness::with_test_key();
