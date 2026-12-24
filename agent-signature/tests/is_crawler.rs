@@ -530,3 +530,101 @@ fn a_pipeline_with_no_device_detection_still_runs_the_element() {
         STATUS_VERIFIED
     );
 }
+
+/// A signed request through each layout that puts the element or device
+/// detection in a parallel group. Processing gives no error, the element
+/// still gives its own properties, and IsCrawler is true only where device
+/// detection's data was added before the element and outside its group.
+#[test]
+fn a_signed_request_in_each_group_layout_gives_no_error() {
+    fn device() -> Arc<dyn FlowElement> {
+        Arc::new(Supplies::new(DEVICE_DATA_KEY, desktop_chrome))
+    }
+    fn other() -> Arc<dyn FlowElement> {
+        Arc::new(Supplies::new(
+            TypedKey::<MapElementData>::new("ip"),
+            broadband,
+        ))
+    }
+    fn element() -> Arc<dyn FlowElement> {
+        let client = FakeClient::default().with(
+            DIRECTORY_URL,
+            FakeResponse::directory(test_key_directory(None)),
+        );
+        Arc::new(
+            AgentSignatureElement::builder()
+                .set_http_client(Arc::new(client))
+                .build()
+                .expect("the element"),
+        )
+    }
+    let layouts: [(&str, Arc<Pipeline>, bool); 5] = [
+        (
+            "device detection, then the element in a group",
+            Pipeline::builder()
+                .add_element(device())
+                .add_parallel_elements([element(), other()])
+                .build()
+                .expect("the pipeline"),
+            false,
+        ),
+        (
+            "the two in one group",
+            Pipeline::builder()
+                .add_parallel_elements([element(), device()])
+                .build()
+                .expect("the pipeline"),
+            false,
+        ),
+        (
+            "the element in a group, then device detection",
+            Pipeline::builder()
+                .add_parallel_elements([element(), other()])
+                .add_element(device())
+                .build()
+                .expect("the pipeline"),
+            false,
+        ),
+        (
+            "the element, then device detection in a group",
+            Pipeline::builder()
+                .add_element(element())
+                .add_parallel_elements([device(), other()])
+                .build()
+                .expect("the pipeline"),
+            false,
+        ),
+        (
+            "device detection in a group, then the element",
+            Pipeline::builder()
+                .add_parallel_elements([device(), other()])
+                .add_element(element())
+                .build()
+                .expect("the pipeline"),
+            true,
+        ),
+    ];
+    let evidence = signed(&Signer::default().sign(), &REQUEST_LINE);
+    for (layout, pipeline, set) in layouts {
+        let mut builder = Evidence::builder().add("header.user-agent", DESKTOP_CHROME);
+        for (key, value) in borrowed(&evidence) {
+            builder = builder.add(key, value);
+        }
+        let mut data = pipeline.create_flow_data_with(builder.build());
+        data.process()
+            .unwrap_or_else(|error| panic!("{layout}: processing gave {error}"));
+        assert_eq!(
+            outcome(data.get(AgentSignatureElement::KEY).expect("the data")).0,
+            STATUS_VERIFIED,
+            "{layout}: the element's own properties"
+        );
+        assert_eq!(
+            data.get_str("device")
+                .expect("the device data")
+                .get("IsCrawler")
+                .expect("IsCrawler has a value"),
+            PropertyValue::Bool(set),
+            "{layout}: IsCrawler"
+        );
+    }
+}

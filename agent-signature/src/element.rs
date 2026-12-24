@@ -757,9 +757,14 @@ impl FlowElement for AgentSignatureElement {
         // A request that carries a Web Bot Auth signature is a crawler's,
         // whatever device detection found from its user agent, so Human
         // Confidence after this element gives it Low. Where no device data
-        // was added before this element, nothing is set.
+        // was added before this element, nothing is set. A member of a
+        // parallel group writes only its own element data, so there the
+        // value is not set either, and the request still gets this
+        // element's own properties.
         if web_bot_auth {
-            data.set_value(DEVICE_DATA_KEY, DEVICE_IS_CRAWLER, true)?;
+            if let Err(error) = data.set_value(DEVICE_DATA_KEY, DEVICE_IS_CRAWLER, true) {
+                log::debug!("IsCrawler was not set in the device data: {error}");
+            }
         }
         Ok(())
     }

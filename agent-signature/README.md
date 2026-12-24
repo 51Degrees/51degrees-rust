@@ -54,8 +54,14 @@ is tagged `web-bot-auth`, as section 5.2 of the
 [protocol draft](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/)
 says. A `Signature-Agent` header alone, one of the two headers alone, or a
 signature with another tag doesn't count, and leaves `IsCrawler` as device
-detection found it. Add the element after device detection for this. Where no
-device detection ran before it, the element sets nothing.
+detection found it. Where no device detection ran before it, the element sets
+nothing.
+
+Add the element after device detection, and outside any parallel group. A
+member of a group writes only its own element data, so in a group the element
+sets no `IsCrawler`, though it still gives its own properties. The pipeline
+is still built either way, and the build writes a warning where device
+detection runs after the element.
 
 ## Using it
 
