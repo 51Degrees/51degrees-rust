@@ -387,6 +387,27 @@ fn keys_held_answer_whilst_refreshes_fail_for_one_further_lifetime() {
     assert_eq!(harness.reason(), REASON_DIRECTORY_UNAVAILABLE);
 }
 
+#[test]
+fn a_stale_directory_answers_the_refreshing_request_only_within_two_lifetimes() {
+    let day = 24 * 60 * 60;
+    let harness = Harness::new(|builder| builder);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    harness.set_available(false);
+    harness.advance(day + day / 2);
+    // The keys were read a lifetime and a half ago, so they answer the
+    // request that starts the refresh.
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+
+    let harness = Harness::new(|builder| builder);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    harness.set_available(false);
+    harness.advance(3 * day);
+    // The keys were read three lifetimes ago, so the request that starts the
+    // refresh waits for it, and the refresh fails.
+    assert_eq!(harness.reason(), REASON_DIRECTORY_UNAVAILABLE);
+    assert_eq!(harness.fetches(), 2);
+}
+
 /// Wait for the background fetches to reach `count`.
 fn wait_for_fetches(harness: &Harness, count: usize) {
     for _ in 0..1000 {

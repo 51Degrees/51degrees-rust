@@ -273,12 +273,10 @@ impl Slot {
             return Some(self.answer(entry, clock, times));
         }
         self.start_refresh(&current);
-        if entry.is_success() {
-            // Answer from what is already known whilst the fresh copy is
-            // fetched. A directory that fails to resolve must not throw away
-            // a key already held.
-            return Some(entry);
-        }
+        // Answer from keys already held, while they are less than two
+        // lifetimes old, as the fresh copy is fetched. A directory that fails
+        // to resolve must not throw away a key already held, and older keys
+        // wait for that copy.
         if let Some(known) = self.usable_known(clock, times) {
             return Some(known);
         }
