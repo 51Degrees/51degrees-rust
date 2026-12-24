@@ -422,6 +422,40 @@ fn a_repeated_component_identifier_is_malformed() {
     assert_eq!(harness.client.total(), 0);
 }
 
+/// A signer that also covers the host header `count` times, as the distinct
+/// identifiers `"host";x=1` to `"host";x=count`.
+fn many_hosts_signer(count: usize) -> Signer {
+    Signer {
+        extra: (1..=count)
+            .map(|index| (format!("\"host\";x={index}"), "example.com".to_owned()))
+            .collect(),
+        ..Signer::default()
+    }
+}
+
+/// A signature whose covered components are all distinct but whose base
+/// would hold more than 64 KB is Unverified with the reason BaseTooLarge,
+/// and nothing is fetched for it. One with a base under the limit is checked
+/// as before.
+#[test]
+fn a_signature_base_over_64_kb_is_base_too_large() {
+    let harness = Harness::with_test_key();
+    let over = many_hosts_signer(3000).sign();
+    assert_eq!(
+        outcome(&harness.process_signed(&over, &[])),
+        (
+            STATUS_UNVERIFIED.to_owned(),
+            REASON_BASE_TOO_LARGE.to_owned()
+        )
+    );
+    assert_eq!(harness.client.total(), 0);
+    let under = many_hosts_signer(100).sign();
+    assert_eq!(
+        outcome(&harness.process_signed(&under, &[])),
+        (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+    );
+}
+
 #[test]
 fn a_missing_key_id_is_a_missing_parameter() {
     let harness = Harness::with_test_key();

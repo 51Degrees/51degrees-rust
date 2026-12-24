@@ -164,6 +164,10 @@ pub const REASON_KEY_EXPIRED: &str = "KeyExpired";
 /// The signature uses an algorithm this element does not verify.
 pub const REASON_UNSUPPORTED_ALGORITHM: &str = "UnsupportedAlgorithm";
 
+/// The signature base would have held more than 64 KB, so the signature was
+/// not checked.
+pub const REASON_BASE_TOO_LARGE: &str = "BaseTooLarge";
+
 /// The signature did not check out against the key the agent publishes.
 pub const REASON_SIGNATURE_MISMATCH: &str = "SignatureMismatch";
 

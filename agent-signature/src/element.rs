@@ -50,7 +50,8 @@ use crate::messages::*;
 use crate::pending::{lock, Pending};
 use crate::signature_agent::{parse_signature_agents, SignatureAgentEntry};
 use crate::signature_base::{
-    ascii_bytes, build_authority, build_signature_base, repeats_an_identifier, ComponentResolver,
+    ascii_bytes, build_authority, build_signature_base, repeats_an_identifier, BaseFailure,
+    ComponentResolver,
 };
 use crate::signature_input::SignatureCandidate;
 use crate::structured_field::{parse_dictionary, serialize_member, Item};
@@ -539,16 +540,26 @@ impl AgentSignatureElement {
             source,
             filter: &self.filter,
         };
-        let Some(base) = build_signature_base(
+        let base = match build_signature_base(
             &candidate.covered_components,
             &candidate.signature_params,
             &resolver,
-        ) else {
-            return outcome.fail(
-                STATUS_UNVERIFIED,
-                REASON_COMPONENT_UNAVAILABLE,
-                NO_VALUE_DETAIL_NOT_SENT,
-            );
+        ) {
+            Ok(base) => base,
+            Err(BaseFailure::Unavailable) => {
+                return outcome.fail(
+                    STATUS_UNVERIFIED,
+                    REASON_COMPONENT_UNAVAILABLE,
+                    NO_VALUE_DETAIL_NOT_SENT,
+                )
+            }
+            Err(BaseFailure::TooLarge) => {
+                return outcome.fail(
+                    STATUS_UNVERIFIED,
+                    REASON_BASE_TOO_LARGE,
+                    NO_VALUE_DETAIL_NOT_SENT,
+                )
+            }
         };
         let entry = match self.cache.lookup(agent) {
             Lookup::Pending => {

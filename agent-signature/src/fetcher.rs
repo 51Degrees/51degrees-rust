@@ -38,7 +38,7 @@ use crate::constants::{
 use crate::http::{HttpClient, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
 use crate::signature_base::{
-    ascii_bytes, build_authority, build_signature_base, ComponentResolver,
+    ascii_bytes, build_authority, build_signature_base, BaseFailure, ComponentResolver,
 };
 use crate::signature_input::SignatureCandidate;
 use crate::structured_field::{parse_dictionary, BareItem, Item, Member};
@@ -482,8 +482,13 @@ fn verify_response_signature(
         &candidate.signature_params,
         &resolver,
     )
-    .ok_or_else(|| {
-        "a covered component of the response signature could not be rebuilt".to_owned()
+    .map_err(|failure| match failure {
+        BaseFailure::Unavailable => {
+            "a covered component of the response signature could not be rebuilt".to_owned()
+        }
+        BaseFailure::TooLarge => {
+            "the response signature base would hold more than 64 KB".to_owned()
+        }
     })?;
     let key = directory
         .find_key(candidate.key_id.as_deref().unwrap_or_default())
@@ -667,6 +672,6 @@ mod tests {
             &candidate.signature_params,
             &resolver,
         );
-        assert_eq!(base.as_deref(), vector["signature_base"].as_str());
+        assert_eq!(base.ok().as_deref(), vector["signature_base"].as_str());
     }
 }

@@ -30,6 +30,21 @@ use crate::structured_field::{serialize_item, Item};
 /// The name of the last line of every signature base.
 const SIGNATURE_PARAMS_NAME: &str = "@signature-params";
 
+/// The longest signature base, in bytes, the element builds. Each covered
+/// component puts the value it names on a line of its own, and identifiers
+/// made distinct by their parameters can name the same header many times. A
+/// signature whose base would be longer is not checked.
+pub(crate) const MAXIMUM_SIGNATURE_BASE_BYTES: usize = 64 * 1024;
+
+/// Why no signature base was built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BaseFailure {
+    /// A component is not a string, is listed twice, or cannot be rebuilt.
+    Unavailable,
+    /// The base would hold more than `MAXIMUM_SIGNATURE_BASE_BYTES`.
+    TooLarge,
+}
+
 /// Finds the value of one covered component.
 pub(crate) trait ComponentResolver {
     /// The value of the component named `name`, or `None` where it cannot be
@@ -54,40 +69,60 @@ pub(crate) fn repeats_an_identifier(components: &[Item]) -> bool {
 }
 
 /// Build the signature base: one line for each covered component in the
-/// order the signer listed them, then the `@signature-params` line. Returns
-/// `None` where a component is not a string, is listed twice, or cannot be
-/// rebuilt.
+/// order the signer listed them, then the `@signature-params` line. Every
+/// identifier is checked first, so a component that is not a string or is
+/// listed twice stops the signature before any value is read. The length of
+/// the base is then added up as each value is read, and nothing is built
+/// where it would pass `MAXIMUM_SIGNATURE_BASE_BYTES`.
 pub(crate) fn build_signature_base(
     components: &[Item],
     signature_params: &str,
     resolver: &dyn ComponentResolver,
-) -> Option<String> {
-    let mut text = String::new();
+) -> Result<String, BaseFailure> {
+    let mut identifiers = Vec::with_capacity(components.len());
     let mut seen = HashSet::new();
     for component in components {
         // RFC 9421 section 2.1 requires every component identifier to be a
         // string.
-        let name = component.as_string()?;
+        if component.as_string().is_none() {
+            return Err(BaseFailure::Unavailable);
+        }
         // Each identifier is written in its strict serialisation, which is
         // how a compliant signer wrote it whatever spelling the header used.
+        // Comparing the serialised identifiers catches two spellings of one
+        // identifier as well as two identical ones.
         let identifier = serialize_item(component);
-        // A component listed twice makes the base ambiguous, which RFC 9421
-        // section 2.5 forbids. Comparing the serialised identifiers catches
-        // two spellings of one identifier as well as two identical ones.
         if !seen.insert(identifier.clone()) {
-            return None;
+            return Err(BaseFailure::Unavailable);
         }
-        let value = resolver.resolve(name, component)?;
-        text.push_str(&identifier);
+        identifiers.push(identifier);
+    }
+    let params_line = format!("\"{SIGNATURE_PARAMS_NAME}\": {signature_params}");
+    let mut size = params_line.len();
+    if size > MAXIMUM_SIGNATURE_BASE_BYTES {
+        return Err(BaseFailure::TooLarge);
+    }
+    let mut values = Vec::with_capacity(components.len());
+    for (component, identifier) in components.iter().zip(&identifiers) {
+        let name = component.as_string().unwrap_or_default();
+        let value = resolver
+            .resolve(name, component)
+            .ok_or(BaseFailure::Unavailable)?;
+        size += identifier.len() + ": ".len() + value.len() + "\n".len();
+        if size > MAXIMUM_SIGNATURE_BASE_BYTES {
+            return Err(BaseFailure::TooLarge);
+        }
+        values.push(value);
+    }
+    let mut text = String::with_capacity(size);
+    for (identifier, value) in identifiers.iter().zip(&values) {
+        text.push_str(identifier);
         text.push_str(": ");
-        text.push_str(&value);
+        text.push_str(value);
         text.push('\n');
     }
-    text.push('"');
-    text.push_str(SIGNATURE_PARAMS_NAME);
-    text.push_str("\": ");
-    text.push_str(signature_params);
-    Some(text)
+    text.push_str(&params_line);
+    Ok(text)
 }
 
 /// The `@authority` value RFC 9421 section 2.2.3 describes: the host
@@ -155,7 +190,7 @@ mod tests {
 
     /// Whether a base is built for the components written `list`.
     fn builds(list: &str) -> bool {
-        build_signature_base(&components(list), "params", &AnyValue).is_some()
+        build_signature_base(&components(list), "params", &AnyValue).is_ok()
     }
 
     /// A covered component that is not a string makes the signature
@@ -208,6 +243,32 @@ mod tests {
         ] {
             assert!(!repeats_an_identifier(&components(list)), "{list}");
         }
+    }
+
+    /// Gives one value of a set length for every component.
+    struct LongValue(usize);
+
+    impl ComponentResolver for LongValue {
+        fn resolve(&self, _name: &str, _component: &Item) -> Option<String> {
+            Some("v".repeat(self.0))
+        }
+    }
+
+    /// A base of exactly 64 KB is built, and one byte more is not.
+    #[test]
+    fn a_base_over_64_kb_is_not_built() {
+        let around = r#""a": "#.len() + "\n".len() + r#""@signature-params": params"#.len();
+        let fits = MAXIMUM_SIGNATURE_BASE_BYTES - around;
+        let base = build_signature_base(&components(r#"("a")"#), "params", &LongValue(fits));
+        assert_eq!(
+            base.map(|text| text.len()),
+            Ok(MAXIMUM_SIGNATURE_BASE_BYTES)
+        );
+        assert_eq!(
+            build_signature_base(&components(r#"("a")"#), "params", &LongValue(fits + 1)),
+            Err(BaseFailure::TooLarge)
+        );
+        assert_eq!(MAXIMUM_SIGNATURE_BASE_BYTES, 65_536);
     }
 
     #[test]

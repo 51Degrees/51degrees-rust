@@ -26,7 +26,7 @@ It reports twelve properties under the element data key `agent-signature`.
 | Property | What it holds |
 | --- | --- |
 | `AgentSignature` | Absent, Invalid, Unverified, Timeout or Verified. Always has a value. |
-| `AgentSignatureReason` | Why, as one of seventeen reason codes. Always has a value. |
+| `AgentSignatureReason` | Why, as one of eighteen reason codes. Always has a value. |
 | `AgentSignatureAgent` | The `Signature-Agent` member value as the agent sent it. |
 | `AgentSignatureKeyId` | The `keyid` parameter, the thumbprint of the key. |
 | `AgentSignatureAlgorithm` | The algorithm the signature was checked with. |
