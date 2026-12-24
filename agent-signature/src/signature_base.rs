@@ -37,6 +37,22 @@ pub(crate) trait ComponentResolver {
     fn resolve(&self, name: &str, component: &Item) -> Option<String>;
 }
 
+/// Whether a list of covered components names one component identifier more
+/// than once, which RFC 9421 section 2.1 forbids, saying "each component
+/// identifier MUST occur only once". Identifiers are compared in their strict
+/// serialisation, so two spellings of one identifier are the same identifier,
+/// and identifiers whose parameters differ are not. A component that is not a
+/// string is not an identifier, so it is left for `build_signature_base` to
+/// refuse.
+/// See <https://www.rfc-editor.org/rfc/rfc9421#section-2.1>
+pub(crate) fn repeats_an_identifier(components: &[Item]) -> bool {
+    let mut seen = HashSet::new();
+    components
+        .iter()
+        .filter(|component| component.as_string().is_some())
+        .any(|component| !seen.insert(serialize_item(component)))
+}
+
 /// Build the signature base: one line for each covered component in the
 /// order the signer listed them, then the `@signature-params` line. Returns
 /// `None` where a component is not a string, is listed twice, or cannot be
@@ -171,6 +187,27 @@ mod tests {
         assert!(builds(
             r#"("@query-param";name="a" "@query-param";name="b")"#
         ));
+    }
+
+    /// RFC 9421 section 2.1 has each component identifier occur only once.
+    /// Two spellings of one identifier repeat it, and the same name with
+    /// other parameters doesn't.
+    #[test]
+    fn a_repeated_identifier_is_found() {
+        for list in [
+            r#"("@authority" "@authority")"#,
+            r#"("content-type" "@method" "content-type")"#,
+            r#"("@query-param";name="a" "@query-param";name="a")"#,
+        ] {
+            assert!(repeats_an_identifier(&components(list)), "{list}");
+        }
+        for list in [
+            r#"("@authority" "@method")"#,
+            r#"("@query-param";name="a" "@query-param";name="b")"#,
+            r#"("@method" 1 1)"#,
+        ] {
+            assert!(!repeats_an_identifier(&components(list)), "{list}");
+        }
     }
 
     #[test]

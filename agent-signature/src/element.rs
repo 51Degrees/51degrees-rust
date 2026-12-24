@@ -50,7 +50,7 @@ use crate::messages::*;
 use crate::pending::{lock, Pending};
 use crate::signature_agent::{parse_signature_agents, SignatureAgentEntry};
 use crate::signature_base::{
-    ascii_bytes, build_authority, build_signature_base, ComponentResolver,
+    ascii_bytes, build_authority, build_signature_base, repeats_an_identifier, ComponentResolver,
 };
 use crate::signature_input::SignatureCandidate;
 use crate::structured_field::{parse_dictionary, serialize_member, Item};
@@ -462,6 +462,12 @@ impl AgentSignatureElement {
         outcome.key_id = candidate.key_id.clone();
         outcome.nonce = candidate.nonce.clone();
         outcome.algorithm = candidate.algorithm.clone();
+        // A list of covered components that names one identifier twice
+        // breaks RFC 9421 section 2.1, so it is refused before anything else
+        // about the signature is read.
+        if repeats_an_identifier(&candidate.covered_components) {
+            return outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
+        }
         // A time outside the range the element can hold is not a time at
         // all. Carrying it forward as the nearest time that can be held
         // would make a created far in the future read as one long ago, which

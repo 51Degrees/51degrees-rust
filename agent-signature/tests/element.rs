@@ -396,6 +396,32 @@ fn another_tag_is_a_tag_mismatch() {
     assert_eq!(harness.client.total(), 0);
 }
 
+/// RFC 9421 section 2.1 has each component identifier occur only once, so a
+/// signature that covers `@authority` twice is Invalid with the reason
+/// Malformed. It is refused before its times or its agent are read, so a
+/// missing key id doesn't change the reason, and nothing is fetched.
+#[test]
+fn a_repeated_component_identifier_is_malformed() {
+    let harness = Harness::with_test_key();
+    for signer in [
+        Signer {
+            extra: vec![("\"@authority\"".to_owned(), "example.com".to_owned())],
+            ..Signer::default()
+        },
+        Signer {
+            extra: vec![("\"@authority\"".to_owned(), "example.com".to_owned())],
+            key_id: None,
+            ..Signer::default()
+        },
+    ] {
+        assert_eq!(
+            outcome(&harness.process_signed(&signer.sign(), &[])),
+            (STATUS_INVALID.to_owned(), REASON_MALFORMED.to_owned())
+        );
+    }
+    assert_eq!(harness.client.total(), 0);
+}
+
 #[test]
 fn a_missing_key_id_is_a_missing_parameter() {
     let harness = Harness::with_test_key();
