@@ -24,7 +24,8 @@
 //! detection's data, so it goes after device detection and outside any
 //! parallel group, as the specification's "Where the Element goes in the
 //! Pipeline" section says. The build warns where device detection comes
-//! after it in a pipeline with no parallel group.
+//! after it, reading the order the pipeline runs in, with or without a
+//! parallel group, and where the two share a group.
 
 use fiftyone_agent_signature_test_helpers as common;
 
@@ -106,7 +107,7 @@ fn element() -> Arc<dyn FlowElement> {
 /// One test, so that no other pipeline built in this binary writes a
 /// warning while it counts them.
 #[test]
-fn the_element_warns_only_where_device_detection_comes_after_it_and_no_group_is_used() {
+fn the_element_warns_where_device_detection_runs_after_it_or_beside_it() {
     static RECORDER: Recorder = Recorder;
     let _ = log::set_logger(&RECORDER);
     log::set_max_level(log::LevelFilter::Warn);
@@ -128,24 +129,60 @@ fn the_element_warns_only_where_device_detection_comes_after_it_and_no_group_is_
         .expect("device detection after the element");
     assert_eq!(device_warnings(), 1);
 
-    // Where the pipeline has a parallel group, the order its elements run in
-    // can't be told from the order they were added, so the pipeline is built
-    // and no warning is written, whichever of the three layouts it has.
+    // A group runs at its place in the order, so device detection in a group
+    // before the element gives no warning.
     Pipeline::builder()
-        .add_parallel_elements([device_detection(), element_under("other")])
+        .add_parallel_elements([device_detection(), element_under("one")])
         .add_element(element())
         .build()
         .expect("device detection in a group before the element");
+    assert_eq!(device_warnings(), 1);
+
+    // The element in a group before device detection gives one.
     Pipeline::builder()
-        .add_parallel_elements([element(), element_under("other")])
+        .add_parallel_elements([element(), element_under("one")])
         .add_element(device_detection())
         .build()
         .expect("the element in a group before device detection");
+    assert_eq!(device_warnings(), 2);
+
+    // The two in one group give one.
     Pipeline::builder()
         .add_parallel_elements([element(), device_detection()])
         .build()
         .expect("both in one group");
-    assert_eq!(device_warnings(), 1);
+    assert_eq!(device_warnings(), 3);
+
+    // Device detection in a group after the element gives one.
+    Pipeline::builder()
+        .add_element(element())
+        .add_parallel_elements([device_detection(), element_under("one")])
+        .build()
+        .expect("device detection in a group after the element");
+    assert_eq!(device_warnings(), 4);
+
+    // An unrelated group changes nothing, before or after the two.
+    Pipeline::builder()
+        .add_element(element())
+        .add_element(device_detection())
+        .add_parallel_elements([element_under("one"), element_under("two")])
+        .build()
+        .expect("device detection after the element, a group after both");
+    assert_eq!(device_warnings(), 5);
+    Pipeline::builder()
+        .add_parallel_elements([element_under("one"), element_under("two")])
+        .add_element(element())
+        .add_element(device_detection())
+        .build()
+        .expect("a group, then device detection after the element");
+    assert_eq!(device_warnings(), 6);
+    Pipeline::builder()
+        .add_parallel_elements([element_under("one"), element_under("two")])
+        .add_element(device_detection())
+        .add_element(element())
+        .build()
+        .expect("a group, then device detection before the element");
+    assert_eq!(device_warnings(), 6);
 }
 
 /// An element that adds nothing under `key`.

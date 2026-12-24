@@ -556,10 +556,11 @@ impl PipelineBuilder {
     /// [`PipelineBuilder::add_parallel_elements`]), if an element that must run
     /// last, being the usage sharing element, is anywhere but last on its own
     /// (see [`FlowElement::must_run_last`]), or the first error an element
-    /// returns from `add_pipeline`. In a pipeline with no parallel group, it
-    /// writes one warning for each element that shares data an element after
-    /// it provides (see [`FlowElement::shared_data_keys`]), because that
-    /// element then replaces the values set.
+    /// returns from `add_pipeline`. It writes one warning for each element that
+    /// shares data an element running after it provides, or one in its
+    /// parallel group provides (see [`FlowElement::shared_data_keys`]), because
+    /// that element then replaces the values set or writes them at the same
+    /// time.
     pub fn build(self) -> Result<Arc<Pipeline>> {
         if self.elements.is_empty() {
             return Err(Error::configuration(
@@ -668,25 +669,49 @@ fn check_group_data_keys(elements: &[Arc<dyn FlowElement>], steps: &[Step]) -> R
 }
 
 /// Write one warning for each element that sets values in element data an
-/// element after it provides, because that element then replaces the values
-/// set. The pipeline is still built. Where the pipeline has a parallel group,
-/// the order its elements run in can't be told from the order they were
-/// added, so no warning is written.
+/// element running after it provides, because that element then replaces the
+/// values set, and one for each that shares a parallel group with the element
+/// that provides it, because the two then write that data at the same time.
+/// The steps run in order and a group's elements run at its place, so the
+/// order is read from the steps, with or without a group. The pipeline is
+/// still built.
 fn warn_of_shared_data_added_later(elements: &[Arc<dyn FlowElement>], steps: &[Step]) {
-    if steps.iter().any(|step| matches!(step, Step::Group(_))) {
-        return;
+    // The step each element runs in.
+    let mut step_of = vec![0; elements.len()];
+    for (position, step) in steps.iter().enumerate() {
+        let range = match step {
+            Step::Element(index) => *index..*index + 1,
+            Step::Group(range) => range.clone(),
+        };
+        for index in range {
+            step_of[index] = position;
+        }
     }
-    for (position, element) in elements.iter().enumerate() {
+    for (index, element) in elements.iter().enumerate() {
         for key in element.shared_data_keys() {
-            if elements[position + 1..]
+            let providers: Vec<usize> = elements
                 .iter()
-                .any(|later| later.data_key().eq_ignore_ascii_case(key))
-            {
+                .enumerate()
+                .filter(|(other, provider)| {
+                    *other != index && provider.data_key().eq_ignore_ascii_case(key)
+                })
+                .map(|(other, _)| step_of[other])
+                .collect();
+            if providers.iter().any(|step| *step > step_of[index]) {
                 log::warn!(
                     "The element with the data key '{}' sets values in the '{key}' \
                      element data, but the element that provides that data comes \
                      after it and replaces them. Add it after the element with the \
                      data key '{key}'.",
+                    element.data_key()
+                );
+            } else if providers.contains(&step_of[index]) {
+                log::warn!(
+                    "The element with the data key '{}' sets values in the '{key}' \
+                     element data, but it is in a parallel group with the element \
+                     that provides that data, so the two write it at the same time. \
+                     Add it after the element with the data key '{key}', outside \
+                     the group.",
                     element.data_key()
                 );
             }
