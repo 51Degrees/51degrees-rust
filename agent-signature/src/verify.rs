@@ -40,6 +40,13 @@ const KEY_COORDINATE_BYTES: usize = 32;
 /// The first byte of an uncompressed elliptic curve point.
 const UNCOMPRESSED_POINT_PREFIX: u8 = 0x04;
 
+/// The longest RSA exponent, in bytes, of a key a signature is checked with.
+const MAXIMUM_RSA_EXPONENT_BYTES: usize = 4;
+
+/// The most bits an RSA exponent's value may have, so the largest value is
+/// 2^31 - 1.
+const MAXIMUM_RSA_EXPONENT_BITS: u32 = 31;
+
 /// The algorithm a signature is checked with, and whether this element
 /// checks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,9 +160,26 @@ fn verify_rsa_pss(key: &JsonWebKey, message: &[u8], signature: &[u8]) -> bool {
     let (Some(n), Some(e)) = (modulus, exponent) else {
         return false;
     };
+    if !is_usable_rsa_exponent(&e) {
+        return false;
+    }
     RsaPublicKeyComponents { n, e }
         .verify(&RSA_PSS_2048_8192_SHA512, message, signature)
         .is_ok()
+}
+
+/// Whether an RSA exponent is one to `MAXIMUM_RSA_EXPONENT_BYTES` bytes
+/// with a value from 2 to 2^31 - 1. A key with any other exponent isn't
+/// used, so a signature that names it reads Invalid with the reason
+/// SignatureMismatch.
+fn is_usable_rsa_exponent(exponent: &[u8]) -> bool {
+    if exponent.is_empty() || exponent.len() > MAXIMUM_RSA_EXPONENT_BYTES {
+        return false;
+    }
+    let value = exponent
+        .iter()
+        .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
+    (2..1u64 << MAXIMUM_RSA_EXPONENT_BITS).contains(&value)
 }
 
 /// ECDSA over P-256 with SHA-256, where the signature is r and s side by
@@ -176,4 +200,34 @@ fn verify_ecdsa(key: &JsonWebKey, message: &[u8], signature: &[u8]) -> bool {
     UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &point)
         .verify(message, signature)
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An exponent is used only where it is one to four bytes with a value
+    /// from 2 to 2^31 - 1.
+    #[test]
+    fn only_an_rsa_exponent_of_at_most_31_bits_is_used() {
+        for exponent in [
+            &[3][..],
+            &[1, 0, 1],
+            &[0x7f, 0xff, 0xff, 0xff],
+            &[0, 0, 0, 2],
+        ] {
+            assert!(is_usable_rsa_exponent(exponent), "{exponent:?}");
+        }
+        for exponent in [
+            &[][..],
+            &[0],
+            &[1],
+            &[0x80, 0, 0, 0],
+            &[0xff, 0xff, 0xff, 0xff],
+            &[0, 1, 0, 0, 1],
+            &[1, 0, 0, 0, 1],
+        ] {
+            assert!(!is_usable_rsa_exponent(exponent), "{exponent:?}");
+        }
+    }
 }
