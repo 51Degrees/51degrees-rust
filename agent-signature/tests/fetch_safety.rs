@@ -336,6 +336,43 @@ fn a_directory_tag_written_as_a_token_is_another_tag() {
     );
 }
 
+/// A directory response with only one of Signature and Signature-Input, or
+/// with headers that can't be read, carries no directory signature. It is
+/// accepted as a response with neither header is, and its keys are used.
+#[test]
+fn a_directory_response_with_incomplete_or_unreadable_signature_headers_is_accepted() {
+    let complete = signed_directory_response(str::to_owned, str::to_owned);
+    let changes: [(&str, Option<&str>); 4] = [
+        ("signature", None),
+        ("signature-input", None),
+        ("signature", Some("(")),
+        ("signature-input", Some("sig1=?1, (")),
+    ];
+    for (name, value) in changes {
+        let mut response = complete.clone();
+        response.headers = response
+            .headers
+            .into_iter()
+            .filter_map(|(header, text)| {
+                if header.eq_ignore_ascii_case(name) {
+                    value.map(|value| (header, value.to_owned()))
+                } else {
+                    Some((header, text))
+                }
+            })
+            .collect();
+        let harness = Harness::new(
+            FakeClient::default().with(DIRECTORY_URL, response),
+            |builder| builder,
+        );
+        assert_eq!(
+            outcome(&harness.process_signed(&Signer::default().sign(), &[])),
+            (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned()),
+            "{name} {value:?}"
+        );
+    }
+}
+
 /// A request signed under the label given.
 fn labelled(label: &str) -> Signer {
     Signer {

@@ -417,7 +417,9 @@ fn max_age(response: &HttpResponse) -> Option<TimeDelta> {
 /// tag, with the key in the body its `keyid` names. A response with no
 /// signature headers is accepted, because the directory draft only
 /// recommends them, and one signed under another tag says nothing about the
-/// directory.
+/// directory. A response with only one of the two headers, or with headers
+/// that can't be read, carries no directory signature, so it is accepted in
+/// the same way.
 fn verify_response_signature(
     url: &str,
     response: &HttpResponse,
@@ -426,15 +428,15 @@ fn verify_response_signature(
 ) -> Result<(), String> {
     let signature_header = response.header("signature");
     let input_header = response.header("signature-input");
-    let (signature_header, input_header) = match (signature_header, input_header) {
-        (None, None) => return Ok(()),
-        (Some(signature), Some(input)) => (signature, input),
-        _ => return Err("the response signature headers were incomplete".to_owned()),
+    let (Some(signature_header), Some(input_header)) = (signature_header, input_header) else {
+        return Ok(());
     };
-    let candidates = parse_dictionary(&input_header)
+    let Some(candidates) = parse_dictionary(&input_header)
         .zip(parse_dictionary(&signature_header))
         .and_then(|(input, signature)| SignatureCandidate::build_all(&input, &signature))
-        .ok_or_else(|| "the response signature headers could not be read".to_owned())?;
+    else {
+        return Ok(());
+    };
     let Some(candidate) = candidates
         .iter()
         .find(|candidate| candidate.tag.as_deref() == Some(TAG_DIRECTORY))
