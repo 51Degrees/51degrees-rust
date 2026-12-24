@@ -55,7 +55,7 @@ pub(crate) trait ComponentResolver {
 /// Whether a list of covered components names one component identifier more
 /// than once, which RFC 9421 section 2.1 forbids, saying "each component
 /// identifier MUST occur only once". Identifiers are compared in their strict
-/// serialisation, so two spellings of one identifier are the same identifier,
+/// serialization, so two spellings of one identifier are the same identifier,
 /// and identifiers whose parameters differ are not. A component that is not a
 /// string is not an identifier, so it is left for `build_signature_base` to
 /// refuse.
@@ -89,7 +89,7 @@ pub(crate) fn build_signature_base(
         }
         // Each identifier is written in its strict serialisation, which is
         // how a compliant signer wrote it whatever spelling the header used.
-        // Comparing the serialised identifiers catches two spellings of one
+        // Comparing the serialized identifiers catches two spellings of one
         // identifier as well as two identical ones.
         let identifier = serialize_item(component);
         if !seen.insert(identifier.clone()) {
