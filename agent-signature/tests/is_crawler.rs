@@ -338,6 +338,38 @@ fn a_signature_tagged_with_a_token_is_not_web_bot_auth() {
     assert_unchanged(&result);
 }
 
+/// One tagged pair counts whatever other members the two headers hold. The
+/// headers here also hold a member that isn't a signature, so the outcome
+/// is Invalid Malformed, and the request is still a crawler's.
+#[test]
+fn a_tagged_pair_counts_whatever_the_other_members_hold() {
+    let good = Signer::default().sign();
+    for (signature, input) in [
+        (
+            good.signature.clone(),
+            format!("{}, sig2=?1", good.signature_input),
+        ),
+        (
+            format!("{}, sig2=:AAAA:", good.signature),
+            good.signature_input.clone(),
+        ),
+        (
+            format!("{}, sig2=?1", good.signature),
+            format!("{}, sig2=(\"@authority\")", good.signature_input),
+        ),
+    ] {
+        let request = Signed {
+            signature,
+            signature_input: input,
+            signature_agent: good.signature_agent.clone(),
+        };
+        let evidence = signed(&request, &[]);
+        let result = run(&with_test_key(), &borrowed(&evidence));
+        assert_eq!(result.reason, REASON_MALFORMED);
+        assert_crawler(&result, STATUS_INVALID);
+    }
+}
+
 #[test]
 fn one_signature_header_without_the_other_is_not_web_bot_auth() {
     let signed = Signer::default().sign();

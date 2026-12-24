@@ -53,7 +53,7 @@ use crate::signature_base::{
     ascii_bytes, build_authority, build_signature_base, repeats_an_identifier, BaseFailure,
     ComponentResolver,
 };
-use crate::signature_input::SignatureCandidate;
+use crate::signature_input::{carries_web_bot_auth, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, serialize_member, Item};
 use crate::verify::{resolve_algorithm, verify};
 
@@ -377,22 +377,28 @@ impl AgentSignatureElement {
         input: Option<&str>,
     ) -> Outcome {
         let outcome = Outcome::new(NO_VALUE_DETAIL_NOT_SENT);
-        let candidates = match (signature, input) {
-            (Some(signature), Some(input)) => parse_dictionary(input)
-                .zip(parse_dictionary(signature))
-                .and_then(|(input, signature)| SignatureCandidate::build_all(&input, &signature)),
+        let headers = match (signature, input) {
+            (Some(signature), Some(input)) => {
+                parse_dictionary(input).zip(parse_dictionary(signature))
+            }
             _ => None,
         };
+        // A request carries a Web Bot Auth signature when one tagged pair is
+        // there, whatever the outcome of checking it and whatever other
+        // members the two headers hold, as the protocol draft's section 5.2
+        // has the tag mark one.
+        let web_bot_auth = headers
+            .as_ref()
+            .is_some_and(|(input, signature)| carries_web_bot_auth(input, signature));
+        let candidates = headers
+            .as_ref()
+            .and_then(|(input, signature)| SignatureCandidate::build_all(input, signature));
         let Some(candidates) = candidates else {
-            return outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
+            let mut result =
+                outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
+            result.web_bot_auth = web_bot_auth;
+            return result;
         };
-        // A request carries a Web Bot Auth signature when the two headers
-        // hold at least one signature tagged web-bot-auth, whatever the
-        // outcome of checking it, as the protocol draft's section 5.2 has
-        // the tag mark one.
-        let web_bot_auth = candidates
-            .iter()
-            .any(|candidate| candidate.tag.as_deref() == Some(TAG_WEB_BOT_AUTH));
         let mut result = self.evaluate_signatures(evidence, source, &candidates, outcome);
         result.web_bot_auth = web_bot_auth;
         result

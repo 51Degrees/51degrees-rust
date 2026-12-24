@@ -23,6 +23,7 @@
 //! Pairs each `Signature-Input` member with the `Signature` member of the
 //! same label.
 
+use crate::constants::TAG_WEB_BOT_AUTH;
 use crate::structured_field::{
     parameter, serialize_member, string_parameter, BareItem, Dictionary, Item, Member,
 };
@@ -84,6 +85,31 @@ impl SignatureCandidate {
             })
             .collect()
     }
+}
+
+/// Whether the two headers carry a Web Bot Auth signature, being a
+/// `Signature-Input` member whose value is an Inner List tagged
+/// `web-bot-auth`, with a `Signature` member of the same label whose value is
+/// a Byte Sequence. RFC 9421 section 4.1 puts the tag on the Inner List of
+/// covered components, and section 4.2 makes the signature value a Byte
+/// Sequence, so a member of any other form is no signature for its label.
+/// One such pair counts whatever other members the two headers hold.
+/// See <https://www.rfc-editor.org/rfc/rfc9421#section-4.1>
+/// and <https://www.rfc-editor.org/rfc/rfc9421#section-4.2>
+pub(crate) fn carries_web_bot_auth(input: &Dictionary, signature: &Dictionary) -> bool {
+    input.members().iter().any(|(label, member)| {
+        let Member::InnerList(_, parameters) = member else {
+            return false;
+        };
+        tag_parameter(parameters).as_deref() == Some(TAG_WEB_BOT_AUTH)
+            && matches!(
+                signature.get(label),
+                Some(Member::Item(Item {
+                    value: BareItem::Bytes(_),
+                    ..
+                }))
+            )
+    })
 }
 
 /// The `tag` parameter where it is a String. RFC 9421 section 2.3 defines
