@@ -165,6 +165,7 @@
 #![doc(test(attr(deny(warnings))))]
 #![warn(missing_docs)]
 
+mod address;
 mod builder;
 mod cache;
 mod codec;

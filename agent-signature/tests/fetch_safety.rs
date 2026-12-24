@@ -76,6 +76,26 @@ fn an_address_written_as_a_private_ip_address_is_never_fetched() {
             ";type=jwks_uri",
             "https://169.254.169.254/latest/meta-data/keys",
         ),
+        (
+            "https://198.18.0.1",
+            "",
+            "https://198.18.0.1/.well-known/http-message-signatures-directory",
+        ),
+        (
+            "https://[2001:db8::1]",
+            "",
+            "https://[2001:db8::1]/.well-known/http-message-signatures-directory",
+        ),
+        (
+            "https://224.0.0.1",
+            "",
+            "https://224.0.0.1/.well-known/http-message-signatures-directory",
+        ),
+        (
+            "https://[64:ff9b::7f00:1]",
+            "",
+            "https://[64:ff9b::7f00:1]/.well-known/http-message-signatures-directory",
+        ),
     ] {
         let harness = Harness::new(
             FakeClient::default().with(key_url, FakeResponse::directory(test_key_directory(None))),

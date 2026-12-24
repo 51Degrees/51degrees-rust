@@ -23,7 +23,7 @@
 //! Fetches key directories, agent cards and registries, checking every
 //! address before it is fetched and every response before it is used.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -31,6 +31,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use ring::digest;
 use url::{Host, Url};
 
+use crate::address::is_refused;
 use crate::constants::{
     AGENT_TYPE_CIMD, AGENT_TYPE_JWKS_URI, DIRECTORY_MEDIA_TYPE, JSON_MEDIA_TYPE,
     REGISTRY_MEDIA_TYPE, TAG_DIRECTORY,
@@ -329,17 +330,17 @@ pub(crate) fn parse_registry(text: &str) -> Vec<String> {
 }
 
 /// Whether an address may be fetched. It must be HTTPS with no user
-/// information, and a host written as an IP address must not be in a range
-/// that only appears inside a network, because a sender-chosen address in one
-/// is how a server is made to fetch its own internal services.
+/// information, and a host written as an IP address must be one the element
+/// connects to, as `address::is_refused` decides. A host name is checked
+/// when the client resolves it.
 pub(crate) fn is_safe_url(url: &str) -> bool {
     let Some(parsed) = parse_https_without_user_info(url) else {
         return false;
     };
     match parsed.host() {
         Some(Host::Domain(_)) => true,
-        Some(Host::Ipv4(address)) => !is_private_ipv4(address),
-        Some(Host::Ipv6(address)) => !is_private_ipv6(address),
+        Some(Host::Ipv4(address)) => !is_refused(IpAddr::V4(address)),
+        Some(Host::Ipv6(address)) => !is_refused(IpAddr::V6(address)),
         None => false,
     }
 }
@@ -358,34 +359,6 @@ fn parse_https_without_user_info(url: &str) -> Option<Url> {
     let parsed = Url::parse(url).ok()?;
     (parsed.scheme() == "https" && parsed.username().is_empty() && parsed.password().is_none())
         .then_some(parsed)
-}
-
-/// Loopback, private, link local, carrier grade and the unspecified address.
-fn is_private_ipv4(address: Ipv4Addr) -> bool {
-    let [first, second, ..] = address.octets();
-    address.is_unspecified()
-        || first == 10
-        || first == 127
-        || (first == 172 && (16..=31).contains(&second))
-        || (first == 192 && second == 168)
-        || (first == 169 && second == 254)
-        || (first == 100 && (64..=127).contains(&second))
-}
-
-/// Loopback, the unspecified address, link local, site local, unique local,
-/// and an IPv4 address mapped into IPv6, which is checked as the IPv4
-/// address it carries.
-fn is_private_ipv6(address: Ipv6Addr) -> bool {
-    let first = address.segments()[0];
-    if address.is_loopback() || address.is_unspecified() {
-        return true;
-    }
-    // fe80::/10 is link local, fec0::/10 is site local and fc00::/7 is held
-    // back for use inside one network.
-    if (first & 0xffc0) == 0xfe80 || (first & 0xffc0) == 0xfec0 || (first & 0xfe00) == 0xfc00 {
-        return true;
-    }
-    address.to_ipv4_mapped().is_some_and(is_private_ipv4)
 }
 
 /// Whether the response came from an address other than the one asked for.
@@ -588,6 +561,10 @@ mod tests {
             "https://agent.example/keys",
             "https://8.8.8.8/keys",
             "https://[2001:4860:4860::8888]/keys",
+            "https://192.0.0.9/keys",
+            "https://[2001:3::1]/keys",
+            "https://[64:ff9b::808:808]/keys",
+            "https://[fec0::1]/keys",
         ] {
             assert!(is_safe_url(url), "{url}");
         }
@@ -608,6 +585,18 @@ mod tests {
             "https://[fe80::1]/keys",
             "https://[fd00::1]/keys",
             "https://[::ffff:10.0.0.1]/keys",
+            "https://0.1.2.3/keys",
+            "https://198.18.0.1/keys",
+            "https://192.0.2.1/keys",
+            "https://203.0.113.1/keys",
+            "https://240.0.0.1/keys",
+            "https://255.255.255.255/keys",
+            "https://224.0.0.1/keys",
+            "https://[ff02::1]/keys",
+            "https://[2001:db8::1]/keys",
+            "https://[::127.0.0.1]/keys",
+            "https://[64:ff9b::7f00:1]/keys",
+            "https://[2002:7f00:1::]/keys",
             "not an address",
         ] {
             assert!(!is_safe_url(url), "{url}");
