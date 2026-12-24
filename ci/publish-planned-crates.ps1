@@ -87,7 +87,15 @@ if ($ready.Count -gt 0) {
         Write-Output ("Dry run, would publish $($ready.Count) crate(s) with " +
             "ci/publish-crates.sh: $($ready -join ', ')")
     } else {
-        bash (Join-Path $PSScriptRoot 'publish-crates.sh') @ready
+        # cargo works on the workspace of the folder it starts in, and
+        # common-ci's nightly publish starts in the folder above the
+        # checkout.
+        Push-Location $RepoPath
+        try {
+            bash (Join-Path $PSScriptRoot 'publish-crates.sh') @ready
+        } finally {
+            Pop-Location
+        }
     }
 }
 if ($null -ne $refuse) {
