@@ -556,7 +556,10 @@ impl PipelineBuilder {
     /// [`PipelineBuilder::add_parallel_elements`]), if an element that must run
     /// last, being the usage sharing element, is anywhere but last on its own
     /// (see [`FlowElement::must_run_last`]), or the first error an element
-    /// returns from `add_pipeline`.
+    /// returns from `add_pipeline`. In a pipeline with no parallel group, it
+    /// writes one warning for each element that shares data an element after
+    /// it provides (see [`FlowElement::shared_data_keys`]), because that
+    /// element then replaces the values set.
     pub fn build(self) -> Result<Arc<Pipeline>> {
         if self.elements.is_empty() {
             return Err(Error::configuration(
@@ -564,6 +567,7 @@ impl PipelineBuilder {
             ));
         }
         check_group_data_keys(&self.elements, &self.steps)?;
+        warn_of_shared_data_added_later(&self.elements, &self.steps);
 
         // Build the pipeline-wide evidence filter by ORing each element's
         // filter. Each element's filter is wrapped so the aggregator can query
@@ -661,6 +665,33 @@ fn check_group_data_keys(elements: &[Arc<dyn FlowElement>], steps: &[Step]) -> R
         }
     }
     Ok(())
+}
+
+/// Write one warning for each element that sets values in element data an
+/// element after it provides, because that element then replaces the values
+/// set. The pipeline is still built. Where the pipeline has a parallel group,
+/// the order its elements run in can't be told from the order they were
+/// added, so no warning is written.
+fn warn_of_shared_data_added_later(elements: &[Arc<dyn FlowElement>], steps: &[Step]) {
+    if steps.iter().any(|step| matches!(step, Step::Group(_))) {
+        return;
+    }
+    for (position, element) in elements.iter().enumerate() {
+        for key in element.shared_data_keys() {
+            if elements[position + 1..]
+                .iter()
+                .any(|later| later.data_key().eq_ignore_ascii_case(key))
+            {
+                log::warn!(
+                    "The element with the data key '{}' sets values in the '{key}' \
+                     element data, but the element that provides that data comes \
+                     after it and replaces them. Add it after the element with the \
+                     data key '{key}'.",
+                    element.data_key()
+                );
+            }
+        }
+    }
 }
 
 /// Refuse a pipeline that puts an element that must run last, being the usage

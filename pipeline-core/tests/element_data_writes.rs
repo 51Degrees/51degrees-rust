@@ -347,3 +347,17 @@ impl ElementData for Other {
         self
     }
 }
+
+/// A parallel group holding an element that shares another element's data is
+/// built.
+#[test]
+fn a_parallel_group_holding_an_element_that_shares_data_is_built() {
+    Pipeline::builder()
+        .add_element(writer("first", "1"))
+        .add_parallel_elements([
+            sharer("second", &["first"], |_| Ok(())),
+            writer("third", "3"),
+        ])
+        .build()
+        .expect("the pipeline is built");
+}
