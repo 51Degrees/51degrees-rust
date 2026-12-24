@@ -25,6 +25,9 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+/// The reason a fetch reports where its address is not connected to.
+pub(crate) const REFUSED_ADDRESS: &str = "the address may not be fetched";
+
 /// Every block the IANA IPv4 and IPv6 Special-Purpose Address Registries mark
 /// False in the Globally Reachable column, with the blocks marked N/A, or left
 /// blank, read as False too. RFC 6890 sections 2.2.2 and 2.2.3 hold the two

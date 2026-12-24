@@ -124,6 +124,11 @@ impl AgentSignatureElementBuilder {
     /// one decides whether it follows redirects, and a document that arrives
     /// from any address other than the one asked for is refused whichever
     /// they decide. The client the element makes for itself follows none.
+    ///
+    /// The element still refuses an address written as an IP address before
+    /// it calls the client. A client supplied here resolves names itself, so
+    /// it must apply the same rule to the addresses it connects to, as
+    /// `ReqwestClient` does, or send the fetches through a proxy that does.
     pub fn set_http_client(mut self, client: Arc<dyn HttpClient>) -> Self {
         self.http_client = Some(client);
         self
