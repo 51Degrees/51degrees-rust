@@ -697,3 +697,77 @@ fn a_request_waits_one_budget_across_its_signatures() {
         "the request took {took:?} with a 300 ms wait budget"
     );
 }
+
+/// A registry still being read changes no signature's status. Every
+/// signature's directory is waited for before the card, which gets only what
+/// is left of the wait budget. The first agent's directory lacks its key, and
+/// the second's answers after 100 ms.
+#[test]
+fn a_registry_still_being_read_changes_no_signature_status() {
+    let registry = "https://registry.test/cards";
+    let mut client = FakeClient::default().with(
+        registry,
+        FakeResponse {
+            delay: Duration::from_secs(4),
+            content_type: Some(REGISTRY_MEDIA_TYPE.to_owned()),
+            ..FakeResponse::directory("https://agent1.test/card\n".to_owned())
+        },
+    );
+    let mut signatures = Vec::new();
+    for i in 1..=2 {
+        let origin = format!("https://agent{i}.test");
+        let directory = FakeResponse::directory(test_key_directory(None));
+        let url = format!("{origin}{DIRECTORY_PATH}");
+        let directory = if i == 1 {
+            directory
+        } else {
+            FakeResponse {
+                delay: Duration::from_millis(100),
+                ..directory
+            }
+        };
+        client = client.with(&url, directory);
+        signatures.push(
+            Signer {
+                label: format!("sig{i}"),
+                agent: Some(origin),
+                agent_label: Some(format!("agent{i}")),
+                key_id: if i == 1 {
+                    Some("a-key-the-directory-lacks".to_owned())
+                } else {
+                    Signer::default().key_id
+                },
+                ..Signer::default()
+            }
+            .sign(),
+        );
+    }
+    let agents: Vec<String> = signatures
+        .iter()
+        .filter_map(|signed| signed.signature_agent.clone())
+        .collect();
+    let signed = Signed {
+        signature_agent: Some(agents.join(", ")),
+        ..merge(&signatures)
+    };
+    let harness = Harness::new(client, |builder| {
+        builder
+            .set_wait_budget(Duration::from_millis(600))
+            .set_registry(registry)
+    });
+    let started = Instant::now();
+    let data = harness.process_signed(&signed, &[]);
+    let took = started.elapsed();
+    assert_eq!(
+        outcome(&data),
+        (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+    );
+    assert!(
+        text_or_reason(data.agent_signature_name()).is_err(),
+        "the card name has a value though the registry wasn't read"
+    );
+    assert!(
+        took < Duration::from_millis(800),
+        "the request took {took:?} with a 600 ms wait budget"
+    );
+}

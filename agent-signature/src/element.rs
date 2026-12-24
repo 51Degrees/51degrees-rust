@@ -451,14 +451,14 @@ impl AgentSignatureElement {
                 wait_end,
             );
             if result.status == STATUS_VERIFIED {
-                return result;
+                return self.with_registry_card(result, wait_end);
             }
             if first_tagged.is_none() {
                 first_tagged = Some(result);
             }
         }
         match first_tagged {
-            Some(result) => result,
+            Some(result) => self.with_registry_card(result, wait_end),
             None => outcome.fail(
                 STATUS_INVALID,
                 REASON_TAG_MISMATCH,
@@ -605,14 +605,7 @@ impl AgentSignatureElement {
         outcome.purpose = directory.purpose.clone();
         match &entry.card {
             Some(card) => apply_card(&mut outcome, card),
-            None => {
-                if let Some(cards) = self.registry_cards(wait_end) {
-                    let card = agent.key_url.as_ref().and_then(|url| cards.get(url));
-                    if let Some(card) = card {
-                        apply_card(&mut outcome, card);
-                    }
-                }
-            }
+            None => outcome.card_key_url = agent.key_url.clone(),
         }
         let Some(key) = directory.find_key(key_id) else {
             return outcome.fail(STATUS_INVALID, REASON_UNKNOWN_KEY, NO_VALUE_DETAIL_NOT_SENT);
@@ -675,6 +668,23 @@ impl AgentSignatureElement {
     /// request that arrives before the read finishes waits for it until
     /// `wait_end`, the end of its wait budget, and then gets no card, because
     /// a card never changes whether a signature is valid.
+    /// Fill the card properties of the outcome the request reports from the
+    /// configured registries, once every signature's directory has been
+    /// waited for. It waits only for what is left of the wait budget, and
+    /// where that runs out the card properties have no value. A card never
+    /// changes the outcome's status.
+    fn with_registry_card(&self, mut outcome: Outcome, wait_end: Instant) -> Outcome {
+        let Some(key_url) = outcome.card_key_url.take() else {
+            return outcome;
+        };
+        if let Some(cards) = self.registry_cards(wait_end) {
+            if let Some(card) = cards.get(&key_url) {
+                apply_card(&mut outcome, card);
+            }
+        }
+        outcome
+    }
+
     fn registry_cards(&self, wait_end: Instant) -> Option<CardsByKeyUrl> {
         if self.settings.registries.is_empty() {
             return None;
@@ -813,6 +823,9 @@ struct Outcome {
     product_token: Option<String>,
     card_url: Option<String>,
     directory_was_read: bool,
+    /// The key address whose card the registries may give, looked for once
+    /// the request's outcome is decided.
+    card_key_url: Option<String>,
     /// The message a detail property carries when it has no value.
     missing: &'static str,
     /// Whether the request carries a Web Bot Auth signature, verified or not.
@@ -835,6 +848,7 @@ impl Outcome {
             product_token: None,
             card_url: None,
             directory_was_read: false,
+            card_key_url: None,
             missing,
             web_bot_auth: false,
         }
