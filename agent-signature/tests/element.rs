@@ -456,6 +456,37 @@ fn a_signature_base_over_64_kb_is_base_too_large() {
     );
 }
 
+/// A key written as a Token on a covered `signature` or `signature-input`
+/// component names no member, so the component can't be rebuilt. The same
+/// key as a String is rebuilt, and the base then differs from the one signed.
+#[test]
+fn a_key_written_as_a_token_on_another_header_is_component_unavailable() {
+    let harness = Harness::with_test_key();
+    for header in ["signature", "signature-input"] {
+        for (key, expected) in [
+            ("key=sig1", component_unavailable()),
+            (
+                "key=\"sig1\"",
+                (
+                    STATUS_INVALID.to_owned(),
+                    REASON_SIGNATURE_MISMATCH.to_owned(),
+                ),
+            ),
+        ] {
+            let signed = Signer {
+                extra: vec![(format!("\"{header}\";{key}"), "x".to_owned())],
+                ..Signer::default()
+            }
+            .sign();
+            assert_eq!(
+                outcome(&harness.process_signed(&signed, &[])),
+                expected,
+                "{header};{key}"
+            );
+        }
+    }
+}
+
 /// RFC 9421 section 2.3 defines the tag as a String, so `tag=web-bot-auth`
 /// written as a Token is another tag, and the signature is a TagMismatch
 /// with nothing fetched.
