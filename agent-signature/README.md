@@ -61,7 +61,8 @@ Add the element after device detection, and outside any parallel group. A
 member of a group writes only its own element data, so in a group the element
 sets no `IsCrawler`, though it still gives its own properties. The pipeline
 is still built either way, and the build writes a warning where device
-detection runs after the element.
+detection runs after the element, or where the element is a member of a
+parallel group.
 
 ## Using it
 
