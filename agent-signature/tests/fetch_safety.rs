@@ -336,19 +336,21 @@ fn a_directory_tag_written_as_a_token_is_another_tag() {
     );
 }
 
-/// A directory response with only one of Signature and Signature-Input, or
-/// with headers that can't be read, carries no directory signature. It is
-/// accepted as a response with neither header is, and its keys are used.
+/// A directory response with no readable Signature-Input carries no
+/// directory signature, so it is accepted and its keys are used. Where a
+/// readable Signature-Input has a member under the directory tag, a Signature
+/// header that is missing or can't be read is a signature that can't be
+/// checked, so the directory is unavailable.
 #[test]
-fn a_directory_response_with_incomplete_or_unreadable_signature_headers_is_accepted() {
+fn a_directory_response_follows_the_signature_header_rules() {
     let complete = signed_directory_response(str::to_owned, str::to_owned);
-    let changes: [(&str, Option<&str>); 4] = [
-        ("signature", None),
-        ("signature-input", None),
-        ("signature", Some("(")),
-        ("signature-input", Some("sig1=?1, (")),
+    let changes: [(&str, Option<&str>, bool); 4] = [
+        ("signature", None, false),
+        ("signature-input", None, true),
+        ("signature", Some("("), false),
+        ("signature-input", Some("sig1=?1, ("), true),
     ];
-    for (name, value) in changes {
+    for (name, value, used) in changes {
         let mut response = complete.clone();
         response.headers = response
             .headers
@@ -365,9 +367,14 @@ fn a_directory_response_with_incomplete_or_unreadable_signature_headers_is_accep
             FakeClient::default().with(DIRECTORY_URL, response),
             |builder| builder,
         );
+        let expected = if used {
+            (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+        } else {
+            directory_unavailable()
+        };
         assert_eq!(
             outcome(&harness.process_signed(&Signer::default().sign(), &[])),
-            (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned()),
+            expected,
             "{name} {value:?}"
         );
     }

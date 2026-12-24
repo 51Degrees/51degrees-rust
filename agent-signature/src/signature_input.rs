@@ -64,31 +64,52 @@ impl SignatureCandidate {
         input
             .members()
             .iter()
-            .map(|(label, member)| {
-                let Member::InnerList(components, parameters) = member else {
-                    return None;
-                };
-                let Some(Member::Item(Item {
-                    value: BareItem::Bytes(bytes),
-                    ..
-                })) = signature.get(label)
-                else {
-                    return None;
-                };
-                Some(SignatureCandidate {
-                    covered_components: components.clone(),
-                    signature_params: serialize_member(member),
-                    signature: bytes.clone(),
-                    created: integer_parameter(parameters, "created"),
-                    expires: integer_parameter(parameters, "expires"),
-                    key_id: string_only_parameter(parameters, "keyid").map(str::to_owned),
-                    tag: tag_parameter(parameters),
-                    nonce: string_only_parameter(parameters, "nonce").map(str::to_owned),
-                    algorithm: string_only_parameter(parameters, "alg").map(str::to_owned),
-                })
-            })
+            .map(|(label, member)| SignatureCandidate::pair(member, signature.get(label)))
             .collect()
     }
+
+    /// Pair one `Signature-Input` member with the `Signature` member of the
+    /// same label. The input must be an inner list and the signature a byte
+    /// sequence, or the pair can't be read.
+    pub(crate) fn pair(member: &Member, signature: Option<&Member>) -> Option<SignatureCandidate> {
+        let Member::InnerList(components, parameters) = member else {
+            return None;
+        };
+        let Some(Member::Item(Item {
+            value: BareItem::Bytes(bytes),
+            ..
+        })) = signature
+        else {
+            return None;
+        };
+        Some(SignatureCandidate {
+            covered_components: components.clone(),
+            signature_params: serialize_member(member),
+            signature: bytes.clone(),
+            created: integer_parameter(parameters, "created"),
+            expires: integer_parameter(parameters, "expires"),
+            key_id: string_only_parameter(parameters, "keyid").map(str::to_owned),
+            tag: tag_parameter(parameters),
+            nonce: string_only_parameter(parameters, "nonce").map(str::to_owned),
+            algorithm: string_only_parameter(parameters, "alg").map(str::to_owned),
+        })
+    }
+}
+
+/// The label and value of the first `Signature-Input` member that is an inner
+/// list tagged with `tag` as a String.
+pub(crate) fn tagged_member<'a>(input: &'a Dictionary, tag: &str) -> Option<(&'a str, &'a Member)> {
+    input
+        .members()
+        .iter()
+        .find_map(|(label, member)| match member {
+            Member::InnerList(_, parameters)
+                if tag_parameter(parameters).as_deref() == Some(tag) =>
+            {
+                Some((label.as_str(), member))
+            }
+            _ => None,
+        })
 }
 
 /// Whether the two headers carry a Web Bot Auth signature, being a

@@ -41,7 +41,7 @@ use crate::keys::{AgentCard, KeyDirectory};
 use crate::signature_base::{
     ascii_bytes, build_authority, build_signature_base, BaseFailure, ComponentResolver,
 };
-use crate::signature_input::SignatureCandidate;
+use crate::signature_input::{tagged_member, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, BareItem, Item, Member};
 use crate::verify::{resolve_algorithm, verify};
 use crate::Clock;
@@ -413,41 +413,46 @@ fn max_age(response: &HttpResponse) -> Option<TimeDelta> {
         .and_then(|seconds| TimeDelta::try_seconds(i64::from(seconds)))
 }
 
-/// Check the signature a key directory response carries under the directory
-/// tag, with the key in the body its `keyid` names. A response with no
-/// signature headers is accepted, because the directory draft only
-/// recommends them, and one signed under another tag says nothing about the
-/// directory. A response with only one of the two headers, or with headers
-/// that can't be read, carries no directory signature, so it is accepted in
-/// the same way.
+/// Check a key directory response's `Content-Digest`, and the signature it
+/// carries under the directory tag with the key in the body its `keyid`
+/// names. A readable `sha-256` digest is checked whenever the header is
+/// there. The signature is checked where a `Signature-Input` that can be read
+/// has an inner list member under the directory tag, so a response with no
+/// `Signature-Input`, one that can't be read, or one signed only under
+/// another tag is accepted, as the directory draft only recommends the
+/// signature. Under the directory tag, a `Signature` header or member that
+/// can't be read is a signature that can't be checked, so the response fails.
 fn verify_response_signature(
     url: &str,
     response: &HttpResponse,
     body: &[u8],
     directory: &KeyDirectory,
 ) -> Result<(), String> {
-    let signature_header = response.header("signature");
-    let input_header = response.header("signature-input");
-    let (Some(signature_header), Some(input_header)) = (signature_header, input_header) else {
-        return Ok(());
-    };
-    let Some(candidates) = parse_dictionary(&input_header)
-        .zip(parse_dictionary(&signature_header))
-        .and_then(|(input, signature)| SignatureCandidate::build_all(&input, &signature))
-    else {
-        return Ok(());
-    };
-    let Some(candidate) = candidates
-        .iter()
-        .find(|candidate| candidate.tag.as_deref() == Some(TAG_DIRECTORY))
-    else {
-        return Ok(());
-    };
     if let Some(digest_header) = response.header("content-digest") {
-        if !digest_matches(&digest_header, body) {
+        if digest_differs(&digest_header, body) {
             return Err("the content digest did not match the body".to_owned());
         }
     }
+    let Some(input) = response
+        .header("signature-input")
+        .and_then(|header| parse_dictionary(&header))
+    else {
+        return Ok(());
+    };
+    let Some((label, member)) = tagged_member(&input, TAG_DIRECTORY) else {
+        return Ok(());
+    };
+    let signature = response
+        .header("signature")
+        .and_then(|header| parse_dictionary(&header));
+    let candidate = SignatureCandidate::pair(
+        member,
+        signature
+            .as_ref()
+            .and_then(|signature| signature.get(label)),
+    )
+    .ok_or_else(|| "the response signature could not be read".to_owned())?;
+    let candidate = &candidate;
     let resolver = ResponseResolver {
         authority: request_authority(url),
         response,
@@ -484,10 +489,11 @@ fn verify_response_signature(
     Ok(())
 }
 
-/// Whether a `Content-Digest` header's `sha-256` member matches the body.
-/// Only SHA-256 is checked, because that is what the directory draft uses,
-/// and a digest of any other kind is not evidence against the response.
-fn digest_matches(header: &str, body: &[u8]) -> bool {
+/// Whether a `Content-Digest` header's `sha-256` member differs from the
+/// body's digest. Only SHA-256 is checked, because that is what the directory
+/// draft uses. A header or a `sha-256` member that can't be read, or a digest
+/// of any other kind, is not evidence against the response.
+fn digest_differs(header: &str, body: &[u8]) -> bool {
     let Some(dictionary) = parse_dictionary(header) else {
         return false;
     };
@@ -496,9 +502,9 @@ fn digest_matches(header: &str, body: &[u8]) -> bool {
         ..
     })) = dictionary.get(DIGEST_SHA_256)
     else {
-        return true;
+        return false;
     };
-    digest::digest(&digest::SHA256, body).as_ref() == expected.as_slice()
+    digest::digest(&digest::SHA256, body).as_ref() != expected.as_slice()
 }
 
 /// The `@authority` of the request that fetched the directory.
@@ -556,6 +562,8 @@ pub(crate) fn log_registry_failure(url: &str, reason: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::structured_field::serialize_member;
+    use base64::Engine;
 
     #[test]
     fn only_https_addresses_outside_private_ranges_may_be_fetched() {
@@ -664,5 +672,203 @@ mod tests {
             &resolver,
         );
         assert_eq!(base.ok().as_deref(), vector["signature_base"].as_str());
+    }
+    /// A response built from the published signed directory response, with
+    /// each header the edit names replaced, or left out where its value is
+    /// `None`.
+    fn vector_response(body: &str, edits: &[(&str, Option<String>)]) -> (String, HttpResponse) {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/web_bot_auth_directory_response_v1.json"
+        ))
+        .unwrap();
+        let vector = &vectors[0];
+        let url = vector["request"]["target_url"].as_str().unwrap().to_owned();
+        let mut headers: Vec<(String, String)> = vector["response"]["headers"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.to_ascii_lowercase(),
+                    value.as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        for (name, value) in edits {
+            headers.retain(|(header, _)| header != name);
+            if let Some(value) = value {
+                headers.push(((*name).to_owned(), value.clone()));
+            }
+        }
+        let response = HttpResponse {
+            status: STATUS_OK,
+            url: url.clone(),
+            headers,
+            body: body.as_bytes().to_vec(),
+        };
+        (url, response)
+    }
+
+    /// A `Signature-Input` and `Signature` pair under the directory tag, made
+    /// with the test key over the request's authority alone.
+    fn signed_over_the_authority(url: &str) -> (String, String) {
+        let input = format!(
+            "binding0=(\"@authority\";req);created=1735689600;keyid=\"{}\";\
+             alg=\"ed25519\";expires=4889289600;tag=\"{TAG_DIRECTORY}\"",
+            fiftyone_agent_signature_test_helpers::ED25519_THUMBPRINT
+        );
+        let parsed = parse_dictionary(&input).unwrap();
+        let Some(Member::InnerList(components, _)) = parsed.get("binding0") else {
+            panic!("the test Signature-Input should be an inner list");
+        };
+        let empty = HttpResponse {
+            status: STATUS_OK,
+            url: url.to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let resolver = ResponseResolver {
+            authority: request_authority(url),
+            response: &empty,
+        };
+        let base = build_signature_base(
+            components,
+            &serialize_member(parsed.get("binding0").unwrap()),
+            &resolver,
+        )
+        .unwrap();
+        let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(
+            &fiftyone_agent_signature_test_helpers::ED25519_SEED,
+        )
+        .unwrap();
+        let signature =
+            base64::engine::general_purpose::STANDARD.encode(pair.sign(base.as_bytes()));
+        (input, format!("binding0=:{signature}:"))
+    }
+
+    /// A key directory response is checked against its `Content-Digest`
+    /// whenever it carries one, and against its signature where a readable
+    /// `Signature-Input` has a member under the directory tag. A
+    /// `Signature-Input` that can't be read is no signature, so the response
+    /// is accepted. Under the directory tag, a `Signature` header or member
+    /// that can't be read fails the response. A `Content-Digest` that can't
+    /// be read is not evidence against the response.
+    #[test]
+    fn the_response_signature_and_digest_follow_their_rules() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/web_bot_auth_directory_response_v1.json"
+        ))
+        .unwrap();
+        let published = vectors[0]["response"]["body"].as_str().unwrap().to_owned();
+        let changed = published.replacen("sig", "enc", 1);
+        let input = vectors[0]["response"]["headers"]["Signature-Input"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let signature = vectors[0]["response"]["headers"]["Signature"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let url = vectors[0]["request"]["target_url"].as_str().unwrap();
+        let (good_input, good_signature) = signed_over_the_authority(url);
+        let none = None::<String>;
+        type Edits<'a> = Vec<(&'a str, Option<String>)>;
+        let cases: Vec<(&str, &str, Edits, bool)> = vec![
+            (
+                "an unreadable Signature-Input",
+                &changed,
+                vec![
+                    ("content-digest", none.clone()),
+                    ("signature-input", Some(format!("{input}, ("))),
+                ],
+                true,
+            ),
+            (
+                "Signature alone",
+                &changed,
+                vec![
+                    ("content-digest", none.clone()),
+                    ("signature-input", none.clone()),
+                ],
+                true,
+            ),
+            (
+                "a tagged Signature-Input alone",
+                &changed,
+                vec![
+                    ("content-digest", none.clone()),
+                    ("signature", none.clone()),
+                ],
+                false,
+            ),
+            (
+                "an unreadable Signature",
+                &changed,
+                vec![
+                    ("content-digest", none.clone()),
+                    ("signature", Some("(".to_owned())),
+                ],
+                false,
+            ),
+            (
+                "no Signature member for the tagged label",
+                &changed,
+                vec![
+                    ("content-digest", none.clone()),
+                    (
+                        "signature",
+                        Some(signature.replacen("binding0=", "other=", 1)),
+                    ),
+                ],
+                false,
+            ),
+            (
+                "an unreadable Signature under another tag",
+                &changed,
+                vec![
+                    ("content-digest", none.clone()),
+                    (
+                        "signature-input",
+                        Some(input.replacen(TAG_DIRECTORY, "other", 1)),
+                    ),
+                    ("signature", Some("(".to_owned())),
+                ],
+                true,
+            ),
+            (
+                "an unreadable Content-Digest under a good signature",
+                &published,
+                vec![
+                    ("content-digest", Some("(".to_owned())),
+                    ("signature-input", Some(good_input.clone())),
+                    ("signature", Some(good_signature.clone())),
+                ],
+                true,
+            ),
+            (
+                "a digest that differs with no signature",
+                &changed,
+                vec![
+                    ("signature-input", none.clone()),
+                    ("signature", none.clone()),
+                ],
+                false,
+            ),
+            (
+                "a digest that matches with no signature",
+                &published,
+                vec![
+                    ("signature-input", none.clone()),
+                    ("signature", none.clone()),
+                ],
+                true,
+            ),
+        ];
+        for (name, body, edits, accepted) in cases {
+            let (url, response) = vector_response(body, &edits);
+            let directory = KeyDirectory::parse_text(&published).unwrap();
+            let result = verify_response_signature(&url, &response, body.as_bytes(), &directory);
+            assert_eq!(result.is_ok(), accepted, "{name}: {result:?}");
+        }
     }
 }
