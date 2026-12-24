@@ -370,6 +370,115 @@ fn a_tagged_pair_counts_whatever_the_other_members_hold() {
     }
 }
 
+/// Only a `Signature-Input` member that is an Inner List is a signature
+/// input, so `sig1=?1;tag="web-bot-auth"`, a bare item, isn't tagged. An
+/// Inner List with the tag counts, and one without it doesn't.
+#[test]
+fn only_an_inner_list_tagged_web_bot_auth_counts() {
+    let good = Signer::default().sign();
+    let with_input = |input: &str| Signed {
+        signature: good.signature.clone(),
+        signature_input: input.to_owned(),
+        signature_agent: good.signature_agent.clone(),
+    };
+    let bare = signed(&with_input("sig1=?1;tag=\"web-bot-auth\""), &[]);
+    assert_unchanged(&run(&with_test_key(), &borrowed(&bare)));
+    let tagged = signed(
+        &with_input("sig1=(\"@authority\");tag=\"web-bot-auth\""),
+        &[],
+    );
+    let result = run(&with_test_key(), &borrowed(&tagged));
+    assert_crawler(&result, &result.status.clone());
+    let untagged = signed(&with_input("sig1=(\"@authority\")"), &[]);
+    assert_unchanged(&run(&with_test_key(), &borrowed(&untagged)));
+}
+
+/// A tagged signature input counts only with a `Signature` member of the
+/// same label that is a Byte Sequence, so `sig1=?1` and `sig1=abc` don't.
+#[test]
+fn a_signature_member_that_is_not_a_byte_sequence_does_not_count() {
+    let good = Signer::default().sign();
+    for signature in ["sig1=?1", "sig1=abc"] {
+        let request = Signed {
+            signature: signature.to_owned(),
+            signature_input: good.signature_input.clone(),
+            signature_agent: good.signature_agent.clone(),
+        };
+        let evidence = signed(&request, &[]);
+        assert_unchanged(&run(&with_test_key(), &borrowed(&evidence)));
+    }
+}
+
+/// A repeated covered component identifier is Invalid Malformed, and the
+/// request still carries a Web Bot Auth signature.
+#[test]
+fn a_repeated_component_identifier_still_makes_a_crawler() {
+    let signer = Signer {
+        extra: vec![("\"@authority\"".to_owned(), "example.com".to_owned())],
+        ..Signer::default()
+    };
+    let evidence = signed(&signer.sign(), &[]);
+    let result = run(&with_test_key(), &borrowed(&evidence));
+    assert_eq!(result.reason, REASON_MALFORMED);
+    assert_crawler(&result, STATUS_INVALID);
+}
+
+/// A signature base over 64 KB is Unverified BaseTooLarge, and the request
+/// still carries a Web Bot Auth signature.
+#[test]
+fn a_signature_base_over_64_kb_still_makes_a_crawler() {
+    let signer = Signer {
+        extra: (1..=3000)
+            .map(|index| (format!("\"host\";x={index}"), "example.com".to_owned()))
+            .collect(),
+        ..Signer::default()
+    };
+    let evidence = signed(&signer.sign(), &[]);
+    let result = run(&with_test_key(), &borrowed(&evidence));
+    assert_eq!(result.reason, REASON_BASE_TOO_LARGE);
+    assert_crawler(&result, STATUS_UNVERIFIED);
+}
+
+/// A `Signature-Agent` header that can't be read doesn't matter, so the
+/// request still carries a Web Bot Auth signature.
+#[test]
+fn an_unreadable_signature_agent_still_makes_a_crawler() {
+    let good = Signer::default().sign();
+    let request = Signed {
+        signature_agent: Some("(".to_owned()),
+        ..good
+    };
+    let evidence = signed(&request, &[]);
+    let result = run(&with_test_key(), &borrowed(&evidence));
+    assert_eq!(result.reason, REASON_MALFORMED);
+    assert_crawler(&result, STATUS_INVALID);
+}
+
+/// Where forwarded evidence is trusted, a signature under the `query.` keys
+/// counts.
+#[test]
+fn a_trusted_forwarded_signature_makes_a_crawler() {
+    let pipeline = pipeline(
+        FakeClient::default().with(
+            DIRECTORY_URL,
+            FakeResponse::directory(test_key_directory(None)),
+        ),
+        |builder| builder.set_trust_forwarded_evidence(true),
+    );
+    let signed = Signer::default().sign();
+    let mut evidence = vec![
+        ("query.signature", signed.signature.as_str()),
+        ("query.signature-input", signed.signature_input.as_str()),
+        ("query.host", "example.com"),
+        ("query.protocol", "https"),
+    ];
+    if let Some(agent) = &signed.signature_agent {
+        evidence.push(("query.signature-agent", agent.as_str()));
+    }
+    let result = run(&pipeline, &evidence);
+    assert_crawler(&result, STATUS_VERIFIED);
+}
+
 #[test]
 fn one_signature_header_without_the_other_is_not_web_bot_auth() {
     let signed = Signer::default().sign();
