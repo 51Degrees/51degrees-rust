@@ -25,7 +25,9 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// The reason a fetch reports where its address is not connected to.
+/// The reason the built-in client reports where its address is not connected
+/// to.
+#[cfg(feature = "reqwest-client")]
 pub(crate) const REFUSED_ADDRESS: &str = "the address may not be fetched";
 
 /// Every block the IANA IPv4 and IPv6 Special-Purpose Address Registries mark
