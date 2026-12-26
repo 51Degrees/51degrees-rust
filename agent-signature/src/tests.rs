@@ -38,7 +38,7 @@ use serde_json::Value;
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
 use crate::element::{remember_once, MAXIMUM_LOGGED_KEYS};
-use crate::fetcher::{loggable, Fetcher};
+use crate::fetcher::{loggable, Fetcher, WARNED_ADDRESSES_RESET_MINUTES};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::KeyDirectory;
 use crate::signature_agent::SignatureAgentEntry;
@@ -674,6 +674,49 @@ fn a_failed_fetch_is_a_warning_once_for_each_address_up_to_the_limit() {
         });
         let expected = (MAXIMUM_LOGGED_KEYS - 1, MAXIMUM_LOGGED_KEYS + 100);
         assert_eq!(flood, expected, "{agent_type}");
+    }
+}
+
+/// The addresses warned of are forgotten every hour. An address warned of
+/// before is then warned of again, and so is a new one after the limit was
+/// reached. An address that is not fetched is still a debug message.
+#[test]
+fn the_addresses_warned_of_are_forgotten_every_hour() {
+    let hour = WARNED_ADDRESSES_RESET_MINUTES * 60;
+    assert_eq!(hour, 3600);
+    for (change, forgotten) in [(hour - 1, false), (hour, true), (-hour, true)] {
+        let now = Arc::new(AtomicI64::new(SIGNED_AT));
+        let clock = Arc::clone(&now);
+        let fetcher = Fetcher::new(
+            Arc::new(Failing),
+            Arc::new(move || {
+                DateTime::<Utc>::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()
+            }),
+            1024,
+        );
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let level = |url: &str| {
+            let messages = logged(|| {
+                fetcher.fetch(url, AGENT_TYPE_DIRECTORY, deadline);
+            });
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            messages[0].0
+        };
+        for i in 0..MAXIMUM_LOGGED_KEYS {
+            assert_eq!(level(&format!("https://a{i}.test/")), log::Level::Warn);
+        }
+        assert_eq!(level("https://a0.test/"), log::Level::Debug);
+        assert_eq!(level("https://new.test/"), log::Level::Debug);
+        now.fetch_add(change, Ordering::SeqCst);
+        let expected = if forgotten {
+            log::Level::Warn
+        } else {
+            log::Level::Debug
+        };
+        assert_eq!(level("https://refused.test/"), log::Level::Debug);
+        assert_eq!(level("https://a0.test/"), expected, "after {change}s");
+        assert_eq!(level("https://new.test/"), expected, "after {change}s");
+        assert_eq!(level("https://a0.test/"), log::Level::Debug);
     }
 }
 
