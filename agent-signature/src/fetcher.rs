@@ -110,6 +110,8 @@ pub(crate) struct Fetcher {
     max_response_bytes: usize,
     /// The addresses whose failure was written as a warning.
     failures_logged: Mutex<HashSet<String>>,
+    /// Whether a directory that could not be read is logged here.
+    logs_failures: bool,
 }
 
 impl Fetcher {
@@ -127,6 +129,20 @@ impl Fetcher {
             ),
             max_response_bytes,
             failures_logged: Mutex::new(HashSet::new()),
+            logs_failures: true,
+        }
+    }
+
+    /// The same fetcher for the check at start up, which logs its own result,
+    /// so a failure is not logged here and its address can still be warned of.
+    pub(crate) fn for_reachability_check(&self) -> Self {
+        Fetcher {
+            client: Arc::clone(&self.client),
+            clock: Arc::clone(&self.clock),
+            user_agent: self.user_agent.clone(),
+            max_response_bytes: self.max_response_bytes,
+            failures_logged: Mutex::new(HashSet::new()),
+            logs_failures: false,
         }
     }
 
@@ -323,13 +339,15 @@ impl Fetcher {
     /// could not start, so the next request tries again.
     fn failed(&self, url: &str, failure: impl Into<HttpFailure>) -> DirectoryEntry {
         let failure = failure.into();
-        log::log!(
-            self.failure_level(url, &failure),
-            "The key directory at '{}' could not be read because {}. The request reports the \
-             Unverified status, which is not evidence against the agent.",
-            loggable(url),
-            loggable(&failure.reason)
-        );
+        if self.logs_failures {
+            log::log!(
+                self.failure_level(url, &failure),
+                "The key directory at '{}' could not be read because {}. The request reports \
+                 the Unverified status, which is not evidence against the agent.",
+                loggable(url),
+                loggable(&failure.reason)
+            );
+        }
         let HttpFailure {
             reason,
             not_started,

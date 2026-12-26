@@ -711,6 +711,40 @@ fn an_address_is_escaped_where_it_is_logged() {
     assert!(messages[0].1.contains(expected), "{messages:?}");
 }
 
+/// The check at start up logs its own result and nothing else, and a request
+/// that then names the address it could not reach still warns.
+#[test]
+fn the_reachability_check_uses_up_no_warning() {
+    let agent = "https://checked.test";
+    let url = format!("{agent}/.well-known/http-message-signatures-directory");
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let levels = || -> Vec<log::Level> {
+        let messages = MESSAGES.lock().unwrap();
+        messages
+            .iter()
+            .filter(|(_, _, message)| message.contains(&url))
+            .map(|(_, level, _)| *level)
+            .collect()
+    };
+    let client = Arc::new(Answering {
+        answer: Err("failed".into()),
+        calls: AtomicUsize::new(0),
+    });
+    let harness = Harness::new(|builder| {
+        builder
+            .set_http_client(client)
+            .set_reachability_check_url(&url)
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !levels().contains(&log::Level::Error) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(levels(), [log::Level::Error]);
+    process_unsigned(&harness.pipeline, agent, "k");
+    assert_eq!(levels(), [log::Level::Error, log::Level::Warn]);
+}
+
 /// Logged text ends before an escape that would take it past 200 characters.
 #[test]
 fn an_escape_is_never_cut_in_two() {

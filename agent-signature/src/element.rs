@@ -297,7 +297,7 @@ impl AgentSignatureElement {
         let Some(url) = self.settings.reachability_check_url.clone() else {
             return;
         };
-        let fetcher = Arc::clone(&self.fetcher);
+        let fetcher = self.fetcher.for_reachability_check();
         let disposing = Arc::clone(&self.disposing);
         let fetch_timeout = self.settings.fetch_timeout;
         let spawned = thread::Builder::new()
