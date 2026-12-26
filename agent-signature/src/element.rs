@@ -1101,6 +1101,15 @@ impl ComponentResolver for EvidenceResolver<'_> {
         if name.is_empty() || component.parameter("req").is_some() {
             return None;
         }
+        // The strict and byte sequence forms and a trailer need the value
+        // written again, which this element does not do for any component,
+        // derived or not, and whatever its other parameters are.
+        if ["sf", "bs", "tr"]
+            .iter()
+            .any(|flag| component.parameter(flag).is_some())
+        {
+            return None;
+        }
         if name.starts_with('@') {
             return self.derived(name);
         }
@@ -1118,14 +1127,6 @@ impl ComponentResolver for EvidenceResolver<'_> {
                 parse_dictionary(header)
             });
             return dictionary.as_ref()?.get(label).map(serialize_member);
-        }
-        // The strict and byte sequence forms need the header written again,
-        // which this element does not do.
-        if ["sf", "bs", "tr"]
-            .iter()
-            .any(|flag| component.parameter(flag).is_some())
-        {
-            return None;
         }
         Some(trim_white_space(header).to_owned())
     }

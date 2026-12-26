@@ -801,6 +801,45 @@ fn a_shared_secret_key_is_an_unsupported_algorithm() {
     );
 }
 
+/// A component carrying `sf`, `bs`, or `tr` can't be rebuilt, whether it is a
+/// derived component, a header, or a named member of one. Each request is
+/// signed over the value the component has without the parameter, and the same
+/// request with a component that has none of them is verified.
+#[test]
+fn a_component_with_sf_bs_or_tr_cannot_be_rebuilt() {
+    let member = format!("\"{AGENT}\"");
+    for (component, value) in [
+        ("\"@authority\"", "example.com"),
+        ("\"@scheme\"", "https"),
+        ("\"@method\"", "GET"),
+        ("\"@path\"", "/articles/rust"),
+        ("\"@query\"", "?"),
+        ("\"@target-uri\"", "https://example.com/articles/rust"),
+        ("\"protocol\"", "https"),
+        ("\"signature-agent\";key=\"agent1\"", member.as_str()),
+    ] {
+        for (parameter, expected) in [
+            (";x", (STATUS_VERIFIED, REASON_VERIFIED)),
+            (";sf", (STATUS_UNVERIFIED, REASON_COMPONENT_UNAVAILABLE)),
+            (";bs", (STATUS_UNVERIFIED, REASON_COMPONENT_UNAVAILABLE)),
+            (";tr", (STATUS_UNVERIFIED, REASON_COMPONENT_UNAVAILABLE)),
+        ] {
+            let identifier = format!("{component}{parameter}");
+            let signed = Signer {
+                extra: vec![(identifier.clone(), value.to_owned())],
+                ..Signer::default()
+            }
+            .sign();
+            let data = Harness::with_test_key().process_signed(&signed, &REQUEST_LINE);
+            assert_eq!(
+                outcome(&data),
+                (expected.0.to_owned(), expected.1.to_owned()),
+                "{identifier}"
+            );
+        }
+    }
+}
+
 /// Spaces and tabs around a covered value are not part of it, and any other
 /// white space is, so a no-break space leaves a signature made without it
 /// Invalid.
