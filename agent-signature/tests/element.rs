@@ -964,9 +964,65 @@ fn a_host_of_only_white_space_gives_no_authority() {
     }
 }
 
+/// A covered value that holds a character outside ASCII can't be rebuilt. Each
+/// request is signed over the value with a question mark for the character, or
+/// with the ASCII letter the character has as its lower case.
+#[test]
+fn a_covered_value_outside_ascii_cannot_be_rebuilt() {
+    let covers = |component: &str, value: &str| Signer {
+        extra: vec![(component.to_owned(), value.to_owned())],
+        ..Signer::default()
+    };
+    let host = |host: &str| Signer {
+        host: host.to_owned(),
+        ..Signer::default()
+    };
+    for (key, received, signer) in [
+        ("header.host", "caf\u{e9}.example", host("caf?.example")),
+        // The Kelvin sign, whose lower case is the letter k.
+        ("header.host", "\u{212a}.example", host("k.example")),
+        (
+            "header.protocol",
+            "https\u{e9}",
+            covers("\"@scheme\"", "https?"),
+        ),
+        (
+            "header.protocol",
+            "https\u{e9}",
+            covers("\"protocol\"", "https?"),
+        ),
+        (
+            "server.request-path",
+            "/caf\u{e9}",
+            covers("\"@path\"", "/caf?"),
+        ),
+        (
+            "server.request-query",
+            "caf\u{e9}",
+            covers("\"@query\"", "?caf?"),
+        ),
+        (
+            "server.request-method",
+            "G\u{c9}T",
+            covers("\"@method\"", "G?T"),
+        ),
+    ] {
+        let signed = signer.sign();
+        let mut evidence = signed_evidence(&signed);
+        evidence.retain(|(held, _)| *held != key);
+        evidence.push((key, received));
+        assert_eq!(
+            outcome(&Harness::with_test_key().process(&evidence)),
+            component_unavailable(),
+            "{key} {received:?} for {:?}",
+            signer.extra
+        );
+    }
+}
+
 /// Spaces and tabs around a covered value are not part of it, and any other
-/// white space is, so a no-break space leaves a signature made without it
-/// Invalid.
+/// white space is, so a vertical tab leaves a signature made without it
+/// Invalid. A no-break space isn't ASCII, so the value can't be rebuilt.
 #[test]
 fn only_spaces_and_tabs_are_trimmed_from_a_covered_value() {
     let scheme_signer = Signer {
@@ -983,8 +1039,12 @@ fn only_spaces_and_tabs_are_trimmed_from_a_covered_value() {
         for (received, expected) in [
             (format!(" \t{value}\t "), (STATUS_VERIFIED, REASON_VERIFIED)),
             (
-                format!("{value}\u{a0}"),
+                format!("{value}\u{b}"),
                 (STATUS_INVALID, REASON_SIGNATURE_MISMATCH),
+            ),
+            (
+                format!("{value}\u{a0}"),
+                (STATUS_UNVERIFIED, REASON_COMPONENT_UNAVAILABLE),
             ),
         ] {
             let mut evidence = signed_evidence(&signed);

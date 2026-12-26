@@ -39,8 +39,7 @@ use crate::constants::{
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
 use crate::signature_base::{
-    ascii_bytes, build_authority, build_signature_base, trim_white_space, BaseFailure,
-    ComponentResolver,
+    build_authority, build_signature_base, trim_white_space, BaseFailure, ComponentResolver,
 };
 use crate::signature_input::{tagged_member, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, BareItem, Item, Member};
@@ -498,13 +497,7 @@ fn verify_response_signature(
             "the response signature named a key the directory does not hold".to_owned()
         })?;
     let algorithm = resolve_algorithm(key, candidate.algorithm.as_deref());
-    if !algorithm.supported
-        || !verify(
-            &algorithm.name,
-            key,
-            &ascii_bytes(&base),
-            &candidate.signature,
-        )
+    if !algorithm.supported || !verify(&algorithm.name, key, base.as_bytes(), &candidate.signature)
     {
         return Err("the response signature did not check out".to_owned());
     }

@@ -53,8 +53,8 @@ use crate::messages::*;
 use crate::pending::{lock, Pending};
 use crate::signature_agent::{parse_signature_agents, SignatureAgentEntry};
 use crate::signature_base::{
-    ascii_bytes, build_authority, build_signature_base, repeats_an_identifier, trim_white_space,
-    BaseFailure, ComponentResolver,
+    build_authority, build_signature_base, repeats_an_identifier, trim_white_space, BaseFailure,
+    ComponentResolver,
 };
 use crate::signature_input::{carries_web_bot_auth, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, serialize_member, BareItem, Dictionary, Item};
@@ -629,12 +629,7 @@ impl AgentSignatureElement {
                 NO_VALUE_DETAIL_NOT_SENT,
             );
         }
-        if !verify(
-            &algorithm.name,
-            key,
-            &ascii_bytes(&base),
-            &candidate.signature,
-        ) {
+        if !verify(&algorithm.name, key, base.as_bytes(), &candidate.signature) {
             return outcome.fail(
                 STATUS_INVALID,
                 REASON_SIGNATURE_MISMATCH,
@@ -1039,7 +1034,7 @@ impl EvidenceResolver<'_> {
     fn scheme(&self) -> Option<String> {
         self.evidence
             .get(self.source.protocol)
-            .map(|protocol| trim_white_space(protocol).to_lowercase())
+            .map(|protocol| trim_white_space(protocol).to_ascii_lowercase())
     }
 
     fn derived(&self, name: &str) -> Option<String> {

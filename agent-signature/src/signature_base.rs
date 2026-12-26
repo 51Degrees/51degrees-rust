@@ -93,8 +93,11 @@ pub(crate) fn build_signature_base(
         if !seen.insert(identifier.clone()) {
             return Err(BaseFailure::Unavailable);
         }
+        // RFC 9421 section 2.5 has the base be ASCII, so a component whose
+        // value holds any other character can't be rebuilt.
         let value = resolver
             .resolve(name, component)
+            .filter(|value| value.is_ascii())
             .ok_or(BaseFailure::Unavailable)?;
         size += identifier.len() + ": ".len() + value.len() + "\n".len();
         if size > MAXIMUM_SIGNATURE_BASE_BYTES {
@@ -127,7 +130,7 @@ pub(crate) fn trim_white_space(value: &str) -> &str {
 /// scheme. A host in square brackets keeps them, and only a port after the
 /// closing bracket is removed.
 pub(crate) fn build_authority(host: &str, scheme: Option<&str>) -> Option<String> {
-    let authority = trim_white_space(host).to_lowercase();
+    let authority = trim_white_space(host).to_ascii_lowercase();
     if authority.is_empty() {
         return None;
     }
@@ -144,21 +147,6 @@ pub(crate) fn build_authority(host: &str, scheme: Option<&str>) -> Option<String
         Some(index) if authority[index..] == *default_port => Some(authority[..index].to_owned()),
         _ => Some(authority),
     }
-}
-
-/// The bytes a signature is checked over. RFC 9421 builds the base as ASCII,
-/// so a character outside ASCII becomes '?', as it does in the .NET
-/// packages.
-pub(crate) fn ascii_bytes(text: &str) -> Vec<u8> {
-    text.chars()
-        .map(|character| {
-            if character.is_ascii() {
-                character as u8
-            } else {
-                b'?'
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -333,5 +321,21 @@ mod tests {
             Some("[2001:db8::1]")
         );
         assert_eq!(build_authority("", None), None);
+    }
+
+    /// RFC 9421 section 2.5 has the base be ASCII, so a component whose value
+    /// isn't can't be rebuilt.
+    #[test]
+    fn a_value_outside_ascii_gives_no_base() {
+        struct Accented;
+        impl ComponentResolver for Accented {
+            fn resolve(&self, _name: &str, _component: &Item) -> Option<String> {
+                Some("caf\u{e9}".to_owned())
+            }
+        }
+        assert_eq!(
+            build_signature_base(&components(r#"("a")"#), "params", &Accented),
+            Err(BaseFailure::Unavailable)
+        );
     }
 }
