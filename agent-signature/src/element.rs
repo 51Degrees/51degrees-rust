@@ -53,8 +53,8 @@ use crate::messages::*;
 use crate::pending::{lock, Pending};
 use crate::signature_agent::{parse_signature_agents, SignatureAgentEntry};
 use crate::signature_base::{
-    build_authority, build_signature_base, repeats_an_identifier, trim_white_space, BaseFailure,
-    ComponentResolver,
+    build_authority, build_signature_base, needs_another_form, repeats_an_identifier,
+    trim_white_space, BaseFailure, ComponentResolver,
 };
 use crate::signature_input::{carries_web_bot_auth, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, serialize_member, BareItem, Dictionary, Item};
@@ -1099,13 +1099,7 @@ impl ComponentResolver for EvidenceResolver<'_> {
         if name.is_empty() || component.parameter("req").is_some() {
             return None;
         }
-        // The strict and byte sequence forms and a trailer need the value
-        // written again, which this element does not do for any component,
-        // derived or not, and whatever its other parameters are.
-        if ["sf", "bs", "tr"]
-            .iter()
-            .any(|flag| component.parameter(flag).is_some())
-        {
+        if needs_another_form(component) {
             return None;
         }
         if name.starts_with('@') {

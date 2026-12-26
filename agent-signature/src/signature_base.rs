@@ -119,6 +119,16 @@ pub(crate) fn build_signature_base(
     Ok(text)
 }
 
+/// Whether the component carries `sf`, `bs`, or `tr`. The strict and byte
+/// sequence forms and a trailer need the value written again, which this
+/// element does not do for any component, derived or not, and whatever its
+/// other parameters are.
+pub(crate) fn needs_another_form(component: &Item) -> bool {
+    ["sf", "bs", "tr"]
+        .iter()
+        .any(|flag| component.parameter(flag).is_some())
+}
+
 /// The value without the white space around it, which RFC 9110 section 5.6.3
 /// defines as spaces and tabs. Any other character is part of the value.
 pub(crate) fn trim_white_space(value: &str) -> &str {

@@ -41,7 +41,8 @@ use crate::element::remember_once;
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
 use crate::signature_base::{
-    build_authority, build_signature_base, trim_white_space, BaseFailure, ComponentResolver,
+    build_authority, build_signature_base, needs_another_form, trim_white_space, BaseFailure,
+    ComponentResolver,
 };
 use crate::signature_input::{tagged_member, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, BareItem, Item, Member};
@@ -565,6 +566,9 @@ struct ResponseResolver<'a> {
 
 impl ComponentResolver for ResponseResolver<'_> {
     fn resolve(&self, name: &str, component: &Item) -> Option<String> {
+        if needs_another_form(component) {
+            return None;
+        }
         if name == "@authority" {
             // The directory draft has the response signature cover the
             // authority of the request, written with ';req'.
@@ -624,7 +628,6 @@ pub(crate) fn log_registry_failure(url: &str, reason: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structured_field::serialize_member;
     use base64::Engine;
 
     #[test]
@@ -774,38 +777,78 @@ mod tests {
     /// A `Signature-Input` and `Signature` pair under the directory tag, made
     /// with the test key over the request's authority alone.
     fn signed_over_the_authority(url: &str) -> (String, String) {
-        let input = format!(
-            "binding0=(\"@authority\";req);created=1735689600;keyid=\"{}\";\
-             alg=\"ed25519\";expires=4889289600;tag=\"{TAG_DIRECTORY}\"",
+        let authority = request_authority(url).unwrap();
+        signed_over(&[("\"@authority\";req", &authority)])
+    }
+
+    /// The same pair over components given as their identifier and value.
+    fn signed_over(components: &[(&str, &str)]) -> (String, String) {
+        let identifiers: Vec<&str> = components.iter().map(|(name, _)| *name).collect();
+        let params = format!(
+            "({});created=1735689600;keyid=\"{}\";alg=\"ed25519\";expires=4889289600;\
+             tag=\"{TAG_DIRECTORY}\"",
+            identifiers.join(" "),
             fiftyone_agent_signature_test_helpers::ED25519_THUMBPRINT
         );
-        let parsed = parse_dictionary(&input).unwrap();
-        let Some(Member::InnerList(components, _)) = parsed.get("binding0") else {
-            panic!("the test Signature-Input should be an inner list");
-        };
-        let empty = HttpResponse {
-            status: STATUS_OK,
-            url: url.to_owned(),
-            headers: Vec::new(),
-            body: Vec::new(),
-        };
-        let resolver = ResponseResolver {
-            authority: request_authority(url),
-            response: &empty,
-        };
-        let base = build_signature_base(
-            components,
-            &serialize_member(parsed.get("binding0").unwrap()),
-            &resolver,
-        )
-        .unwrap();
+        let mut base = String::new();
+        for (identifier, value) in components {
+            base.push_str(&format!("{identifier}: {value}\n"));
+        }
+        base.push_str(&format!("\"@signature-params\": {params}"));
         let pair = ring::signature::Ed25519KeyPair::from_seed_unchecked(
             &fiftyone_agent_signature_test_helpers::ED25519_SEED,
         )
         .unwrap();
         let signature =
             base64::engine::general_purpose::STANDARD.encode(pair.sign(base.as_bytes()));
-        (input, format!("binding0=:{signature}:"))
+        (
+            format!("binding0={params}"),
+            format!("binding0=:{signature}:"),
+        )
+    }
+
+    /// Checks a response signed over `component` and the authority, where the
+    /// component's value is the header as sent.
+    fn check_signed_over(component: &str, value: &str) -> Result<(), String> {
+        let (url, _) = vector_response("", &[]);
+        let authority = request_authority(&url).unwrap();
+        let (input, signature) =
+            signed_over(&[("\"@authority\";req;x", &authority), (component, value)]);
+        let (url, response) = vector_response(
+            "",
+            &[
+                ("content-digest", None),
+                ("x-test", Some("a=1, b=2".to_owned())),
+                ("signature-input", Some(input)),
+                ("signature", Some(signature)),
+            ],
+        );
+        let directory = KeyDirectory::parse_text(
+            &fiftyone_agent_signature_test_helpers::test_key_directory(None),
+        )
+        .unwrap();
+        verify_response_signature(&url, &response, b"", &directory)
+    }
+
+    /// A component of a directory response's signature carrying `sf`, `bs`,
+    /// or `tr` can't be rebuilt, though the response is signed over the value
+    /// the component has without the parameter.
+    #[test]
+    fn a_response_component_with_sf_bs_or_tr_cannot_be_rebuilt() {
+        let (url, _) = vector_response("", &[]);
+        let authority = request_authority(&url).unwrap();
+        for (component, value) in [
+            ("\"@authority\";req", authority.as_str()),
+            ("\"x-test\"", "a=1, b=2"),
+        ] {
+            for (parameter, accepted) in
+                [("", true), (";sf", false), (";bs", false), (";tr", false)]
+            {
+                let identifier = format!("{component}{parameter}");
+                let result = check_signed_over(&identifier, value);
+                assert_eq!(result.is_ok(), accepted, "{identifier}: {result:?}");
+            }
+        }
     }
 
     /// A key directory response is checked against its `Content-Digest`

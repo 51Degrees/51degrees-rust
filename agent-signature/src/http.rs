@@ -65,7 +65,9 @@ pub struct HttpResponse {
     /// redirects, and so is a response whose address is empty or cannot be
     /// read, so a client must fill this in.
     pub url: String,
-    /// The response headers as `(name, value)` pairs.
+    /// The response headers as `(name, value)` pairs. A value that isn't
+    /// ASCII is given too, as one character for each byte, so that a
+    /// signature covering it is not checked against the other lines alone.
     pub headers: Vec<(String, String)>,
     /// The body, or as much of it as the client read.
     pub body: Vec<u8>,
@@ -440,11 +442,9 @@ mod reqwest_client {
             let headers = response
                 .headers()
                 .iter()
-                .filter_map(|(name, value)| {
-                    value
-                        .to_str()
-                        .ok()
-                        .map(|value| (name.as_str().to_owned(), value.to_owned()))
+                .map(|(name, value)| {
+                    let value = value.as_bytes().iter().copied().map(char::from).collect();
+                    (name.as_str().to_owned(), value)
                 })
                 .collect();
             // One byte beyond the limit is enough to tell a body that is too
@@ -469,6 +469,7 @@ mod reqwest_client {
 
 #[cfg(all(test, feature = "reqwest-client"))]
 mod tests {
+    use std::io::{Read, Write};
     use std::net::IpAddr;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -584,6 +585,41 @@ mod tests {
         assert_eq!(direct.map(|response| response.status), Ok(200));
         answered.join().unwrap();
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    }
+
+    /// A header sent twice keeps both lines where one isn't ASCII, as one
+    /// character for each byte.
+    #[test]
+    fn a_header_line_outside_ascii_is_kept() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answered = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.extend(byte);
+            }
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\
+                      X-Test: covered\r\nX-Test: caf\xe9\r\n\r\n",
+                )
+                .unwrap();
+        });
+        let response = ReqwestClient::new().unwrap().get(&HttpRequest {
+            url: &format!("http://127.0.0.1:{port}/keys"),
+            accept: "application/json",
+            user_agent: "test",
+            timeout: Duration::from_secs(5),
+            max_response_bytes: 1024,
+        });
+        answered.join().unwrap();
+        assert_eq!(
+            response.unwrap().header("x-test").as_deref(),
+            Some("covered, caf\u{e9}")
+        );
     }
 
     /// A lookup that takes two seconds doesn't hold up another fetch the
