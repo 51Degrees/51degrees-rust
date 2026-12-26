@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use fiftyone_caching::PutCache;
 use fiftyone_pipeline_core::constants::EVIDENCE_HTTP_REQUEST_KEY;
-use fiftyone_pipeline_core::redact::{hide_with, mask, redact, redact_with, HIDDEN};
+use fiftyone_pipeline_core::redact::{hide_with, leave_out, mask, redact, redact_with, HIDDEN};
 use fiftyone_pipeline_core::{
     Error, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, EvidencePrefix, FlowData,
     FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result, TypedKey,
@@ -1474,6 +1474,7 @@ impl CloudRequestEngine {
                     // first response after a cold start may well be this one.
                     // A live response logs its warnings as it is validated, so
                     // a cached one is logged here to match.
+                    parsed.json = hide_in_response(parsed.json, &self.secrets.hidden);
                     parsed.warnings = mask_warnings(parsed.warnings, &self.secrets);
                     log_cloud_warnings(&parsed.warnings);
                     self.add_missing_values_warning(&mut parsed);
@@ -1546,6 +1547,7 @@ impl CloudRequestEngine {
                 return Err(error);
             }
         };
+        parsed.json = hide_in_response(parsed.json, &self.secrets.hidden);
         self.add_missing_values_warning(&mut parsed);
         if transaction_sent {
             let properties = human_confidence::from_response(&parsed.json);
@@ -2437,6 +2439,69 @@ impl Secrets {
     fn clean(&self, text: &str) -> String {
         redact_with(&hide_with(text, &self.hidden), &self.masked).into_owned()
     }
+}
+
+/// The response `json` with each of `secrets`, being the License Key, left
+/// out of every string in it, at any depth and in any letter case.
+///
+/// A property's value, or the reason it has none, can be sent to the page, and
+/// [What a package never exposes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes)
+/// lets no part of a License Key go there. A response without a secret is
+/// returned as it came.
+fn hide_in_response(json: String, secrets: &[String]) -> String {
+    // Serializers escape symbols and not letters or digits, so a secret is
+    // looked for by its longest run of those before anything is parsed.
+    let runs: Vec<String> = secrets
+        .iter()
+        .filter_map(|secret| {
+            secret
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .max_by_key(|run| run.len())
+        })
+        .filter(|run| !run.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if runs.is_empty() {
+        return json;
+    }
+    let lower = json.to_ascii_lowercase();
+    if !runs.iter().any(|run| lower.contains(run.as_str())) {
+        return json;
+    }
+    let Ok(mut answer) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return json;
+    };
+    if hide_in_value(&mut answer, secrets) {
+        answer.to_string()
+    } else {
+        json
+    }
+}
+
+/// Leave `secrets` out of every string in `value`, and say whether there was
+/// one to leave out.
+fn hide_in_value(value: &mut serde_json::Value, secrets: &[String]) -> bool {
+    let mut changed = false;
+    match value {
+        serde_json::Value::Object(members) => {
+            for member in members.values_mut() {
+                changed |= hide_in_value(member, secrets);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                changed |= hide_in_value(item, secrets);
+            }
+        }
+        serde_json::Value::String(text) => {
+            if let Cow::Owned(hidden) = leave_out(text, secrets) {
+                *text = hidden;
+                changed = true;
+            }
+        }
+        _ => {}
+    }
+    changed
 }
 
 /// The credentials an engine holds, as the redaction takes them. Either key
