@@ -26,6 +26,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -523,6 +524,78 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
             assert!(!entry.is_success(), "{case}");
         }
         assert_eq!(client.calls.load(Ordering::SeqCst), calls, "{case}");
+    }
+}
+
+/// Keeps what each thread logs while the tests run.
+struct Recorder;
+
+static MESSAGES: Mutex<Vec<(ThreadId, log::Level, String)>> = Mutex::new(Vec::new());
+
+impl log::Log for Recorder {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        let message = record.args().to_string();
+        MESSAGES
+            .lock()
+            .unwrap()
+            .push((std::thread::current().id(), record.level(), message));
+    }
+
+    fn flush(&self) {}
+}
+
+/// What `run` logs on this thread.
+fn logged(run: impl FnOnce()) -> Vec<(log::Level, String)> {
+    static RECORDER: Recorder = Recorder;
+    // Another test may have set it already.
+    let _ = log::set_logger(&RECORDER);
+    log::set_max_level(log::LevelFilter::Debug);
+    let id = std::thread::current().id();
+    MESSAGES
+        .lock()
+        .unwrap()
+        .retain(|(thread, ..)| *thread != id);
+    run();
+    let messages = MESSAGES.lock().unwrap();
+    messages
+        .iter()
+        .filter(|(thread, ..)| *thread == id)
+        .map(|(_, level, message)| (*level, message.clone()))
+        .collect()
+}
+
+/// A fetcher whose client gives every request `answer`.
+fn answering_fetcher(answer: Result<HttpResponse, HttpFailure>) -> Fetcher {
+    let client = Arc::new(Answering {
+        answer,
+        calls: AtomicUsize::new(0),
+    });
+    Fetcher::new(client, Arc::new(Utc::now), 1024)
+}
+
+/// A fetch whose host name lookup could not start is logged at debug level,
+/// because every request can log one. Any other failure is a warning.
+#[test]
+fn a_fetch_whose_lookup_could_not_start_is_logged_at_debug_level() {
+    for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_CIMD] {
+        for (not_started, level) in [(true, log::Level::Debug), (false, log::Level::Warn)] {
+            let fetcher = answering_fetcher(Err(HttpFailure {
+                reason: "failed".to_owned(),
+                not_started,
+            }));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let messages = logged(|| {
+                fetcher.fetch(DIRECTORY_URL, agent_type, deadline);
+            });
+            assert!(!messages.is_empty(), "{agent_type}");
+            for (at, message) in messages {
+                assert_eq!(at, level, "{message}");
+            }
+        }
     }
 }
 
