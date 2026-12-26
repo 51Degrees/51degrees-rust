@@ -131,9 +131,8 @@ impl RequestData for Request {
     }
 }
 
-/// An engine built while the cloud was unreachable, which can be reached from
-/// now on.
-fn recovered(cloud: &Arc<Cloud>) -> Arc<CloudRequestEngine> {
+/// An engine built with the cloud as it is now, reachable or not.
+fn engine(cloud: &Arc<Cloud>) -> Arc<CloudRequestEngine> {
     let engine = CloudRequestEngine::builder()
         .resource_key("test-resource-key")
         .endpoint("https://cloud.example.test/api/v4/")
@@ -141,8 +140,15 @@ fn recovered(cloud: &Arc<Cloud>) -> Arc<CloudRequestEngine> {
         .cache(Arc::new(Kept::default()))
         .build()
         .expect("an unreachable cloud does not fail the build");
-    cloud.reachable.store(true, Ordering::SeqCst);
     Arc::new(engine)
+}
+
+/// An engine built while the cloud was unreachable, which can be reached from
+/// now on.
+fn recovered(cloud: &Arc<Cloud>) -> Arc<CloudRequestEngine> {
+    let engine = engine(cloud);
+    cloud.reachable.store(true, Ordering::SeqCst);
+    engine
 }
 
 /// A web pipeline holding the engine.
@@ -318,7 +324,11 @@ fn a_response_stored_for_no_evidence_is_not_given_to_a_web_request() {
             .process()
             .expect("a request with no evidence succeeds");
     }
-    assert_eq!(cloud.sent("user-agent"), [None], "the second is stored");
+    assert_eq!(
+        cloud.sent("user-agent"),
+        [None],
+        "the second is given the first one's stored response"
+    );
     web.process().expect("the web request succeeds");
 
     assert_eq!(cloud.sent("user-agent"), [None, Some("UA-1".to_owned())]);
@@ -407,4 +417,30 @@ fn a_sealed_result_taken_from_the_request_gives_the_two_properties() {
     assert_eq!(cloud.sent("humanconfidence"), [None]);
     let properties = human_confidence(&data).expect("the request carries a sealed result");
     assert_eq!(properties.human_confidence(), HumanConfidence::Medium);
+}
+
+#[test]
+fn a_sealed_result_only_in_the_request_gives_nothing_until_the_keys_are_known() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(engine(&cloud));
+
+    // The cloud still cannot be reached, so discovery fails again.
+    let mut data = flow_data_with_query(&pipeline, "UA-1", &[("humanconfidence", "sealed")]);
+    assert!(data.process().is_err());
+
+    assert!(human_confidence(&data).is_none());
+}
+
+#[test]
+fn an_engine_built_with_the_keys_sends_only_the_evidence() {
+    let cloud = Arc::new(Cloud::default());
+    cloud.reachable.store(true, Ordering::SeqCst);
+    let pipeline = pipeline(engine(&cloud));
+
+    let request = Evidence::builder().add("header.User-Agent", "UA-1").build();
+    let mut data =
+        pipeline.create_flow_data_with(Evidence::builder().http_request(request).build());
+    data.process().expect("the request succeeds");
+
+    assert_eq!(cloud.sent("user-agent"), [None]);
 }
