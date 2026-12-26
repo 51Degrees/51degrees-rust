@@ -372,7 +372,8 @@ impl log::Log for Recorder {
 
 /// The build writes one warning for an element that sets values in data an
 /// element running after it provides, and one for such an element in a
-/// parallel group with the providing element before it or beside it. It
+/// parallel group with the providing element before it or beside it. Either
+/// one tells an element in a group to be added outside any group. It
 /// writes none where the element runs after the providing element, in no
 /// group, or where no element provides the data. The pipeline is built in
 /// every layout. The data key is one no other test here shares, so the
@@ -386,8 +387,15 @@ fn the_build_warns_of_shared_data_the_element_cannot_set() {
     let provider = || writer("provided", "1");
     let other = || writer("other", "2");
     let sharing = || sharer("sharing", &["PROVIDED"], |_| Ok(()));
-    let later = Some("comes after it");
-    let member = Some("is a member of a parallel group");
+    let later = Some((
+        "comes after it",
+        "after the element with the data key 'PROVIDED'.",
+    ));
+    let later_member = Some(("comes after it", "'PROVIDED', outside any parallel group."));
+    let member = Some((
+        "is a member of a parallel group",
+        "'PROVIDED', outside any parallel group.",
+    ));
     let layouts = [
         (
             "the provider, then the element",
@@ -408,7 +416,7 @@ fn the_build_warns_of_shared_data_the_element_cannot_set() {
             Pipeline::builder()
                 .add_parallel_elements([sharing(), other()])
                 .add_element(provider()),
-            later,
+            later_member,
         ),
         (
             "the element, then the provider in a group",
@@ -455,8 +463,10 @@ fn the_build_warns_of_shared_data_the_element_cannot_set() {
             .cloned()
             .collect();
         match expected {
-            Some(text) => assert!(
-                written.len() == 1 && written[0].contains(text),
+            Some((reason, advice)) => assert!(
+                written.len() == 1
+                    && written[0].contains(reason)
+                    && written[0].ends_with(advice),
                 "{layout}: {written:?}"
             ),
             None => assert!(written.is_empty(), "{layout}: {written:?}"),

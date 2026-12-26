@@ -701,11 +701,17 @@ fn warn_of_shared_data_added_later(elements: &[Arc<dyn FlowElement>], steps: &[S
                 .map(|(other, _)| step_of[other])
                 .collect();
             if providers.iter().any(|step| *step > step_of[index]) {
+                // An element in a group has to leave it as well as move.
+                let outside = if in_group[index] {
+                    ", outside any parallel group"
+                } else {
+                    ""
+                };
                 log::warn!(
                     "The element with the data key '{}' sets values in the '{key}' \
                      element data, but the element that provides that data comes \
                      after it and replaces them. Add it after the element with the \
-                     data key '{key}'.",
+                     data key '{key}'{outside}.",
                     element.data_key()
                 );
             } else if in_group[index] && !providers.is_empty() {
