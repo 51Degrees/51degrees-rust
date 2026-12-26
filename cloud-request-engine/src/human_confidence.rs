@@ -195,13 +195,16 @@ pub(crate) fn errors_name_human_confidence(errors: &[String]) -> bool {
 /// lists them. A read never fails and adds no error to the flow data. A
 /// failed request is recorded once, as the engine's own error.
 pub fn human_confidence(data: &FlowData) -> Option<SealedHumanConfidence> {
-    sealed_result(data.evidence())?;
+    // Read first, because the engine can take the sealed result from the web
+    // request rather than the evidence. It keeps these only for a request
+    // that carries one.
     if let Some(sealed) = data
         .get(CloudRequestEngine::DATA_KEY)
         .and_then(|cloud| cloud.human_confidence())
     {
         return Some(sealed);
     }
+    sealed_result(data.evidence())?;
     // No Cloud Request Engine, or none whose answer is in the flow data yet,
     // so nothing redeemed it.
     Some(SealedHumanConfidence::not_redeemed(NOTHING_REDEEMS))

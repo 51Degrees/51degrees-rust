@@ -22,7 +22,8 @@
 
 //! The first web requests of a pipeline whose cloud request engine could not
 //! reach the cloud service when it was built. Their evidence is built before
-//! the accepted keys are known.
+//! the accepted keys are known. The engine sends the values it lacks and
+//! leaves it as it is.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -31,9 +32,13 @@ use std::sync::{Arc, Mutex};
 
 use fiftyone_caching::{Cache, PutCache};
 use fiftyone_cloud_request_engine::{
-    CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
+    human_confidence, CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
+    HumanConfidence,
 };
-use fiftyone_pipeline_core::{FlowData, Pipeline};
+use fiftyone_pipeline_core::{
+    Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
+    PropertyMetaData, Result as PipelineResult,
+};
 use fiftyone_pipeline_web::{build_evidence, RequestData, WebIntegrationOptions, WebPipeline};
 
 /// A cloud whose discovery requests fail until `reachable` is set, and which
@@ -62,7 +67,8 @@ impl Cloud {
 impl CloudHttpClient for Cloud {
     fn send(&self, request: &CloudHttpRequest) -> Result<CloudHttpResponse, String> {
         let body = if request.url.contains("evidencekeys") {
-            r#"["header.user-agent","query.51d_test"]"#
+            r#"["header.user-agent","header.accept-language","query.values","query.h2",
+                "query.humanconfidence"]"#
         } else if request.url.contains("accessibleproperties") {
             r#"{"Products":{}}"#
         } else {
@@ -100,13 +106,14 @@ impl PutCache<String, String> for Kept {
     }
 }
 
-/// A request from the browser with this User-Agent.
-struct Request(&'static str);
+/// A request from the browser with this User-Agent and query string.
+struct Request(&'static str, Vec<(String, String)>);
 
 impl RequestData for Request {
     fn headers(&self) -> Vec<(String, String)> {
         vec![
             ("User-Agent".to_owned(), self.0.to_owned()),
+            ("Accept-Language".to_owned(), "en-GB".to_owned()),
             ("X-Unlisted".to_owned(), "1".to_owned()),
         ]
     }
@@ -114,7 +121,7 @@ impl RequestData for Request {
         Vec::new()
     }
     fn query_params(&self) -> Vec<(String, String)> {
-        Vec::new()
+        self.1.clone()
     }
     fn client_ip(&self) -> Option<String> {
         None
@@ -143,15 +150,87 @@ fn web_pipeline(engine: Arc<CloudRequestEngine>) -> WebPipeline {
     WebPipeline::build(vec![engine], WebIntegrationOptions::default()).expect("web pipeline builds")
 }
 
+/// A pipeline holding the engine alone. With no session id to make each
+/// request its own, the engine keeps responses.
+fn pipeline(engine: Arc<CloudRequestEngine>) -> Arc<Pipeline> {
+    Pipeline::builder()
+        .add_element(engine)
+        .build()
+        .expect("pipeline builds")
+}
+
 /// A flow data with the evidence a web integration builds for a request from
 /// the browser with this User-Agent.
 fn flow_data(pipeline: &Arc<Pipeline>, user_agent: &'static str) -> FlowData {
-    let evidence = build_evidence(&Request(user_agent), pipeline.evidence_key_filter());
+    flow_data_with_query(pipeline, user_agent, &[])
+}
+
+/// As [`flow_data`], for a request with these query string parameters.
+fn flow_data_with_query(
+    pipeline: &Arc<Pipeline>,
+    user_agent: &'static str,
+    query: &[(&str, &str)],
+) -> FlowData {
+    let query = query
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    let evidence = build_evidence(&Request(user_agent, query), pipeline.evidence_key_filter());
     pipeline.create_flow_data_with(evidence)
+}
+
+/// The keys and values of the evidence as it is now.
+fn evidence(data: &FlowData) -> Vec<(String, String)> {
+    data.evidence()
+        .iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+/// Run the engine's fetch, which the blocking client finishes in one poll.
+fn fetch(engine: &CloudRequestEngine, data: &mut FlowData) {
+    let mut fetch = std::pin::pin!(engine.fetch(data));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(fetch.as_mut().poll(&mut context).is_ready());
+}
+
+/// An element that does nothing, to run beside the engine.
+#[derive(Default)]
+struct Idle(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for Idle {
+    fn process(&self, _: &mut FlowData) -> PipelineResult<()> {
+        Ok(())
+    }
+    fn data_key(&self) -> &str {
+        "idle"
+    }
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
 }
 
 #[test]
 fn the_first_request_sends_what_the_service_accepts() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(recovered(&cloud));
+
+    let mut data = flow_data(&pipeline, "UA-1");
+    let built = evidence(&data);
+    data.process().expect("the first request succeeds");
+
+    assert_eq!(cloud.sent("user-agent"), [Some("UA-1".to_owned())]);
+    // A header the service does not list is left out, as it is on every
+    // later request.
+    assert_eq!(cloud.sent("x-unlisted"), [None]);
+    assert_eq!(evidence(&data), built, "the evidence is as it was built");
+}
+
+#[test]
+fn the_first_request_of_a_web_pipeline_sends_what_the_service_accepts() {
     let cloud = Arc::new(Cloud::default());
     let web = web_pipeline(recovered(&cloud));
 
@@ -159,20 +238,57 @@ fn the_first_request_sends_what_the_service_accepts() {
     data.process().expect("process errors are suppressed");
 
     assert_eq!(cloud.sent("user-agent"), [Some("UA-1".to_owned())]);
-    // A header the service does not list is left out, as it is on every
-    // later request.
-    assert_eq!(cloud.sent("x-unlisted"), [None]);
 }
 
 #[test]
-fn a_request_built_before_another_one_recovers_sends_what_the_service_accepts() {
+fn a_fetched_first_request_sends_what_the_service_accepts() {
     let cloud = Arc::new(Cloud::default());
-    // With no session id to make each request its own, the engine keeps
-    // responses.
+    let engine = recovered(&cloud);
+    let pipeline = pipeline(engine.clone());
+
+    let mut data = flow_data(&pipeline, "UA-1");
+    let built = evidence(&data);
+    fetch(&engine, &mut data);
+
+    assert_eq!(cloud.sent("user-agent"), [Some("UA-1".to_owned())]);
+    assert_eq!(evidence(&data), built, "the evidence is as it was built");
+}
+
+#[test]
+fn an_engine_in_a_parallel_group_sends_what_the_service_accepts() {
+    let cloud = Arc::new(Cloud::default());
+    let group: [Arc<dyn FlowElement>; 2] = [recovered(&cloud), Arc::new(Idle::default())];
     let pipeline = Pipeline::builder()
-        .add_element(recovered(&cloud))
+        .add_parallel_elements(group)
         .build()
         .expect("pipeline builds");
+
+    let mut data = flow_data(&pipeline, "UA-1");
+    let built = evidence(&data);
+    data.process().expect("the first request succeeds");
+
+    assert_eq!(cloud.sent("user-agent"), [Some("UA-1".to_owned())]);
+    assert_eq!(evidence(&data), built, "the evidence is as it was built");
+}
+
+#[test]
+fn a_value_taken_from_the_request_goes_through_the_same_rules() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(recovered(&cloud));
+
+    // The service lists `query.values`, and the engine alone writes that
+    // field.
+    let mut data = flow_data_with_query(&pipeline, "UA-1", &[("values", "left-out")]);
+    data.process().expect("the first request succeeds");
+
+    assert_eq!(cloud.sent("user-agent"), [Some("UA-1".to_owned())]);
+    assert_eq!(cloud.sent("values"), [None]);
+}
+
+#[test]
+fn requests_built_before_the_keys_were_known_share_no_stored_response() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(recovered(&cloud));
 
     // Both are built before either finds the accepted keys. The second is
     // processed when they are known, and is not given the first one's stored
@@ -189,31 +305,106 @@ fn a_request_built_before_another_one_recovers_sends_what_the_service_accepts() 
 }
 
 #[test]
-fn a_fetched_first_request_sends_what_the_service_accepts() {
+fn a_response_stored_for_no_evidence_is_not_given_to_a_web_request() {
     let cloud = Arc::new(Cloud::default());
-    let engine = recovered(&cloud);
-    let web = web_pipeline(engine.clone());
+    let pipeline = pipeline(recovered(&cloud));
 
-    let mut data = flow_data(web.pipeline(), "UA-1");
-    // The blocking client finishes the future in one poll.
-    let mut fetch = std::pin::pin!(engine.fetch(&mut data));
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(fetch.as_mut().poll(&mut context).is_ready());
+    // The web request's evidence, built before the keys are known, holds
+    // none of them, as the evidence of the other two does.
+    let mut web = flow_data(&pipeline, "UA-1");
+    for _ in 0..2 {
+        let mut empty = pipeline.create_flow_data_with(Evidence::default());
+        empty
+            .process()
+            .expect("a request with no evidence succeeds");
+    }
+    assert_eq!(cloud.sent("user-agent"), [None], "the second is stored");
+    web.process().expect("the web request succeeds");
 
-    assert_eq!(cloud.sent("user-agent"), [Some("UA-1".to_owned())]);
+    assert_eq!(cloud.sent("user-agent"), [None, Some("UA-1".to_owned())]);
 }
 
 #[test]
-fn evidence_already_there_is_kept() {
+fn a_request_built_after_the_keys_are_known_is_cached() {
     let cloud = Arc::new(Cloud::default());
-    let web = web_pipeline(recovered(&cloud));
+    let pipeline = pipeline(recovered(&cloud));
 
-    let mut data = flow_data(web.pipeline(), "UA-1");
+    for user_agent in ["UA-1", "UA-2", "UA-2"] {
+        let mut data = flow_data(&pipeline, user_agent);
+        data.process().expect("the request succeeds");
+    }
+
+    assert_eq!(
+        cloud.sent("user-agent"),
+        [Some("UA-1".to_owned()), Some("UA-2".to_owned())]
+    );
+}
+
+#[test]
+fn a_visitors_transport_values_in_the_request_keep_it_out_of_the_cache() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(recovered(&cloud));
+
+    let query = [("h2", "settings")];
+    let mut first = flow_data_with_query(&pipeline, "UA-1", &query);
+    let mut second = flow_data_with_query(&pipeline, "UA-1", &query);
+    first.process().expect("the first request succeeds");
+    second.process().expect("the second request succeeds");
+
+    let settings = Some("settings".to_owned());
+    assert_eq!(cloud.sent("h2"), [settings.clone(), settings]);
+}
+
+#[test]
+fn a_value_the_evidence_lacks_is_sent_after_the_keys_are_known() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(recovered(&cloud));
+    flow_data(&pipeline, "UA-1")
+        .process()
+        .expect("the first request succeeds");
+
+    // Nothing says when evidence was built, so a listed value that is only in
+    // the web request is sent whenever the request is processed.
+    let request = Evidence::builder().add("header.User-Agent", "UA-2").build();
+    let mut data =
+        pipeline.create_flow_data_with(Evidence::builder().http_request(request).build());
+    data.process().expect("the second request succeeds");
+
+    assert_eq!(
+        cloud.sent("user-agent"),
+        [Some("UA-1".to_owned()), Some("UA-2".to_owned())]
+    );
+    assert!(data.evidence().is_empty());
+}
+
+#[test]
+fn a_value_in_the_evidence_is_sent_rather_than_the_requests() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(recovered(&cloud));
+
+    let mut data = flow_data(&pipeline, "UA-1");
     data.add_evidence("header.user-agent", "Set by the application");
-    data.process().expect("process errors are suppressed");
+    data.process().expect("the first request succeeds");
 
     assert_eq!(
         cloud.sent("user-agent"),
         [Some("Set by the application".to_owned())]
     );
+    // What the evidence lacks still comes from the request.
+    assert_eq!(cloud.sent("accept-language"), [Some("en-GB".to_owned())]);
+}
+
+#[test]
+fn a_sealed_result_taken_from_the_request_gives_the_two_properties() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(recovered(&cloud));
+
+    let query = [("humanconfidence", "sealed")];
+    let mut data = flow_data_with_query(&pipeline, "UA-1", &query);
+    data.process().expect("the first request succeeds");
+
+    // The engine has no License Key, so nothing redeems it.
+    assert_eq!(cloud.sent("humanconfidence"), [None]);
+    let properties = human_confidence(&data).expect("the request carries a sealed result");
+    assert_eq!(properties.human_confidence(), HumanConfidence::Medium);
 }
