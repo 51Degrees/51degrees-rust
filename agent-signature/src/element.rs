@@ -42,6 +42,7 @@ use fiftyone_pipeline_core::{
     PropertyMetaData, PropertyValueType, Result, TypedKey,
 };
 use fiftyone_pipeline_engines::AspectPropertyValue;
+use ring::digest::{digest, SHA256};
 
 use crate::builder::{AgentSignatureElementBuilder, Settings};
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
@@ -170,8 +171,8 @@ pub struct AgentSignatureElement {
     cache: DirectoryCache,
     absent: Arc<AgentSignatureValues>,
     cards: OnceLock<Arc<Pending<CardsByKeyUrl>>>,
-    shared_secret_keys_logged: Mutex<HashSet<String>>,
-    pending_directories_logged: Mutex<HashSet<String>>,
+    shared_secret_keys_logged: LoggedKeys,
+    pending_directories_logged: LoggedKeys,
     disposing: Arc<AtomicBool>,
 }
 
@@ -1145,11 +1146,15 @@ fn accepted_evidence(trust_forwarded: bool) -> EvidenceKeyFilterWhitelist {
     EvidenceKeyFilterWhitelist::with_orders(keys.into_iter().map(|key| (key, EVIDENCE_ORDER)))
 }
 
+/// The key ids or addresses a warning was written for, each as its SHA-256
+/// digest, so a long one takes no more memory than a short one.
+pub(crate) type LoggedKeys = Mutex<HashSet<Vec<u8>>>;
+
 /// Remember `key` in `set`, returning true the first time and false
 /// afterwards, or once the set holds as many as it is allowed to.
-pub(crate) fn remember_once(set: &Mutex<HashSet<String>>, key: &str) -> bool {
+pub(crate) fn remember_once(set: &LoggedKeys, key: &str) -> bool {
     let mut set = lock(set);
-    set.len() < MAXIMUM_LOGGED_KEYS && set.insert(key.to_owned())
+    set.len() < MAXIMUM_LOGGED_KEYS && set.insert(digest(&SHA256, key.as_bytes()).as_ref().to_vec())
 }
 
 /// A signature time, or `None` where it names a time outside the years 1 to

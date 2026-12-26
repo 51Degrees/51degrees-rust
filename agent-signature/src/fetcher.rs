@@ -37,7 +37,7 @@ use crate::constants::{
     AGENT_TYPE_CIMD, AGENT_TYPE_JWKS_URI, DIRECTORY_MEDIA_TYPE, JSON_MEDIA_TYPE,
     REGISTRY_MEDIA_TYPE, TAG_DIRECTORY,
 };
-use crate::element::remember_once;
+use crate::element::{remember_once, LoggedKeys};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
 use crate::signature_base::{
@@ -109,7 +109,7 @@ pub(crate) struct Fetcher {
     user_agent: String,
     max_response_bytes: usize,
     /// The addresses whose failure was written as a warning.
-    failures_logged: Mutex<HashSet<String>>,
+    failures_logged: LoggedKeys,
     /// Whether a directory that could not be read is logged here.
     logs_failures: bool,
 }

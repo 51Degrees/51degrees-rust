@@ -37,7 +37,7 @@ use serde_json::Value;
 
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
-use crate::element::MAXIMUM_LOGGED_KEYS;
+use crate::element::{remember_once, MAXIMUM_LOGGED_KEYS};
 use crate::fetcher::{loggable, Fetcher};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::KeyDirectory;
@@ -842,6 +842,19 @@ fn the_reachability_check_uses_up_no_warning() {
     assert_eq!(levels(), [log::Level::Error]);
     process_unsigned(&harness.pipeline, agent, "k");
     assert_eq!(levels(), [log::Level::Error, log::Level::Warn]);
+}
+
+/// An address a warning was written for is remembered as its digest, however
+/// long it is, and two that differ only at their ends are two addresses.
+#[test]
+fn a_logged_address_is_remembered_as_its_digest() {
+    let set = Mutex::default();
+    let long = "a".repeat(100_000);
+    assert!(remember_once(&set, &long));
+    assert!(remember_once(&set, &format!("{long}b")));
+    assert!(!remember_once(&set, &long));
+    let lengths: Vec<usize> = set.lock().unwrap().iter().map(|key| key.len()).collect();
+    assert_eq!(lengths, [32, 32]);
 }
 
 /// The check at start up escapes and shortens the reason it logs.
