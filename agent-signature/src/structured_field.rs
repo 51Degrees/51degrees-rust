@@ -29,6 +29,7 @@
 //! and refuses any other byte.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use crate::codec;
 
@@ -127,12 +128,25 @@ impl Dictionary {
     /// Add a member. RFC 8941 section 4.2.2 step 5 overwrites a repeated key
     /// in its original position.
     fn add(&mut self, key: String, member: Member) {
-        match self.index.get(&key) {
-            Some(&position) => self.members[position].1 = member,
-            None => {
-                self.index.insert(key.clone(), self.members.len());
-                self.members.push((key, member));
-            }
+        add_in_order(&mut self.members, &mut self.index, key, member);
+    }
+}
+
+/// Add a value to `entries`, or where the key is already there, give that
+/// entry the value and leave it in its place. `index` holds the position of
+/// each key, so the key is found in one lookup and not by a search through
+/// the entries before it.
+fn add_in_order<K: Clone + Eq + Hash, V>(
+    entries: &mut Vec<(K, V)>,
+    index: &mut HashMap<K, usize>,
+    key: K,
+    value: V,
+) {
+    match index.get(&key) {
+        Some(&position) => entries[position].1 = value,
+        None => {
+            index.insert(key.clone(), entries.len());
+            entries.push((key, value));
         }
     }
 }
@@ -406,13 +420,7 @@ impl<'a> Parser<'a> {
             }
             // RFC 8941 section 4.2.3.2 step 7 overwrites a repeated parameter
             // in its original position, so the last one written wins.
-            match positions.get(&name) {
-                Some(&position) => parameters[position].1 = value,
-                None => {
-                    positions.insert(name.clone(), parameters.len());
-                    parameters.push((name, value));
-                }
-            }
+            add_in_order(&mut parameters, &mut positions, name, value);
         }
         Some(parameters)
     }
@@ -617,43 +625,57 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::cell::Cell;
+    use std::hash::Hasher;
 
-    /// The fastest of three readings of `text`.
-    fn fastest_reading(text: &str) -> Duration {
-        (0..3)
-            .map(|_| {
-                let start = Instant::now();
-                assert!(parse_dictionary(text).is_some());
-                start.elapsed()
-            })
-            .min()
-            .unwrap()
+    thread_local! {
+        /// How many times this thread compared two `Counted` keys.
+        static COMPARISONS: Cell<usize> = const { Cell::new(0) };
     }
 
-    /// Reading a header takes time in proportion to its length. Four times
-    /// as many members, or parameters, take well under sixteen times as long,
-    /// which is how a search through every earlier one grows.
-    #[test]
-    fn reading_a_header_grows_linearly() {
-        let members = |count: usize| {
-            (0..count)
-                .map(|index| format!("m{index}=1"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        let parameters = |count: usize| {
-            let list: String = (0..count).map(|index| format!(";p{index}=1")).collect();
-            format!("m=1{list}")
-        };
-        for make in [&members as &dyn Fn(usize) -> String, &parameters] {
-            let small = fastest_reading(&make(4_000));
-            let large = fastest_reading(&make(16_000));
-            assert!(
-                large < small * 8,
-                "{small:?} for 4,000, then {large:?} for 16,000"
-            );
+    /// A key that counts how often it is compared with another.
+    #[derive(Clone)]
+    struct Counted(usize);
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARISONS.with(|count| count.set(count.get() + 1));
+            self.0 == other.0
         }
+    }
+
+    impl Eq for Counted {}
+
+    impl Hash for Counted {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
+    /// The members of a dictionary and the parameters of an item are added
+    /// in time in proportion to their number. Adding 4,000 different keys
+    /// and then each of them again compares keys fewer than 16,000 times,
+    /// where a search through the keys already added compares millions.
+    #[test]
+    fn adding_a_key_does_not_search_the_keys_before_it() {
+        const KEYS: usize = 4_000;
+        let mut entries = Vec::new();
+        let mut index = HashMap::new();
+        for value in [1, 2] {
+            for key in 0..KEYS {
+                add_in_order(&mut entries, &mut index, Counted(key), value);
+            }
+        }
+        let comparisons = COMPARISONS.with(Cell::get);
+        assert_eq!(entries.len(), KEYS);
+        assert!(entries
+            .iter()
+            .enumerate()
+            .all(|(position, (key, value))| key.0 == position && *value == 2));
+        assert!(
+            comparisons < 4 * KEYS,
+            "{comparisons} comparisons for {KEYS} keys"
+        );
     }
 
     #[test]
