@@ -388,7 +388,8 @@ fn only_an_inner_list_tagged_web_bot_auth_counts() {
         &[],
     );
     let result = run(&with_test_key(), &borrowed(&tagged));
-    assert_crawler(&result, &result.status.clone());
+    assert_eq!(result.reason, REASON_MISSING_PARAMETER);
+    assert_crawler(&result, STATUS_INVALID);
     let untagged = signed(&with_input("sig1=(\"@authority\")"), &[]);
     assert_unchanged(&run(&with_test_key(), &borrowed(&untagged)));
 }
