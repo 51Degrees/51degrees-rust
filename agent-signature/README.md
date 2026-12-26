@@ -178,9 +178,11 @@ your own refuses is logged as a warning, because the element cannot tell why
 that client failed. A client that never returns is not stopped, and each hour's
 first Timeout for that directory is logged as a warning. The cards that
 registries list are held to the same rule and limit, counted apart from the
-cards that requests name. The warning of a shared secret, once an hour for each
-key id, and the one of a first Timeout, once an hour for each directory, have
-the same limit.
+cards that requests name. A warning at the end of each registry read says how
+many of its cards could not be read, where any could not, and a line whose
+address is not one to fetch is not counted as a card. The warning of a shared
+secret, once an hour for each key id, and the one of a first Timeout, once an
+hour for each directory, have the same limit.
 
 Where registries of agent cards are configured, each must be HTTPS with no
 user information, and they are read once for the life of the element. A

@@ -957,8 +957,9 @@ fn apply_card(outcome: &mut Outcome, card: &AgentCard) {
 }
 
 /// Read every configured registry and the cards it lists, one after another,
-/// all within one fetch timeout.
-fn load_cards(
+/// all within one fetch timeout. A warning after each registry says how many of
+/// its cards could not be read, those left when the timeout ran out included.
+pub(crate) fn load_cards(
     fetcher: &Fetcher,
     registries: &[String],
     fetch_timeout: Duration,
@@ -969,16 +970,28 @@ fn load_cards(
         if Instant::now() >= deadline {
             break;
         }
-        for card_url in fetcher.fetch_registry(registry, deadline) {
-            if Instant::now() >= deadline {
-                break;
-            }
-            let Some(card) = fetcher.fetch_card(&card_url, deadline) else {
+        let listed = fetcher.fetch_registry(registry, deadline);
+        let mut unread = 0;
+        for card_url in &listed {
+            let card = if Instant::now() < deadline {
+                fetcher.fetch_card(card_url, deadline)
+            } else {
+                None
+            };
+            let Some(card) = card else {
+                unread += 1;
                 continue;
             };
             if let Some(jwks_uri) = card.jwks_uri.clone().filter(|uri| !uri.is_empty()) {
                 cards.insert(jwks_uri, card);
             }
+        }
+        if unread > 0 {
+            log::warn!(
+                "{unread} of the {} agent cards in the registry at '{}' could not be read.",
+                listed.len(),
+                loggable(registry)
+            );
         }
     }
     cards

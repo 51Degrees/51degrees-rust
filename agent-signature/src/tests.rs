@@ -37,7 +37,9 @@ use serde_json::Value;
 
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
-use crate::element::{remember_once, LoggedKeys, MAXIMUM_LOGGED_KEYS, WARNINGS_RESET_MINUTES};
+use crate::element::{
+    load_cards, remember_once, LoggedKeys, MAXIMUM_LOGGED_KEYS, WARNINGS_RESET_MINUTES,
+};
 use crate::fetcher::{loggable, Fetcher};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::KeyDirectory;
@@ -912,6 +914,68 @@ fn a_registry_card_is_warned_of_up_to_a_limit_of_its_own() {
     assert_eq!(named("https://a0.test/"), Warn);
     assert_eq!(listed("https://a0.test/"), Warn);
     assert_eq!(listed("https://a0.test/"), Debug);
+}
+
+/// Answers a registry with `lines`, reads a card on a host named `read`, and
+/// fails every other as `Failing` does, after the time left for one named
+/// `late`.
+struct Registry {
+    lines: &'static str,
+}
+
+impl HttpClient for Registry {
+    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        self.get_or_failure(request)
+            .map_err(|failure| failure.reason)
+    }
+
+    fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
+        let body = if request.accept == REGISTRY_MEDIA_TYPE {
+            self.lines.to_owned()
+        } else if request.url.contains("//read") {
+            format!("{{\"client_id\":\"{}\"}}", request.url)
+        } else {
+            if request.url.contains("//late") {
+                std::thread::sleep(request.timeout);
+            }
+            return Failing.get_or_failure(request);
+        };
+        Ok(HttpResponse {
+            status: 200,
+            url: request.url.to_owned(),
+            headers: Vec::new(),
+            body: body.into_bytes(),
+        })
+    }
+}
+
+/// The read of a registry ends with a warning of how many cards could not be
+/// read. The lines are a comment, a blank line, an address the checks refuse
+/// as text, a card that is read, one whose name is refused, one whose lookup
+/// could not start, one that fails as the time runs out, and one left then.
+#[test]
+fn a_registry_read_ends_with_the_number_of_cards_not_read() {
+    use log::Level::{Debug, Warn};
+    let url = "https://registry.test/it's";
+    let levels_and_last = |lines, timeout| {
+        let fetcher = Fetcher::new(Arc::new(Registry { lines }), Arc::new(Utc::now), 1024);
+        let mut messages = logged(|| {
+            load_cards(&fetcher, &[url.to_owned()], timeout);
+        });
+        let levels: Vec<_> = messages.iter().map(|(level, _)| *level).collect();
+        (levels, messages.pop().map(|(_, message)| message))
+    };
+    let lines = "# cards\n\nhttps://10.0.0.1/\nhttps://read.test/\nhttps://refused.test/\n\
+                 https://busy.test/\nhttps://late.test/\nhttps://left.test/\n";
+    let (levels, last) = levels_and_last(lines, Duration::from_secs(2));
+    assert_eq!(levels, [Debug, Debug, Warn, Warn], "{last:?}");
+    assert_eq!(
+        last.unwrap(),
+        r"4 of the 5 agent cards in the registry at 'https://registry.test/it\x27s' could not be read."
+    );
+    let lines = "# cards\n\nhttps://10.0.0.1/\nhttps://read.test/\n";
+    let (levels, last) = levels_and_last(lines, Duration::from_secs(60));
+    assert!(levels.is_empty(), "{last:?}");
 }
 
 /// The check at start up logs its own result and nothing else, and a request
