@@ -186,7 +186,10 @@ fn modulus_bits(modulus: &[u8]) -> usize {
 /// Whether an RSA exponent is one to `MAXIMUM_RSA_EXPONENT_BYTES` bytes
 /// with a value from 2 to 2^31 - 1. A key with any other exponent isn't
 /// used, so a signature that names it reads Invalid with the reason
-/// SignatureMismatch.
+/// SignatureMismatch. An exponent that passes is then held to ring's own
+/// rules, which take an odd exponent of 3 or more with no leading zero
+/// byte, the form RFC 7518 section 6.3.1.2 gives `e` in, and a key ring
+/// doesn't take reads the same way.
 fn is_usable_rsa_exponent(exponent: &[u8]) -> bool {
     if exponent.is_empty() || exponent.len() > MAXIMUM_RSA_EXPONENT_BYTES {
         return false;
@@ -221,10 +224,10 @@ fn verify_ecdsa(key: &JsonWebKey, message: &[u8], signature: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    /// An exponent is used only where it is one to four bytes with a value
-    /// from 2 to 2^31 - 1.
+    /// An exponent is given to ring only where it is one to four bytes with a
+    /// value from 2 to 2^31 - 1.
     #[test]
-    fn only_an_rsa_exponent_of_at_most_31_bits_is_used() {
+    fn only_an_rsa_exponent_of_at_most_31_bits_is_given_to_ring() {
         for exponent in [
             &[3][..],
             &[1, 0, 1],

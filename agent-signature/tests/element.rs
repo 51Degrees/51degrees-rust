@@ -799,6 +799,54 @@ fn a_shared_secret_key_is_an_unsupported_algorithm() {
     );
 }
 
+/// The exponent of an RSA key decides whether the key is used. The exponents
+/// 3 and 65537 verify the signature made with their key. An exponent over 31
+/// bits, and 65537 written with a leading zero byte, are not used, so the
+/// signature made with the key reads Invalid SignatureMismatch.
+#[test]
+fn an_rsa_key_is_used_only_with_an_exponent_in_range() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/rsapss_request.json"))
+            .expect("the RSA vectors should be JSON");
+    let verified = (STATUS_VERIFIED, REASON_VERIFIED);
+    let mismatch = (STATUS_INVALID, REASON_SIGNATURE_MISMATCH);
+    for (exponent, written, expected) in [
+        (3_u64, None, verified),
+        (65_537, None, verified),
+        (65_537, Some("AAEAAQ"), mismatch),
+        (4_294_967_297, None, mismatch),
+    ] {
+        let vector = vectors
+            .as_array()
+            .and_then(|all| all.iter().find(|one| one["exponent"] == exponent))
+            .expect("the RSA vector should be there");
+        let text = |name: &str| vector[name].as_str().expect("a string");
+        let directory = format!(
+            "{{\"keys\":[{{\"kty\":\"RSA\",\"kid\":\"rsa-key\",\"n\":\"{}\",\"e\":\"{}\"}}]}}",
+            text("n"),
+            written.unwrap_or(text("e"))
+        );
+        let harness = Harness::new(
+            FakeClient::default().with(DIRECTORY_URL, FakeResponse::directory(directory)),
+            |builder| builder,
+        );
+        let signed = Signed {
+            signature: format!("sig1=:{}:", text("signature")),
+            ..Signer {
+                key_id: Some("rsa-key".to_owned()),
+                algorithm: Some(ALGORITHM_RSA_PSS_SHA512.to_owned()),
+                ..Signer::default()
+            }
+            .sign()
+        };
+        assert_eq!(
+            outcome(&harness.process_signed(&signed, &[])),
+            (expected.0.to_owned(), expected.1.to_owned()),
+            "the exponent {exponent}, written {written:?}"
+        );
+    }
+}
+
 #[test]
 fn a_directory_served_as_plain_json_is_unavailable() {
     let mut response = FakeResponse::directory(test_key_directory(None));
