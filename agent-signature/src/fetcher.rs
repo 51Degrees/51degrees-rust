@@ -331,8 +331,9 @@ pub(crate) fn parse_registry(text: &str) -> Vec<String> {
 
 /// Whether an address may be fetched. It must be HTTPS with no user
 /// information, and a host written as an IP address must be one the element
-/// connects to, as `address::is_refused` decides. A host name is checked
-/// when the client resolves it.
+/// connects to, as `address::is_refused` decides. The built-in client checks
+/// a host name's addresses when it resolves the name. A client supplied to
+/// the builder resolves names itself and is responsible for that check.
 pub(crate) fn is_safe_url(url: &str) -> bool {
     let Some(parsed) = parse_https_without_user_info(url) else {
         return false;
