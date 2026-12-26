@@ -789,6 +789,27 @@ fn keys_that_are_not_fetched_give_no_warning() {
     }
 }
 
+/// A card a registry lists is read once, so its failure is a warning whatever
+/// the cause, and it takes none of the places the other addresses have.
+#[test]
+fn a_registry_card_that_cannot_be_read_is_always_a_warning() {
+    let fetcher = Fetcher::new(Arc::new(Failing), Arc::new(Utc::now), 1024);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let messages = logged(|| {
+        for i in 0..MAXIMUM_LOGGED_KEYS {
+            fetcher.fetch_card(&format!("https://down{i}.test/"), deadline);
+        }
+        for host in ["down0", "refused", "busy"] {
+            fetcher.fetch_card(&format!("https://{host}.test/"), deadline);
+        }
+        fetcher.fetch("https://down.test/", AGENT_TYPE_DIRECTORY, deadline);
+    });
+    assert_eq!(messages.len(), MAXIMUM_LOGGED_KEYS + 4);
+    for (level, message) in messages {
+        assert_eq!(level, log::Level::Warn, "{message}");
+    }
+}
+
 /// The check at start up logs its own result and nothing else, and a request
 /// that then names the address it could not reach still warns.
 #[test]

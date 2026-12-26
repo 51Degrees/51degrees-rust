@@ -182,12 +182,13 @@ impl Fetcher {
         }
     }
 
-    /// Fetch an agent card, or `None` where it cannot be read.
+    /// Fetch an agent card a registry lists, or `None` where it cannot be
+    /// read. Each is read once for the life of the element, so a failure is
+    /// always a warning, and it takes no place among the addresses warned of.
     pub(crate) fn fetch_card(&self, url: &str, deadline: Instant) -> Option<AgentCard> {
         self.read_card(url, deadline)
             .map_err(|failure| {
-                log::log!(
-                    self.failure_level(url, &failure),
+                log::warn!(
                     "The agent card at '{}' could not be read because {}. The signature status \
                      is unaffected.",
                     loggable(url),
