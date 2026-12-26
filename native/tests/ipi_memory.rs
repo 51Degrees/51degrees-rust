@@ -430,7 +430,10 @@ fn every_entry_point_leaves_no_native_memory_allocated() {
             ipi::Manager::open(path.with_extension("missing"), PerformanceProfile::Default);
         assert!(opened.is_err(), "a missing file does not load");
     });
-    let not_data = std::env::temp_dir().join("fiftyone-native-ipi-not-a-data-file.ipi");
+    let not_data = std::env::temp_dir().join(format!(
+        "fiftyone-native-ipi-not-a-data-file-{}.ipi",
+        std::process::id()
+    ));
     std::fs::write(&not_data, vec![7u8; 64 * 1024]).expect("a temporary file");
     for profile in [PerformanceProfile::InMemory, PerformanceProfile::LowMemory] {
         leaks.measure(
