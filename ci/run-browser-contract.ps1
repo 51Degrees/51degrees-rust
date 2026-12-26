@@ -18,6 +18,7 @@ param(
     [string]$SuiteDir = (Join-Path ([IO.Path]::GetTempPath()) "selenium-api-tests")
 )
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "start-to-files.ps1")
 $PSNativeCommandUseErrorActionPreference = $true
 
 # Runs the Contract category of the shared selenium-api-tests suite
@@ -189,9 +190,9 @@ try {
     }
 
     Write-Host "Starting $Bin on port $Port"
-    $example = Start-Process -FilePath $Exe -PassThru -NoNewWindow `
-        -RedirectStandardOutput (Join-Path $Logs "stdout.txt") `
-        -RedirectStandardError (Join-Path $Logs "stderr.txt")
+    $example = Start-ToFiles -FilePath $Exe `
+        -Output (Join-Path $Logs "stdout.txt") `
+        -Errors (Join-Path $Logs "stderr.txt")
 
     # Wait for the page to answer. The cloud example fetches what the key can
     # see as it starts, and the on-premise one loads the whole data file into
