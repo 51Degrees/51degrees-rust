@@ -1155,6 +1155,48 @@ Describe 'The block ci/publish-planned-crates.ps1 prints for a publish by hand' 
         $result.Calls | Should -Be @('git fetch origin', "git checkout --detach $script:Head")
     }
 
+    # Two people can share a computer and its temporary folder. The second run
+    # starts while the first is still using its plan, which is read only here,
+    # as one login's file is to another.
+    It 'publishes from two runs at once that share a temporary folder' {
+        $firstCopy = New-HandCopy
+        $secondCopy = New-HandCopy
+        $during = @{ Block = $script:Block; Cargo = $script:RealCargo }
+        $versions = Join-Path $firstCopy 'ci' 'set-crate-versions.ps1'
+        Move-Item $versions (Join-Path $firstCopy 'ci' 'real-set-crate-versions.ps1')
+        Set-Content -Path $versions -Value @'
+param($PlanFile)
+# The names Invoke-HandBlock reads, as this file has a script scope of its own.
+$script:Block = $during.Block
+$script:RealCargo = $during.Cargo
+Set-ItemProperty -LiteralPath $PlanFile -Name IsReadOnly -Value $true
+$during.Second = Invoke-HandBlock $secondCopy
+Set-ItemProperty -LiteralPath $PlanFile -Name IsReadOnly -Value $false
+& (Join-Path $PSScriptRoot 'real-set-crate-versions.ps1') -PlanFile $PlanFile
+'@
+        $shared = New-TempFolder
+        $names = @('TMPDIR', 'TMP', 'TEMP')
+        $saved = @{}
+        foreach ($name in $names) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $shared)
+        }
+        try {
+            $first = Invoke-HandBlock $firstCopy
+        } finally {
+            foreach ($name in $names) {
+                [Environment]::SetEnvironmentVariable($name, $saved[$name])
+            }
+        }
+
+        $during.Second.Failure | Should -BeNullOrEmpty
+        $first.Failure | Should -BeNullOrEmpty
+        foreach ($run in @($first, $during.Second)) {
+            $run.Calls | Should -Contain 'cargo publish -p fiftyone-fodid-core --allow-dirty'
+        }
+        Get-ChildItem $shared -File | Should -BeNullOrEmpty
+    }
+
     It 'stops before changing anything when no token is set' {
         $result = Invoke-HandBlock (New-HandCopy) -NoToken
         $result.Failure | Should -BeLike 'Set $env:CARGO_REGISTRY_TOKEN*'

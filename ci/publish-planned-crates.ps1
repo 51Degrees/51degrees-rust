@@ -141,9 +141,15 @@ if ($submodules.Count -gt 0) {
     $commands += "    git submodule update --init $($submodules -join ' ')"
 }
 $commands += @(
-    "    `$plan = Join-Path ([IO.Path]::GetTempPath()) 'release-plan.json'"
-    "    Set-Content `$plan '$json'"
-    "    ./ci/set-crate-versions.ps1 -PlanFile `$plan"
+    # A file of the run's own, as people who share a computer can share its
+    # temporary folder.
+    "    `$plan = (New-TemporaryFile).FullName"
+    "    try {"
+    "        Set-Content `$plan '$json'"
+    "        ./ci/set-crate-versions.ps1 -PlanFile `$plan"
+    "    } finally {"
+    "        Remove-Item `$plan"
+    "    }"
 )
 $commands += @($scripts | ForEach-Object { "    ./$_" })
 $commands += @(
