@@ -169,15 +169,17 @@ impl Loader {
     /// as old at once and the next request tries again.
     fn start(self: &Arc<Self>, pending: &Arc<PendingEntry>) {
         let Some(place) = Place::claim(&self.running, MAXIMUM_FETCHES_RUNNING) else {
+            // Completed before it is logged, so a logger that panics does not
+            // leave it pending.
+            pending.complete(Arc::new(DirectoryEntry::failed(
+                DateTime::<Utc>::MIN_UTC,
+                format!("{MAXIMUM_FETCHES_RUNNING} fetches were already running"),
+            )));
             log::debug!(
                 "The key directory at '{}' was not fetched because \
                  {MAXIMUM_FETCHES_RUNNING} fetches are already running.",
                 loggable(&self.url)
             );
-            pending.complete(Arc::new(DirectoryEntry::failed(
-                DateTime::<Utc>::MIN_UTC,
-                format!("{MAXIMUM_FETCHES_RUNNING} fetches were already running"),
-            )));
             return;
         };
         let loader = Arc::clone(self);

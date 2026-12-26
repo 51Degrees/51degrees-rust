@@ -710,11 +710,13 @@ impl AgentSignatureElement {
                     let loaded = catch_unwind(AssertUnwindSafe(|| {
                         load_cards(&fetcher, &registries, fetch_timeout)
                     }));
-                    let cards = loaded.unwrap_or_else(|_| {
+                    // Completed before it is logged, so a logger that panics
+                    // does not leave it pending.
+                    let completed = loaded.is_ok();
+                    target.complete(Arc::new(loaded.unwrap_or_default()));
+                    if !completed {
                         log_registry_failure(&registries.join(", "), "the read did not complete");
-                        HashMap::new()
-                    });
-                    target.complete(Arc::new(cards));
+                    }
                 });
             if let Err(error) = spawned {
                 log_registry_failure(

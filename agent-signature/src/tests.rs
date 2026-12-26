@@ -24,6 +24,7 @@
 //! Appendix B, and the behaviour that depends on the clock.
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -586,7 +587,11 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
     }
 }
 
-/// Keeps what each thread logs while the tests run.
+/// A host the logger panics for.
+const LOGGER_PANICS: &str = "logger-panics.test";
+
+/// Keeps what each thread logs while the tests run, and panics for a line that
+/// holds `LOGGER_PANICS`.
 struct Recorder;
 
 static MESSAGES: Mutex<Vec<(ThreadId, log::Level, String)>> = Mutex::new(Vec::new());
@@ -598,6 +603,7 @@ impl log::Log for Recorder {
 
     fn log(&self, record: &log::Record<'_>) {
         let message = record.args().to_string();
+        assert!(!message.contains(LOGGER_PANICS), "as intended");
         MESSAGES
             .lock()
             .unwrap()
@@ -1009,6 +1015,89 @@ fn a_registry_left_unread_is_a_warning() {
     let expected = "'https://two.test/' could not be read because the fetch timeout ran out \
                     before it was read.";
     assert!(message.contains(expected), "{message}");
+}
+
+/// A cache whose fetches use `client`.
+fn cache_with(client: Arc<dyn HttpClient>) -> DirectoryCache {
+    let clock: crate::Clock = Arc::new(Utc::now);
+    let fetcher = Fetcher::new(client, Arc::clone(&clock), 1024);
+    let times = CacheTimes {
+        lifetime: TimeDelta::hours(24),
+        negative_lifetime: TimeDelta::minutes(5),
+        fetch_timeout: Duration::from_secs(60),
+    };
+    DirectoryCache::new(Arc::new(fetcher), clock, 1000, times)
+}
+
+/// The directory at `url`, waited for as long as `budget`.
+fn look_up(cache: &DirectoryCache, url: &str, budget: Duration) -> Lookup {
+    let agent = SignatureAgentEntry {
+        label: "agent1".to_owned(),
+        value: AGENT.to_owned(),
+        agent_type: AGENT_TYPE_DIRECTORY.to_owned(),
+        key_url: Some(url.to_owned()),
+        inline_directory: None,
+    };
+    cache.lookup(&agent, Instant::now() + budget)
+}
+
+/// A fetch refused at the limit, whose line the logger panics for, is settled,
+/// so it is tried again once a fetch may start.
+#[test]
+fn a_refused_fetch_settles_where_the_logger_panics() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let client = Arc::new(Waiting::default());
+    let cache = cache_with(client.clone());
+    for i in 0..MAXIMUM_FETCHES_RUNNING {
+        look_up(&cache, &format!("https://a{i}.test/"), Duration::ZERO);
+    }
+    let url = format!("https://{LOGGER_PANICS}/refused");
+    let refused = catch_unwind(AssertUnwindSafe(|| look_up(&cache, &url, Duration::ZERO)));
+    assert!(refused.is_err());
+    client.released.store(true, Ordering::SeqCst);
+    for i in 0..MAXIMUM_FETCHES_RUNNING {
+        let url = format!("https://a{i}.test/");
+        look_up(&cache, &url, Duration::from_secs(30));
+    }
+    // A place is given back just after its fetch settles.
+    std::thread::sleep(Duration::from_millis(200));
+    let settled = look_up(&cache, &url, Duration::from_secs(5));
+    assert!(matches!(settled, Lookup::Resolved(_)));
+}
+
+/// A fetch whose line the logger panics for settles and gives its place back,
+/// so more of them than may run at once each settle.
+#[test]
+fn a_fetch_settles_where_the_logger_panics() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let cache = cache_with(Arc::new(Failing));
+    for i in 0..=MAXIMUM_FETCHES_RUNNING {
+        let url = format!("https://{LOGGER_PANICS}/{i}");
+        let Lookup::Resolved(entry) = look_up(&cache, &url, Duration::from_secs(5)) else {
+            panic!("fetch {i} should have settled");
+        };
+        let reason = entry.failure_reason.as_deref();
+        assert_eq!(reason, Some("the fetch did not complete"), "{i}");
+    }
+}
+
+/// A registry read whose line the logger panics for settles, so a request
+/// does not wait for it to the end of the wait budget.
+#[test]
+fn a_registry_read_settles_where_the_logger_panics() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let budget = Duration::from_secs(10);
+    let harness = Harness::new(|builder| {
+        builder
+            .set_wait_budget(budget)
+            .set_registry(format!("https://{LOGGER_PANICS}/cards"))
+    });
+    let started = Instant::now();
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    assert!(started.elapsed() < budget);
 }
 
 /// The check at start up logs its own result and nothing else, and a request
