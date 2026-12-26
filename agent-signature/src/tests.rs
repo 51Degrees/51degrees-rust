@@ -24,19 +24,27 @@
 //! Appendix B, and the behaviour that depends on the clock.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use fiftyone_pipeline_core::{Evidence, Pipeline};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::Value;
 
+use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
-use crate::http::{HttpClient, HttpRequest, HttpResponse};
+use crate::element::{
+    load_cards, remember_once, LoggedKeys, MAXIMUM_LOGGED_KEYS, WARNINGS_RESET_MINUTES,
+};
+use crate::fetcher::{loggable, Fetcher};
+use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::KeyDirectory;
+use crate::signature_agent::SignatureAgentEntry;
 use crate::signature_base::{build_signature_base, ComponentResolver};
 use crate::signature_input::SignatureCandidate;
 use crate::structured_field::{parse_dictionary, serialize_item, Item};
@@ -159,6 +167,50 @@ fn every_appendix_b_signature_base_is_rebuilt_and_checks_out() {
     }
 }
 
+/// A key is used only where its `kty` and `crv` are the registered names, so
+/// one with no `crv`, or with either name in another case, checks nothing.
+#[test]
+fn a_key_without_its_registered_names_is_not_used() {
+    let examples: Vec<Value> = serde_json::from_str(APPENDIX_B).unwrap();
+    let mut checked = 0;
+    for example in examples
+        .iter()
+        .filter(|example| example["supported"] == true)
+    {
+        let section = example["section"].as_str().unwrap();
+        let candidate = first_candidate(
+            example["signature_input_header"].as_str().unwrap(),
+            example["signature_header"].as_str().unwrap(),
+        );
+        let verifies = |key: &Value| {
+            let directory = KeyDirectory::parse_text(&format!("{{\"keys\":[{key}]}}")).unwrap();
+            verify(
+                example["algorithm"].as_str().unwrap(),
+                &directory.keys[0],
+                example["signature_base"].as_str().unwrap().as_bytes(),
+                &candidate.signature,
+            )
+        };
+        let key = &example["key"];
+        assert!(verifies(key), "{section}");
+        for name in ["kty", "crv"] {
+            let Some(value) = key[name].as_str() else {
+                continue;
+            };
+            let mut changed = key.clone();
+            changed[name] = Value::from(value.to_lowercase());
+            assert!(!verifies(&changed), "{section}, {changed}");
+            checked += 1;
+        }
+        if key["crv"].is_string() {
+            let mut changed = key.clone();
+            changed.as_object_mut().unwrap().remove("crv");
+            assert!(!verifies(&changed), "{section}, {changed}");
+        }
+    }
+    assert!(checked >= 5, "only {checked} names were changed");
+}
+
 #[test]
 fn the_algorithm_is_settled_from_the_key_and_the_signature() {
     let examples: Vec<Value> = serde_json::from_str(APPENDIX_B).unwrap();
@@ -202,9 +254,17 @@ fn the_algorithm_is_settled_from_the_key_and_the_signature() {
     );
 }
 
-/// A directory served by the test and the clock the element reads.
+/// The clock that never goes back, `running` seconds after it was made.
+fn timer(running: &Arc<AtomicU64>) -> crate::Timer {
+    let started = Instant::now();
+    let running = Arc::clone(running);
+    Arc::new(move || started + Duration::from_secs(running.load(Ordering::SeqCst)))
+}
+
+/// A directory served by the test and the clocks the element reads.
 struct Harness {
     now: Arc<AtomicI64>,
+    running: Arc<AtomicU64>,
     fetches: Arc<AtomicUsize>,
     available: Arc<AtomicBool>,
     pipeline: Arc<Pipeline>,
@@ -245,7 +305,9 @@ impl Harness {
         let fetches = Arc::new(AtomicUsize::new(0));
         let available = Arc::new(AtomicBool::new(true));
         let clock = Arc::clone(&now);
+        let running = Arc::new(AtomicU64::new(0));
         let builder = AgentSignatureElement::builder()
+            .set_timer(timer(&running))
             .set_http_client(Arc::new(Directory {
                 fetches: Arc::clone(&fetches),
                 available: Arc::clone(&available),
@@ -261,6 +323,7 @@ impl Harness {
             .unwrap();
         Harness {
             now,
+            running,
             fetches,
             available,
             pipeline,
@@ -270,6 +333,15 @@ impl Harness {
     /// Sign a request covering the authority and the agent, made at
     /// `created` and valid for `lifetime` seconds, and process it.
     fn process(&self, created: i64, lifetime: i64) -> (String, String) {
+        let result = self.data(created, lifetime);
+        (
+            result.agent_signature().value().unwrap().clone(),
+            result.agent_signature_reason().value().unwrap().clone(),
+        )
+    }
+
+    /// The element's data for the request [`Harness::process`] processes.
+    fn data(&self, created: i64, lifetime: i64) -> crate::AgentSignatureData {
         let params = format!(
             "(\"@authority\" \"signature-agent\";key=\"agent1\");created={created};\
              expires={};keyid=\"{ED25519_THUMBPRINT}\";tag=\"web-bot-auth\"",
@@ -290,11 +362,7 @@ impl Harness {
             .build();
         let mut data = self.pipeline.create_flow_data_with(evidence);
         data.process().unwrap();
-        let result = data.get(AgentSignatureElement::KEY).unwrap();
-        (
-            result.agent_signature().value().unwrap().clone(),
-            result.agent_signature_reason().value().unwrap().clone(),
-        )
+        data.get(AgentSignatureElement::KEY).unwrap().clone()
     }
 
     /// The reason for a request signed just now, valid for an hour.
@@ -385,6 +453,1071 @@ fn keys_held_answer_whilst_refreshes_fail_for_one_further_lifetime() {
     // The keys were read more than two lifetimes ago and every refresh since
     // has failed, so they no longer answer.
     assert_eq!(harness.reason(), REASON_DIRECTORY_UNAVAILABLE);
+}
+
+#[test]
+fn a_stale_directory_answers_the_refreshing_request_only_within_two_lifetimes() {
+    let day = 24 * 60 * 60;
+    let harness = Harness::new(|builder| builder);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    harness.set_available(false);
+    harness.advance(day + day / 2);
+    // The keys were read a lifetime and a half ago, so they answer the
+    // request that starts the refresh.
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+
+    let harness = Harness::new(|builder| builder);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    harness.set_available(false);
+    harness.advance(3 * day);
+    // The keys were read three lifetimes ago, so the request that starts the
+    // refresh waits for it, and the refresh fails.
+    assert_eq!(harness.reason(), REASON_DIRECTORY_UNAVAILABLE);
+    assert_eq!(harness.fetches(), 2);
+}
+
+/// Keys answer until they are two lifetimes old and not at that age.
+#[test]
+fn held_keys_stop_answering_at_exactly_two_lifetimes() {
+    let day = 24 * 60 * 60;
+    for (age, reason) in [
+        (2 * day - 1, REASON_VERIFIED),
+        (2 * day, REASON_DIRECTORY_UNAVAILABLE),
+    ] {
+        let harness = Harness::new(|builder| builder);
+        assert_eq!(harness.reason(), REASON_VERIFIED);
+        harness.set_available(false);
+        harness.advance(age);
+        assert_eq!(harness.reason(), reason, "keys {age} seconds old");
+    }
+}
+
+/// Keys held after a failed refresh still answer where the clock is then set
+/// back to before they were read.
+#[test]
+fn held_keys_answer_after_the_clock_is_set_back() {
+    let day = 24 * 60 * 60;
+    let harness = Harness::new(|builder| builder);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    harness.set_available(false);
+    harness.advance(day + 1);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    wait_for_fetches(&harness, 2);
+    harness.advance(-2 * day);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+}
+
+/// A client that gives every request one answer and counts them.
+struct Answering {
+    answer: Result<HttpResponse, HttpFailure>,
+    calls: AtomicUsize,
+}
+
+impl HttpClient for Answering {
+    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        self.get_or_failure(request)
+            .map_err(|failure| failure.reason)
+    }
+
+    fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.answer.clone().map(|response| HttpResponse {
+            url: request.url.to_owned(),
+            ..response
+        })
+    }
+}
+
+/// A fetch whose host name lookup could not start isn't remembered, for a
+/// directory or an agent card, so the next request tries again. Any other
+/// failure is remembered, even one that holds the same words, in the reason
+/// a client gives or in the content type of a response.
+#[test]
+fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
+    let words = "the host name lookup could not start";
+    let failed = |not_started| {
+        Err(HttpFailure {
+            reason: words.to_owned(),
+            not_started,
+            not_tried: false,
+        })
+    };
+    let answered = Ok(HttpResponse {
+        status: 200,
+        headers: vec![("Content-Type".to_owned(), words.to_owned())],
+        ..HttpResponse::default()
+    });
+    for (agent_type, answer, calls) in [
+        (AGENT_TYPE_DIRECTORY, failed(true), 2),
+        (AGENT_TYPE_CIMD, failed(true), 2),
+        (AGENT_TYPE_DIRECTORY, failed(false), 1),
+        (AGENT_TYPE_CIMD, failed(false), 1),
+        (AGENT_TYPE_DIRECTORY, answered, 1),
+    ] {
+        let case = format!("{agent_type}, {answer:?}");
+        let client = Arc::new(Answering {
+            answer,
+            calls: AtomicUsize::new(0),
+        });
+        let clock: crate::Clock =
+            Arc::new(|| DateTime::<Utc>::from_timestamp(SIGNED_AT, 0).unwrap());
+        let fetcher = Fetcher::new(client.clone(), Arc::clone(&clock), 1024);
+        let times = CacheTimes {
+            lifetime: TimeDelta::hours(24),
+            negative_lifetime: TimeDelta::minutes(5),
+            fetch_timeout: Duration::from_secs(5),
+        };
+        let cache = DirectoryCache::new(Arc::new(fetcher), clock, 10, times);
+        let agent = SignatureAgentEntry {
+            label: "agent1".to_owned(),
+            value: AGENT.to_owned(),
+            agent_type: agent_type.to_owned(),
+            key_url: Some(DIRECTORY_URL.to_owned()),
+            inline_directory: None,
+        };
+        for _ in 0..2 {
+            let Lookup::Resolved(entry) =
+                cache.lookup(&agent, Instant::now() + Duration::from_secs(30))
+            else {
+                panic!("{case}: the fetch should have finished");
+            };
+            assert!(!entry.is_success(), "{case}");
+        }
+        assert_eq!(client.calls.load(Ordering::SeqCst), calls, "{case}");
+    }
+}
+
+/// A host the logger panics for.
+const LOGGER_PANICS: &str = "logger-panics.test";
+
+/// Keeps what each thread logs while the tests run, and panics for a line that
+/// holds `LOGGER_PANICS`.
+struct Recorder;
+
+static MESSAGES: Mutex<Vec<(ThreadId, log::Level, String)>> = Mutex::new(Vec::new());
+
+impl log::Log for Recorder {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        let message = record.args().to_string();
+        assert!(!message.contains(LOGGER_PANICS), "as intended");
+        MESSAGES
+            .lock()
+            .unwrap()
+            .push((std::thread::current().id(), record.level(), message));
+    }
+
+    fn flush(&self) {}
+}
+
+/// What `run` logs on this thread.
+fn logged(run: impl FnOnce()) -> Vec<(log::Level, String)> {
+    static RECORDER: Recorder = Recorder;
+    // Another test may have set it already.
+    let _ = log::set_logger(&RECORDER);
+    log::set_max_level(log::LevelFilter::Debug);
+    let id = std::thread::current().id();
+    MESSAGES
+        .lock()
+        .unwrap()
+        .retain(|(thread, ..)| *thread != id);
+    run();
+    let messages = MESSAGES.lock().unwrap();
+    messages
+        .iter()
+        .filter(|(thread, ..)| *thread == id)
+        .map(|(_, level, message)| (*level, message.clone()))
+        .collect()
+}
+
+/// A fetcher whose client gives every request `answer`.
+fn answering_fetcher(answer: Result<HttpResponse, HttpFailure>) -> Fetcher {
+    let client = Arc::new(Answering {
+        answer,
+        calls: AtomicUsize::new(0),
+    });
+    Fetcher::new(client, Arc::new(Utc::now), 1024)
+}
+
+/// A fetch whose host name lookup could not start is logged at debug level,
+/// because every request can log one. Any other failure is a warning.
+#[test]
+fn a_fetch_whose_lookup_could_not_start_is_logged_at_debug_level() {
+    for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_CIMD] {
+        for (not_started, level) in [(true, log::Level::Debug), (false, log::Level::Warn)] {
+            let fetcher = answering_fetcher(Err(HttpFailure {
+                reason: "failed".to_owned(),
+                not_started,
+                not_tried: false,
+            }));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let messages = logged(|| {
+                fetcher.fetch(DIRECTORY_URL, agent_type, deadline);
+            });
+            assert!(!messages.is_empty(), "{agent_type}");
+            for (at, message) in messages {
+                assert_eq!(at, level, "{message}");
+            }
+        }
+    }
+}
+
+/// Requests that name different addresses write a warning for each up to the
+/// limit, and then debug messages. A repeat of an address is one too.
+#[test]
+fn a_failed_fetch_is_a_warning_once_for_each_address_up_to_the_limit() {
+    for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_CIMD] {
+        let fetcher = answering_fetcher(Err("failed".into()));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let warnings = |run: &dyn Fn()| {
+            let messages = logged(run);
+            let warnings = messages
+                .iter()
+                .filter(|(level, _)| *level == log::Level::Warn)
+                .count();
+            (warnings, messages.len())
+        };
+        let repeated = warnings(&|| {
+            for _ in 0..5 {
+                fetcher.fetch("https://repeated.test/", agent_type, deadline);
+            }
+        });
+        assert_eq!(repeated, (1, 5), "{agent_type}");
+        let flood = warnings(&|| {
+            for i in 0..MAXIMUM_LOGGED_KEYS + 100 {
+                fetcher.fetch(&format!("https://a{i}.test/"), agent_type, deadline);
+            }
+        });
+        let expected = (MAXIMUM_LOGGED_KEYS - 1, MAXIMUM_LOGGED_KEYS + 100);
+        assert_eq!(flood, expected, "{agent_type}");
+    }
+}
+
+/// The addresses warned of are forgotten every hour, whatever the system's
+/// clock is set to meanwhile. An address warned of before is then warned of
+/// again, and so is a new one after the limit was reached. An address that is
+/// not fetched is still a debug message.
+#[test]
+fn the_addresses_warned_of_are_forgotten_every_hour() {
+    let hour = WARNINGS_RESET_MINUTES * 60;
+    assert_eq!(hour, 3600);
+    let day = 24 * 60 * 60;
+    for (set_by, passed, forgotten) in [
+        (0, hour - 1, false),
+        (0, hour, true),
+        (-day, hour - 1, false),
+        (-day, hour, true),
+        (day, hour - 1, false),
+    ] {
+        let case = format!("{passed}s later, with the clock set by {set_by}s");
+        let now = Arc::new(AtomicI64::new(SIGNED_AT));
+        let clock = Arc::clone(&now);
+        let running = Arc::new(AtomicU64::new(0));
+        let fetcher = Fetcher::new(
+            Arc::new(Failing),
+            Arc::new(move || {
+                DateTime::<Utc>::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()
+            }),
+            1024,
+        )
+        .with_timer(timer(&running));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let level = |url: &str| {
+            let messages = logged(|| {
+                fetcher.fetch(url, AGENT_TYPE_DIRECTORY, deadline);
+            });
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            messages[0].0
+        };
+        for i in 0..MAXIMUM_LOGGED_KEYS {
+            assert_eq!(level(&format!("https://a{i}.test/")), log::Level::Warn);
+        }
+        assert_eq!(level("https://a0.test/"), log::Level::Debug);
+        assert_eq!(level("https://new.test/"), log::Level::Debug);
+        now.fetch_add(set_by, Ordering::SeqCst);
+        running.fetch_add(passed, Ordering::SeqCst);
+        let expected = if forgotten {
+            log::Level::Warn
+        } else {
+            log::Level::Debug
+        };
+        assert_eq!(level("https://refused.test/"), log::Level::Debug);
+        assert_eq!(level("https://a0.test/"), expected, "{case}");
+        assert_eq!(level("https://new.test/"), expected, "{case}");
+        assert_eq!(level("https://a0.test/"), log::Level::Debug);
+    }
+}
+
+/// An address that fails as one type of document is still warned of as
+/// another, once for each.
+#[test]
+fn a_failed_fetch_is_a_warning_once_for_each_type_of_document() {
+    let fetcher = answering_fetcher(Err("failed".into()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for expected in [log::Level::Warn, log::Level::Debug] {
+        for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, AGENT_TYPE_CIMD] {
+            let messages = logged(|| {
+                fetcher.fetch("https://down.test/", agent_type, deadline);
+            });
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            assert_eq!(messages[0].0, expected, "{agent_type}");
+        }
+    }
+}
+
+/// The address and the reason are cleaned and shortened in the line logged.
+#[test]
+fn a_failed_fetch_is_logged_on_one_line_of_bounded_length() {
+    let media_type = format!("a\\b\n\u{202e}{}", "c".repeat(1000));
+    let fetcher = answering_fetcher(Ok(HttpResponse {
+        status: 200,
+        headers: vec![("Content-Type".to_owned(), media_type)],
+        ..HttpResponse::default()
+    }));
+    let url = format!("https://long.test/{}", "d".repeat(1000));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let messages = logged(|| {
+        fetcher.fetch(&url, AGENT_TYPE_DIRECTORY, deadline);
+    });
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    let message = &messages[0].1;
+    assert!(message.contains("a\\\\b\\x0a\\u202eccc"), "{message}");
+    assert!(message.contains("ddd...'"), "{message}");
+    assert!(message.len() < 700, "{message}");
+    assert!(!message.contains('\n'), "{message}");
+}
+
+/// A single quote, a line feed, and a backslash in an address are escaped.
+#[test]
+fn an_address_is_escaped_where_it_is_logged() {
+    let fetcher = answering_fetcher(Err("failed".into()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let messages = logged(|| {
+        let url = "https://10.0.0.1/x' could not be read. FAKE\n\\";
+        fetcher.fetch(url, AGENT_TYPE_DIRECTORY, deadline);
+    });
+    let expected = r"'https://10.0.0.1/x\x27 could not be read. FAKE\x0a\\' could not";
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].1.contains(expected), "{messages:?}");
+}
+
+/// A client that fails every request, and says of a host named `refused` that
+/// its address may not be fetched and of one named `busy` that its lookup
+/// could not start.
+struct Failing;
+
+impl HttpClient for Failing {
+    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        self.get_or_failure(request)
+            .map_err(|failure| failure.reason)
+    }
+
+    fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
+        Err(HttpFailure {
+            reason: "failed".to_owned(),
+            not_started: request.url.contains("//busy"),
+            not_tried: request.url.contains("//refused"),
+        })
+    }
+}
+
+/// An address nothing is asked of is logged at debug level and takes none of
+/// the places, so after more of them than there are places a fetch that is
+/// tried and fails is still a warning.
+#[test]
+fn an_address_that_is_not_fetched_takes_no_warning() {
+    for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, AGENT_TYPE_CIMD] {
+        let fetcher = Fetcher::new(Arc::new(Failing), Arc::new(Utc::now), 1024);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let addresses: [fn(usize) -> String; 5] = [
+            |i| format!("https://10.0.{}.{}/", i / 256, i % 256),
+            |i| format!("http://a{i}.test/"),
+            |i| format!("https://user@a{i}.test/"),
+            |i| format!("https://refused{i}.test/"),
+            |i| format!("https://busy{i}.test/"),
+        ];
+        for address in addresses {
+            let messages = logged(|| {
+                for i in 0..MAXIMUM_LOGGED_KEYS + 1 {
+                    fetcher.fetch(&address(i), agent_type, deadline);
+                }
+            });
+            assert_eq!(messages.len(), MAXIMUM_LOGGED_KEYS + 1);
+            for (level, message) in messages {
+                assert_eq!(level, log::Level::Debug, "{message}");
+            }
+        }
+        let tried = logged(|| {
+            fetcher.fetch("https://down.test/", agent_type, deadline);
+        });
+        assert_eq!(tried.len(), 1, "{tried:?}");
+        assert_eq!(tried[0].0, log::Level::Warn, "{tried:?}");
+    }
+}
+
+/// A fetch with no time left is never started, so it is logged at debug level,
+/// and its address can still be warned of.
+#[test]
+fn a_fetch_with_no_time_left_gives_no_warning() {
+    let fetcher = answering_fetcher(Err("failed".into()));
+    for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, AGENT_TYPE_CIMD] {
+        for (left, expected) in [(0, log::Level::Debug), (60, log::Level::Warn)] {
+            let messages = logged(|| {
+                let deadline = Instant::now() + Duration::from_secs(left);
+                fetcher.fetch("https://late.test/", agent_type, deadline);
+            });
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            assert_eq!(messages[0].0, expected, "{agent_type}, {left}s left");
+        }
+    }
+}
+
+/// An inline directory that can't be read, and an agent card that names keys
+/// at an address that may not be fetched, are logged at debug level.
+#[test]
+fn keys_that_are_not_fetched_give_no_warning() {
+    let url = "https://card.test/";
+    let fetcher = answering_fetcher(Ok(HttpResponse {
+        status: 200,
+        url: url.to_owned(),
+        headers: vec![("Content-Type".to_owned(), JSON_MEDIA_TYPE.to_owned())],
+        body: br#"{"client_id":"https://card.test/","jwks_uri":"https://10.0.0.1/keys"}"#.to_vec(),
+    }));
+    let messages = logged(|| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        fetcher.read_inline("data:,x", b"x");
+        fetcher.fetch(url, AGENT_TYPE_CIMD, deadline);
+    });
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for (level, message) in messages {
+        assert_eq!(level, log::Level::Debug, "{message}");
+    }
+}
+
+/// A card a registry lists is warned of once an hour where its fetch was
+/// tried, up to a limit of its own, so neither it nor the same card named by a
+/// request uses up the other's warning.
+#[test]
+fn a_registry_card_is_warned_of_up_to_a_limit_of_its_own() {
+    use log::Level::{Debug, Warn};
+    let running = Arc::new(AtomicU64::new(0));
+    let fetcher =
+        Fetcher::new(Arc::new(Failing), Arc::new(Utc::now), 1024).with_timer(timer(&running));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let level = |run: &dyn Fn()| {
+        let messages = logged(run);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        messages[0].0
+    };
+    let listed = |url: &str| {
+        level(&|| {
+            fetcher.fetch_card(url, deadline);
+        })
+    };
+    let named = |url: &str| {
+        level(&|| {
+            fetcher.fetch(url, AGENT_TYPE_CIMD, deadline);
+        })
+    };
+    for i in 0..MAXIMUM_LOGGED_KEYS {
+        assert_eq!(listed(&format!("https://refused{i}.test/")), Debug);
+        assert_eq!(listed(&format!("https://busy{i}.test/")), Debug);
+    }
+    for i in 0..MAXIMUM_LOGGED_KEYS {
+        assert_eq!(listed(&format!("https://a{i}.test/")), Warn);
+    }
+    assert_eq!(listed("https://a0.test/"), Debug);
+    assert_eq!(listed("https://b.test/"), Debug);
+    assert_eq!(named("https://a0.test/"), Warn);
+    assert_eq!(named("https://b.test/"), Warn);
+    running.fetch_add(WARNINGS_RESET_MINUTES * 60, Ordering::SeqCst);
+    assert_eq!(named("https://a0.test/"), Warn);
+    assert_eq!(listed("https://a0.test/"), Warn);
+    assert_eq!(listed("https://a0.test/"), Debug);
+}
+
+/// Answers a registry with `lines`, reads a card on a host named `read`, and
+/// fails every other as `Failing` does, after the time left for one named
+/// `late`.
+struct Registry {
+    lines: &'static str,
+}
+
+impl HttpClient for Registry {
+    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        self.get_or_failure(request)
+            .map_err(|failure| failure.reason)
+    }
+
+    fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
+        let body = if request.accept == REGISTRY_MEDIA_TYPE {
+            self.lines.to_owned()
+        } else if request.url.contains("//read") {
+            format!("{{\"client_id\":\"{}\"}}", request.url)
+        } else {
+            if request.url.contains("//late") {
+                std::thread::sleep(request.timeout);
+            }
+            return Failing.get_or_failure(request);
+        };
+        Ok(HttpResponse {
+            status: 200,
+            url: request.url.to_owned(),
+            headers: Vec::new(),
+            body: body.into_bytes(),
+        })
+    }
+}
+
+/// The read of a registry ends with a warning of how many cards could not be
+/// read. The lines are a comment, a blank line, an address the checks refuse
+/// as text, a card that is read, one whose name is refused, one whose lookup
+/// could not start, one that fails as the time runs out, and one left then.
+#[test]
+fn a_registry_read_ends_with_the_number_of_cards_not_read() {
+    use log::Level::{Debug, Warn};
+    let url = "https://registry.test/it's";
+    let levels_and_last = |lines, timeout| {
+        let fetcher = Fetcher::new(Arc::new(Registry { lines }), Arc::new(Utc::now), 1024);
+        let mut messages = logged(|| {
+            load_cards(&fetcher, &[url.to_owned()], timeout);
+        });
+        let levels: Vec<_> = messages.iter().map(|(level, _)| *level).collect();
+        (levels, messages.pop().map(|(_, message)| message))
+    };
+    let lines = "# cards\n\nhttps://10.0.0.1/\nhttps://read.test/\nhttps://refused.test/\n\
+                 https://busy.test/\nhttps://late.test/\nhttps://left.test/\n";
+    let (levels, last) = levels_and_last(lines, Duration::from_secs(2));
+    assert_eq!(levels, [Debug, Debug, Warn, Warn], "{last:?}");
+    assert_eq!(
+        last.unwrap(),
+        r"4 of the 5 agent cards in the registry at 'https://registry.test/it\x27s' could not be read."
+    );
+    let lines = "# cards\n\nhttps://10.0.0.1/\nhttps://read.test/\n";
+    let (levels, last) = levels_and_last(lines, Duration::from_secs(60));
+    assert!(levels.is_empty(), "{last:?}");
+}
+
+/// A registry left when the fetch timeout runs out is a warning.
+#[test]
+fn a_registry_left_unread_is_a_warning() {
+    let lines = "https://late.test/\n";
+    let fetcher = Fetcher::new(Arc::new(Registry { lines }), Arc::new(Utc::now), 1024);
+    let registries = ["https://one.test/", "https://two.test/"].map(str::to_owned);
+    let messages = logged(|| {
+        load_cards(&fetcher, &registries, Duration::from_secs(1));
+    });
+    let (level, message) = messages.last().unwrap();
+    assert_eq!(*level, log::Level::Warn, "{message}");
+    let expected = "'https://two.test/' could not be read because the fetch timeout ran out \
+                    before it was read.";
+    assert!(message.contains(expected), "{message}");
+}
+
+/// A cache whose fetches use `client`.
+fn cache_with(client: Arc<dyn HttpClient>) -> DirectoryCache {
+    let clock: crate::Clock = Arc::new(Utc::now);
+    let fetcher = Fetcher::new(client, Arc::clone(&clock), 1024);
+    let times = CacheTimes {
+        lifetime: TimeDelta::hours(24),
+        negative_lifetime: TimeDelta::minutes(5),
+        fetch_timeout: Duration::from_secs(60),
+    };
+    DirectoryCache::new(Arc::new(fetcher), clock, 1000, times)
+}
+
+/// The directory at `url`, waited for as long as `budget`.
+fn look_up(cache: &DirectoryCache, url: &str, budget: Duration) -> Lookup {
+    let agent = SignatureAgentEntry {
+        label: "agent1".to_owned(),
+        value: AGENT.to_owned(),
+        agent_type: AGENT_TYPE_DIRECTORY.to_owned(),
+        key_url: Some(url.to_owned()),
+        inline_directory: None,
+    };
+    cache.lookup(&agent, Instant::now() + budget)
+}
+
+/// A fetch refused at the limit, whose line the logger panics for, is settled,
+/// so it is tried again once a fetch may start.
+#[test]
+fn a_refused_fetch_settles_where_the_logger_panics() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let client = Arc::new(Waiting::default());
+    let cache = cache_with(client.clone());
+    for i in 0..MAXIMUM_FETCHES_RUNNING {
+        look_up(&cache, &format!("https://a{i}.test/"), Duration::ZERO);
+    }
+    let url = format!("https://{LOGGER_PANICS}/refused");
+    let refused = catch_unwind(AssertUnwindSafe(|| look_up(&cache, &url, Duration::ZERO)));
+    assert!(refused.is_err());
+    client.released.store(true, Ordering::SeqCst);
+    for i in 0..MAXIMUM_FETCHES_RUNNING {
+        let url = format!("https://a{i}.test/");
+        look_up(&cache, &url, Duration::from_secs(30));
+    }
+    // A place is given back just after its fetch settles.
+    std::thread::sleep(Duration::from_millis(200));
+    let settled = look_up(&cache, &url, Duration::from_secs(5));
+    assert!(matches!(settled, Lookup::Resolved(_)));
+}
+
+/// A fetch whose line the logger panics for settles and gives its place back,
+/// so more of them than may run at once each settle.
+#[test]
+fn a_fetch_settles_where_the_logger_panics() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let cache = cache_with(Arc::new(Failing));
+    for i in 0..=MAXIMUM_FETCHES_RUNNING {
+        let url = format!("https://{LOGGER_PANICS}/{i}");
+        let Lookup::Resolved(entry) = look_up(&cache, &url, Duration::from_secs(5)) else {
+            panic!("fetch {i} should have settled");
+        };
+        let reason = entry.failure_reason.as_deref();
+        assert_eq!(reason, Some("the fetch did not complete"), "{i}");
+    }
+}
+
+/// A client that panics.
+struct Panicking;
+
+impl HttpClient for Panicking {
+    fn get(&self, _: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        panic!("the client panicked, as intended")
+    }
+}
+
+/// A fetch whose client panics was tried and failed, so it is a warning.
+#[test]
+fn a_fetch_that_does_not_complete_is_a_warning() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let url = "https://client-panics.test/keys";
+    let cache = cache_with(Arc::new(Panicking));
+    let settled = look_up(&cache, url, Duration::from_secs(30));
+    assert!(matches!(settled, Lookup::Resolved(_)));
+    let messages = MESSAGES.lock().unwrap().clone();
+    let levels: Vec<_> = messages
+        .iter()
+        .filter(|(_, _, text)| text.contains(url) && text.contains("the fetch did not complete"))
+        .map(|(_, level, _)| *level)
+        .collect();
+    assert_eq!(levels, [log::Level::Warn]);
+}
+
+/// A registry read whose line the logger panics for settles, so a request
+/// does not wait for it to the end of the wait budget.
+#[test]
+fn a_registry_read_settles_where_the_logger_panics() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let budget = Duration::from_secs(10);
+    let harness = Harness::new(|builder| {
+        builder
+            .set_wait_budget(budget)
+            .set_registry(format!("https://{LOGGER_PANICS}/cards"))
+    });
+    let started = Instant::now();
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    assert!(started.elapsed() < budget);
+}
+
+/// The check at start up logs its own result and nothing else, and a request
+/// that then names the address it could not reach still warns.
+#[test]
+fn the_reachability_check_uses_up_no_warning() {
+    let agent = "https://checked.test";
+    let url = format!("{agent}/.well-known/http-message-signatures-directory");
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let levels = || -> Vec<log::Level> {
+        let messages = MESSAGES.lock().unwrap();
+        messages
+            .iter()
+            .filter(|(_, _, message)| message.contains(&url))
+            .map(|(_, level, _)| *level)
+            .collect()
+    };
+    let client = Arc::new(Answering {
+        answer: Err("failed".into()),
+        calls: AtomicUsize::new(0),
+    });
+    let harness = Harness::new(|builder| {
+        builder
+            .set_http_client(client)
+            .set_reachability_check_url(&url)
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !levels().contains(&log::Level::Error) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(levels(), [log::Level::Error]);
+    process_unsigned(&harness.pipeline, agent, "k");
+    assert_eq!(levels(), [log::Level::Error, log::Level::Warn]);
+}
+
+/// An address a warning was written for is remembered as its digest, however
+/// long it is, and two that differ only at their ends are two addresses.
+#[test]
+fn a_logged_address_is_remembered_as_its_digest() {
+    let set = Mutex::<LoggedKeys>::default();
+    let now = Instant::now();
+    let long = "a".repeat(100_000);
+    assert!(remember_once(&set, &long, now));
+    assert!(remember_once(&set, &format!("{long}b"), now));
+    assert!(!remember_once(&set, &long, now));
+    let digests = &set.lock().unwrap().digests;
+    let lengths: Vec<usize> = digests.iter().map(|digest| digest.len()).collect();
+    assert_eq!(lengths, [32, 32]);
+}
+
+/// The check at start up escapes and shortens the reason it logs.
+#[test]
+fn the_reachability_check_escapes_its_reason() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let url = "https://odd.test/keys";
+    let client = Arc::new(Answering {
+        answer: Ok(HttpResponse {
+            status: 200,
+            url: url.to_owned(),
+            headers: vec![(
+                "Content-Type".to_owned(),
+                format!("a\n{}", "b".repeat(1000)),
+            )],
+            ..HttpResponse::default()
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let _harness = Harness::new(|builder| {
+        builder
+            .set_http_client(client)
+            .set_reachability_check_url(url)
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let message = loop {
+        let messages = MESSAGES.lock().unwrap();
+        let found = messages.iter().find(|(_, _, text)| text.contains(url));
+        if let Some((_, _, text)) = found {
+            break text.clone();
+        }
+        drop(messages);
+        assert!(Instant::now() < deadline, "the check logged nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(message.contains("a\\x0abbb"), "{message}");
+    assert!(message.contains("bbb.... Unless"), "{message}");
+    assert!(message.len() < 800, "{message}");
+}
+
+/// Logged text ends before an escape that would take it past 200 characters.
+#[test]
+fn an_escape_is_never_cut_in_two() {
+    let letters = |count: usize| "a".repeat(count);
+    for (text, expected) in [
+        (letters(200), letters(200)),
+        (letters(201), letters(200) + "..."),
+        (letters(196) + "\n", letters(196) + "\\x0a"),
+        (letters(197) + "\n", letters(197) + "..."),
+        (letters(199) + "\n", letters(199) + "..."),
+        (letters(199) + "\\", letters(199) + "..."),
+        (letters(199) + "\u{e9}", letters(199) + "\u{e9}"),
+    ] {
+        assert_eq!(loggable(&text), expected, "{text:?}");
+    }
+}
+
+/// A client whose requests wait until it lets them go.
+#[derive(Default)]
+struct Waiting {
+    released: AtomicBool,
+}
+
+impl HttpClient for Waiting {
+    fn get(&self, _request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        while !self.released.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err("failed".to_owned())
+    }
+}
+
+/// The debug messages about key times and about too many fetches escape the
+/// address too.
+#[test]
+fn an_address_is_escaped_in_a_debug_message() {
+    let url = "https://agent.test/x'\\";
+    let escaped = r"'https://agent.test/x\x27\\'";
+    let fetcher = answering_fetcher(Ok(HttpResponse {
+        status: 200,
+        url: url.to_owned(),
+        headers: vec![("Content-Type".to_owned(), JSON_MEDIA_TYPE.to_owned())],
+        body: br#"{"keys":[{"kty":"OKP","crv":"Ed25519","x":"AA","nbf":1735689600000}]}"#.to_vec(),
+    }));
+    let times = logged(|| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        fetcher.fetch(url, AGENT_TYPE_JWKS_URI, deadline);
+    });
+    let expected = format!("{escaped} carried key times in milliseconds");
+    assert_eq!(times.len(), 1, "{times:?}");
+    assert!(times[0].1.contains(&expected), "{times:?}");
+
+    let client = Arc::new(Waiting::default());
+    let clock: crate::Clock = Arc::new(Utc::now);
+    let fetcher = Fetcher::new(client.clone(), clock.clone(), 1024);
+    let cache = DirectoryCache::new(
+        Arc::new(fetcher),
+        clock,
+        MAXIMUM_FETCHES_RUNNING + 1,
+        CacheTimes {
+            lifetime: TimeDelta::hours(1),
+            negative_lifetime: TimeDelta::hours(1),
+            fetch_timeout: Duration::from_secs(60),
+        },
+    );
+    let look_up = |url: String| {
+        let agent = SignatureAgentEntry {
+            label: "agent1".to_owned(),
+            value: AGENT.to_owned(),
+            agent_type: AGENT_TYPE_DIRECTORY.to_owned(),
+            key_url: Some(url),
+            inline_directory: None,
+        };
+        cache.lookup(&agent, Instant::now());
+    };
+    for i in 0..MAXIMUM_FETCHES_RUNNING {
+        look_up(format!("https://a{i}.test/"));
+    }
+    let refused = logged(|| look_up(url.to_owned()));
+    client.released.store(true, Ordering::SeqCst);
+    let expected = format!("{escaped} was not fetched");
+    assert!(!refused.is_empty());
+    for (_, message) in refused {
+        assert!(message.contains(&expected), "{message}");
+    }
+}
+
+/// Process a request that names `agent` and a key, whose signature is no
+/// signature of any key.
+fn process_unsigned(pipeline: &Arc<Pipeline>, agent: &str, key_id: &str) {
+    let input = format!(
+        "sig1=(\"@authority\" \"signature-agent\";key=\"agent1\");created={SIGNED_AT};\
+         expires={};keyid=\"{key_id}\";tag=\"web-bot-auth\"",
+        SIGNED_AT + 86400
+    );
+    let evidence = Evidence::builder()
+        .add(EVIDENCE_SIGNATURE_KEY, "sig1=:AAAA:")
+        .add(EVIDENCE_SIGNATURE_INPUT_KEY, input)
+        .add(EVIDENCE_SIGNATURE_AGENT_KEY, format!("agent1=\"{agent}\""))
+        .add(EVIDENCE_HOST_KEY, "example.com")
+        .build();
+    let mut data = pipeline.create_flow_data_with(evidence);
+    data.process().unwrap();
+}
+
+/// A shared secret is a warning once for each key id up to the limit. A
+/// repeat, and every key id after that, is a debug message, and the first key
+/// id is still remembered then.
+#[test]
+fn a_shared_secret_is_a_warning_once_for_each_key_id_up_to_the_limit() {
+    let beyond = 5;
+    let keys: Vec<String> = (0..MAXIMUM_LOGGED_KEYS + beyond)
+        .map(|i| format!("{{\"kty\":\"oct\",\"kid\":\"k{i}\",\"k\":\"c2VjcmV0\"}}"))
+        .collect();
+    let client = Arc::new(Answering {
+        answer: Ok(HttpResponse {
+            status: 200,
+            url: DIRECTORY_URL.to_owned(),
+            headers: vec![("Content-Type".to_owned(), DIRECTORY_MEDIA_TYPE.to_owned())],
+            body: format!("{{\"keys\":[{}]}}", keys.join(",")).into_bytes(),
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let harness = Harness::new(|builder| builder.set_http_client(client));
+    let level = |key_id: String| {
+        let messages = logged(|| process_unsigned(&harness.pipeline, AGENT, &key_id));
+        let levels: Vec<log::Level> = messages
+            .iter()
+            .filter(|(_, message)| message.contains(&format!("key id '{key_id}'")))
+            .map(|(level, _)| *level)
+            .collect();
+        assert_eq!(levels.len(), 1, "{key_id}: {messages:?}");
+        levels[0]
+    };
+    assert_eq!(level("k0".to_owned()), log::Level::Warn);
+    assert_eq!(level("k0".to_owned()), log::Level::Debug);
+    for i in 1..MAXIMUM_LOGGED_KEYS + beyond {
+        let expected = if i < MAXIMUM_LOGGED_KEYS {
+            log::Level::Warn
+        } else {
+            log::Level::Debug
+        };
+        assert_eq!(level(format!("k{i}")), expected, "k{i}");
+    }
+    assert_eq!(level("k0".to_owned()), log::Level::Debug);
+}
+
+/// The levels of the one message that each request with the key id `k` logs,
+/// for two requests one after the other, one a second before the hour, and one after it.
+fn levels_over_an_hour(harness: &Harness) -> Vec<log::Level> {
+    let hour = WARNINGS_RESET_MINUTES * 60;
+    [0, 0, hour - 1, 1]
+        .into_iter()
+        .map(|seconds| {
+            harness.running.fetch_add(seconds, Ordering::SeqCst);
+            let messages = logged(|| process_unsigned(&harness.pipeline, AGENT, "k"));
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            messages[0].0
+        })
+        .collect()
+}
+
+/// What `levels_over_an_hour` gives for a warning written once an hour.
+const WARNED_ONCE_AN_HOUR: [log::Level; 4] = [
+    log::Level::Warn,
+    log::Level::Debug,
+    log::Level::Debug,
+    log::Level::Warn,
+];
+
+/// A shared secret is warned of again after an hour.
+#[test]
+fn a_shared_secret_is_warned_of_again_after_an_hour() {
+    let client = Arc::new(Answering {
+        answer: Ok(HttpResponse {
+            status: 200,
+            url: DIRECTORY_URL.to_owned(),
+            headers: vec![("Content-Type".to_owned(), DIRECTORY_MEDIA_TYPE.to_owned())],
+            body: br#"{"keys":[{"kty":"oct","kid":"k","k":"c2VjcmV0"}]}"#.to_vec(),
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let harness = Harness::new(|builder| builder.set_http_client(client));
+    assert_eq!(levels_over_an_hour(&harness), WARNED_ONCE_AN_HOUR);
+}
+
+/// A directory that is still being fetched is warned of again after an hour.
+#[test]
+fn a_pending_directory_is_warned_of_again_after_an_hour() {
+    let client = Arc::new(Waiting::default());
+    let harness = Harness::new(|builder| {
+        builder
+            .set_http_client(client.clone())
+            .set_wait_budget(Duration::from_millis(1))
+    });
+    let levels = levels_over_an_hour(&harness);
+    client.released.store(true, Ordering::SeqCst);
+    assert_eq!(levels, WARNED_ONCE_AN_HOUR);
+}
+
+/// A client that serves documents by address, fails the first requests for
+/// some, and counts the requests for each.
+struct Scripted {
+    documents: HashMap<&'static str, (&'static str, String)>,
+    failures: Mutex<HashMap<&'static str, Vec<HttpFailure>>>,
+    calls: Mutex<HashMap<String, usize>>,
+}
+
+impl Scripted {
+    fn calls(&self, url: &str) -> usize {
+        self.calls.lock().unwrap().get(url).copied().unwrap_or(0)
+    }
+}
+
+impl HttpClient for Scripted {
+    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        self.get_or_failure(request)
+            .map_err(|failure| failure.reason)
+    }
+
+    fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
+        *self
+            .calls
+            .lock()
+            .unwrap()
+            .entry(request.url.to_owned())
+            .or_default() += 1;
+        let mut failures = self.failures.lock().unwrap();
+        if let Some(failure) = failures.get_mut(request.url).and_then(Vec::pop) {
+            return Err(failure);
+        }
+        let (content_type, body) = self.documents.get(request.url).ok_or("nothing is there")?;
+        Ok(HttpResponse {
+            status: 200,
+            url: request.url.to_owned(),
+            headers: vec![("Content-Type".to_owned(), (*content_type).to_owned())],
+            body: body.clone().into_bytes(),
+        })
+    }
+}
+
+/// A registry, or a card it lists, whose host name lookup could not start is
+/// not read again, because the registries are read once for the life of the
+/// element. The signature is verified either way.
+#[test]
+fn a_registry_or_card_whose_lookup_could_not_start_is_not_read_again() {
+    const REGISTRY: &str = "https://registry.test/cards";
+    const CARD: &str = "https://signature-agent.test/card";
+    let public = Ed25519KeyPair::from_seed_unchecked(&ED25519_SEED).unwrap();
+    let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.public_key());
+    // The address whose first request is refused, and how often each address
+    // is asked for over three requests. A second request would be answered.
+    for (fails, registry_calls, card_calls) in [(REGISTRY, 1, 0), (CARD, 1, 1)] {
+        let client = Arc::new(Scripted {
+            documents: HashMap::from([
+                (
+                    DIRECTORY_URL,
+                    (
+                        DIRECTORY_MEDIA_TYPE,
+                        format!(
+                            "{{\"keys\":[{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\"}}]}}"
+                        ),
+                    ),
+                ),
+                (REGISTRY, (REGISTRY_MEDIA_TYPE, format!("{CARD}\n"))),
+                (
+                    CARD,
+                    (
+                        JSON_MEDIA_TYPE,
+                        format!(
+                            "{{\"client_id\":\"{CARD}\",\"client_name\":\"Test Agent\",\
+                             \"jwks_uri\":\"{DIRECTORY_URL}\"}}"
+                        ),
+                    ),
+                ),
+            ]),
+            failures: Mutex::new(HashMap::from([(
+                fails,
+                vec![HttpFailure {
+                    reason: "refused".to_owned(),
+                    not_started: true,
+                    not_tried: false,
+                }],
+            )])),
+            calls: Mutex::new(HashMap::new()),
+        });
+        let harness = Harness::new(|builder| {
+            builder
+                .set_http_client(client.clone())
+                .set_registry(REGISTRY)
+        });
+        for _ in 0..3 {
+            let data = harness.data(SIGNED_AT, 3600);
+            assert_eq!(
+                data.agent_signature_reason().value().unwrap(),
+                REASON_VERIFIED,
+                "{fails}"
+            );
+            assert!(data.agent_signature_name().value().is_err(), "{fails}");
+        }
+        assert_eq!(client.calls(REGISTRY), registry_calls, "{fails}");
+        assert_eq!(client.calls(CARD), card_calls, "{fails}");
+    }
 }
 
 /// Wait for the background fetches to reach `count`.

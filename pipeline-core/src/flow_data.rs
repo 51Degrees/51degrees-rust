@@ -800,6 +800,50 @@ impl FlowData {
         })
     }
 
+    /// Set the property `name` in the element data under `data_key` to
+    /// `value`, for an element that shares that data, as
+    /// [`FlowElement::shared_data_keys`](crate::FlowElement::shared_data_keys)
+    /// declares, while it processes.
+    ///
+    /// Returns `Ok(false)` when no element data is under `data_key`, such as
+    /// a pipeline with no element that provides it, or when that data takes
+    /// no value set this way, so nothing was set.
+    ///
+    /// # Errors
+    ///
+    /// A configuration error when the data was added before a parallel
+    /// group this element belongs to, or when the element now processing
+    /// neither provides nor shares it, as [`FlowData::get_or_add`] refuses.
+    pub fn set_value(
+        &mut self,
+        data_key: &str,
+        name: &str,
+        value: impl Into<PropertyValue>,
+    ) -> Result<bool> {
+        let stored_key = data_key.to_lowercase();
+        if let Some(before) = self.before_group() {
+            if before.data.contains_key(&stored_key) {
+                return Err(Error::configuration(format!(
+                    "Element data under key '{data_key}' was added before the parallel \
+                     group, so an element in the group cannot change it."
+                )));
+            }
+        }
+        if !self.data.contains_key(&stored_key) {
+            return Ok(false);
+        }
+        if !self.may_write(&stored_key) {
+            return Err(Error::configuration(format!(
+                "Element data under key '{data_key}' cannot be written, because the \
+                 element now processing neither provides nor shares it."
+            )));
+        }
+        Ok(self
+            .data
+            .get_mut(&stored_key)
+            .is_some_and(|data| data.set_value(name, value.into())))
+    }
+
     /// Whether the element data under `stored_key`, which is lowercased, may
     /// be written now.
     fn may_write(&self, stored_key: &str) -> bool {
@@ -808,6 +852,11 @@ impl FlowData {
             Writing::Nothing => false,
             Writing::Element { index, first_added } => {
                 self.pipeline().stored_data_key(index) == stored_key
+                    || self
+                        .pipeline()
+                        .stored_shared_keys(index)
+                        .iter()
+                        .any(|shared| shared == stored_key)
                     || self.order[first_added..]
                         .iter()
                         .any(|added| added == stored_key)
