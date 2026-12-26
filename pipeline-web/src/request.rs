@@ -59,8 +59,10 @@
 //! Every candidate key is also given, whether or not the filter includes it,
 //! in the web request the evidence carries as `server.http-request`, read
 //! with [`fiftyone_pipeline_core::Evidence::http_request`]. No element accepts
-//! that, so it changes no cache key, ETag or `Vary` header, and the usage
-//! sharing element reads it to share headers no other element accepts.
+//! that, so it changes no ETag or `Vary` header. The usage sharing element
+//! reads it to share headers no other element accepts. A cloud request engine
+//! that was built without the cloud service's list of accepted keys reads it
+//! for the listed values the evidence lacks.
 
 use fiftyone_pipeline_core::constants::{
     EVIDENCE_CLIENT_IP_KEY, EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_HEADER_PREFIX,
