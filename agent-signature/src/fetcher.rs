@@ -752,7 +752,9 @@ mod tests {
     /// `Signature-Input` that can't be read is no signature, so the response
     /// is accepted. Under the directory tag, a `Signature` header or member
     /// that can't be read fails the response. A `Content-Digest` that can't
-    /// be read is not evidence against the response.
+    /// be read is not evidence against the response, and the signature is still
+    /// checked. A tagged member that isn't an inner list is skipped, and the
+    /// first tagged inner list alone decides.
     #[test]
     fn the_response_signature_and_digest_follow_their_rules() {
         let vectors: serde_json::Value = serde_json::from_str(include_str!(
@@ -771,6 +773,11 @@ mod tests {
             .to_owned();
         let url = vectors[0]["request"]["target_url"].as_str().unwrap();
         let (good_input, good_signature) = signed_over_the_authority(url);
+        // A signature of the right form that isn't the one made.
+        let bad_signature = format!("binding0=:{}:", "A".repeat(86) + "==");
+        // The good pair under a second label.
+        let second_input = good_input.replacen("binding0=", "binding1=", 1);
+        let second_signature = good_signature.replacen("binding0=", "binding1=", 1);
         let none = None::<String>;
         type Edits<'a> = Vec<(&'a str, Option<String>)>;
         let cases: Vec<(&str, &str, Edits, bool)> = vec![
@@ -842,6 +849,91 @@ mod tests {
                     ("content-digest", Some("(".to_owned())),
                     ("signature-input", Some(good_input.clone())),
                     ("signature", Some(good_signature.clone())),
+                ],
+                true,
+            ),
+            (
+                "an unreadable Content-Digest under a bad signature",
+                &published,
+                vec![
+                    ("content-digest", Some("(".to_owned())),
+                    ("signature-input", Some(good_input.clone())),
+                    ("signature", Some(bad_signature.clone())),
+                ],
+                false,
+            ),
+            (
+                "a Signature member that is not a byte sequence",
+                &published,
+                vec![
+                    ("signature-input", Some(good_input.clone())),
+                    ("signature", Some("binding0=\"text\"".to_owned())),
+                ],
+                false,
+            ),
+            (
+                "a tagged member that is not an inner list, alone",
+                &published,
+                vec![
+                    (
+                        "signature-input",
+                        Some(format!("binding0=?1;tag=\"{TAG_DIRECTORY}\"")),
+                    ),
+                    ("signature", Some(bad_signature.clone())),
+                ],
+                true,
+            ),
+            (
+                "a tagged member that is not an inner list, then a good one",
+                &published,
+                vec![
+                    (
+                        "signature-input",
+                        Some(format!("other=?1;tag=\"{TAG_DIRECTORY}\", {good_input}")),
+                    ),
+                    ("signature", Some(good_signature.clone())),
+                ],
+                true,
+            ),
+            (
+                "a tagged member that is not an inner list, then a bad one",
+                &published,
+                vec![
+                    (
+                        "signature-input",
+                        Some(format!("other=?1;tag=\"{TAG_DIRECTORY}\", {good_input}")),
+                    ),
+                    ("signature", Some(bad_signature.clone())),
+                ],
+                false,
+            ),
+            (
+                "a bad tagged member, then a good one",
+                &published,
+                vec![
+                    (
+                        "signature-input",
+                        Some(format!("{good_input}, {second_input}")),
+                    ),
+                    (
+                        "signature",
+                        Some(format!("{bad_signature}, {second_signature}")),
+                    ),
+                ],
+                false,
+            ),
+            (
+                "a good tagged member, then a bad one",
+                &published,
+                vec![
+                    (
+                        "signature-input",
+                        Some(format!("{second_input}, {good_input}")),
+                    ),
+                    (
+                        "signature",
+                        Some(format!("{second_signature}, {bad_signature}")),
+                    ),
                 ],
                 true,
             ),
