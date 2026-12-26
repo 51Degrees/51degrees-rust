@@ -633,15 +633,23 @@ fn no_more_key_directory_fetches_run_at_once_than_the_limit() {
     }
 }
 
+/// The wait budget for the tests of what shares it. It is longer than
+/// `SLACK`, so a request that waits for it twice goes past the time allowed.
+const SHARED_BUDGET: Duration = Duration::from_secs(3);
+
+/// How long a response takes where a test needs it to outlast every wait,
+/// two wait budgets included.
+const SLOW: Duration = Duration::from_secs(10);
+
 /// A request waits for one wait budget in all, across its signatures, their
-/// directories and the registry cards. The first of three signatures names an
+/// directories, and the registry cards. The first of three signatures names an
 /// agent whose directory is read and whose card waits on a slow registry, and
 /// the other two name agents whose directories are slow.
 #[test]
 fn a_request_waits_one_budget_across_its_signatures() {
     let registry = "https://registry.test/cards";
     let slow = |response: FakeResponse| FakeResponse {
-        delay: Duration::from_secs(4),
+        delay: SLOW,
         ..response
     };
     let mut client = FakeClient::default().with(
@@ -682,7 +690,7 @@ fn a_request_waits_one_budget_across_its_signatures() {
     };
     let harness = Harness::new(client, |builder| {
         builder
-            .set_wait_budget(Duration::from_millis(300))
+            .set_wait_budget(SHARED_BUDGET)
             .set_registry(registry)
     });
     let started = Instant::now();
@@ -693,8 +701,8 @@ fn a_request_waits_one_budget_across_its_signatures() {
         (STATUS_INVALID.to_owned(), REASON_UNKNOWN_KEY.to_owned())
     );
     assert!(
-        took < Duration::from_millis(500),
-        "the request took {took:?} with a 300 ms wait budget"
+        took < SHARED_BUDGET + SLACK,
+        "the request took {took:?} with a wait budget of {SHARED_BUDGET:?}"
     );
 }
 
@@ -708,7 +716,7 @@ fn a_registry_still_being_read_changes_no_signature_status() {
     let mut client = FakeClient::default().with(
         registry,
         FakeResponse {
-            delay: Duration::from_secs(4),
+            delay: SLOW,
             content_type: Some(REGISTRY_MEDIA_TYPE.to_owned()),
             ..FakeResponse::directory("https://agent1.test/card\n".to_owned())
         },
@@ -752,7 +760,7 @@ fn a_registry_still_being_read_changes_no_signature_status() {
     };
     let harness = Harness::new(client, |builder| {
         builder
-            .set_wait_budget(Duration::from_millis(600))
+            .set_wait_budget(SHARED_BUDGET)
             .set_registry(registry)
     });
     let started = Instant::now();
@@ -767,7 +775,7 @@ fn a_registry_still_being_read_changes_no_signature_status() {
         "the card name has a value though the registry wasn't read"
     );
     assert!(
-        took < Duration::from_millis(800),
-        "the request took {took:?} with a 600 ms wait budget"
+        took < SHARED_BUDGET + SLACK,
+        "the request took {took:?} with a wait budget of {SHARED_BUDGET:?}"
     );
 }
