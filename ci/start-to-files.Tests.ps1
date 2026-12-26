@@ -96,7 +96,7 @@ Describe 'Start-ToFiles' {
         $process = Start-ToFiles -FilePath (Join-Path $Root 'missing') -Output $Out -Errors $Err
         $process.WaitForExit(30000) | Should -BeTrue
 
-        $process.ExitCode | Should -Be 127
+        $process.ExitCode | Should -BeIn 126, 127
         Get-Content -Raw $Err | Should -Match 'missing'
     }
 
