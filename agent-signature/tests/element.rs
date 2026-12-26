@@ -840,6 +840,34 @@ fn a_component_with_sf_bs_or_tr_cannot_be_rebuilt() {
     }
 }
 
+/// A `Signature-Agent` member's type is a String or a Token. A type of any
+/// other kind makes the header unreadable, though the request is signed.
+#[test]
+fn an_agent_type_that_is_not_a_name_is_malformed() {
+    for (parameters, expected) in [
+        ("", (STATUS_VERIFIED, REASON_VERIFIED)),
+        (";type=directory", (STATUS_VERIFIED, REASON_VERIFIED)),
+        (";type=\"directory\"", (STATUS_VERIFIED, REASON_VERIFIED)),
+        (";type", (STATUS_INVALID, REASON_MALFORMED)),
+        (";type=?0", (STATUS_INVALID, REASON_MALFORMED)),
+        (";type=1", (STATUS_INVALID, REASON_MALFORMED)),
+        (";type=1.5", (STATUS_INVALID, REASON_MALFORMED)),
+        (";type=:YQ==:", (STATUS_INVALID, REASON_MALFORMED)),
+    ] {
+        let signed = Signer {
+            agent_parameters: parameters.to_owned(),
+            ..Signer::default()
+        }
+        .sign();
+        let data = Harness::with_test_key().process_signed(&signed, &[]);
+        assert_eq!(
+            outcome(&data),
+            (expected.0.to_owned(), expected.1.to_owned()),
+            "{parameters}"
+        );
+    }
+}
+
 /// Spaces and tabs around a covered value are not part of it, and any other
 /// white space is, so a no-break space leaves a signature made without it
 /// Invalid.

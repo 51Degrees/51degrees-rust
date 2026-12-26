@@ -80,9 +80,12 @@ pub(crate) fn parse_signature_agents(
 
 fn create(label: String, item: &Item) -> Option<SignatureAgentEntry> {
     let value = item.as_string()?;
-    let agent_type = item
-        .string_parameter("type")
-        .unwrap_or(AGENT_TYPE_DIRECTORY);
+    // Only an absent type is the default. One of any kind but a String or a
+    // Token names no type.
+    let agent_type = match item.parameter("type") {
+        Some(_) => item.string_parameter("type")?,
+        None => AGENT_TYPE_DIRECTORY,
+    };
     if !matches!(
         agent_type,
         AGENT_TYPE_DIRECTORY | AGENT_TYPE_JWKS_URI | AGENT_TYPE_CIMD
