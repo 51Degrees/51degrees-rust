@@ -265,7 +265,7 @@ impl DidClientBuilder {
         let fetched_at = clock();
         let mut secrets = vec![self.resource_key.clone()];
         if let Some(license_key) = &self.license_key {
-            secrets.push(license_key.clone());
+            secrets.extend(crate::redact::license_keys(license_key));
         }
         Ok(DidClient {
             http,
@@ -451,7 +451,11 @@ impl DidClient {
         if response.status != 200 {
             return Err(self.unexpected("key", &response, &[]));
         }
-        parse_keys(&response.body)
+        // An entry that can't be read is quoted, and could repeat the key.
+        parse_keys(&response.body).map_err(|error| match error {
+            Error::Protocol(message) => Error::Protocol(self.redacted(&message, &[])),
+            other => other,
+        })
     }
 
     /// The key in force when the identifier was created, being the entry

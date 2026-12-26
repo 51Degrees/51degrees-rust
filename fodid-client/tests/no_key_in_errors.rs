@@ -401,6 +401,43 @@ fn no_licence_key_sealed_result_or_transaction_reaches_an_error_or_a_log() {
     }
 }
 
+/// No error of a call that sends License Keys holds one the answer repeats,
+/// whichever of the keys it is, in any letter case.
+#[test]
+fn no_error_holds_a_license_key_the_answer_repeats() {
+    let refused = |key: &str| (400, format!(r#"{{"errors":["Refused {key}."]}}"#));
+    let failed = |key: &str| (500, format!("Refused {key}."));
+    let bad_entry = |key: &str| {
+        (
+            200,
+            format!(r#"[{{"startsAt":"Refused {key}.","publicKey":"a"}}]"#),
+        )
+    };
+    for sent in ["FIRSTKEY1", "secondkey2", "FIRSTKEY1,SECONDKEY2"] {
+        for ((status, body), call) in [
+            (refused(sent), Call::Verify),
+            (refused(sent), Call::Redeem),
+            (failed(sent), Call::Verify),
+            (failed(sent), Call::Redeem),
+            (failed(sent), Call::Keys),
+            (bad_entry(sent), Call::Keys),
+        ] {
+            let client = DidClient::builder(NOT_A_KEY)
+                .license_key("FIRSTKEY1,SECONDKEY2")
+                .endpoint("https://cloud.example.test/api/v4/")
+                .http_client(Scripted::answering(status, body))
+                .build()
+                .expect("the client builds");
+            let (shown, debugged) = failure(client, call);
+            for text in [shown, debugged] {
+                assert!(text.contains("Refused (hidden)."), "{text}");
+                let text = text.to_lowercase();
+                assert!(!text.contains("firstkey1") && !text.contains("secondkey2"));
+            }
+        }
+    }
+}
+
 // Catching the panic needs unwinding, which wasm32-wasip1 does not have,
 // so there a panic aborts the test binary.
 #[cfg(panic = "unwind")]

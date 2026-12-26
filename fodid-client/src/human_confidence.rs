@@ -152,7 +152,7 @@ impl HumanConfidenceClientBuilder {
         };
         Ok(HumanConfidenceClient {
             http,
-            secrets: vec![self.license_key.clone()],
+            secrets: crate::redact::license_keys(&self.license_key),
             license_key: self.license_key,
             endpoint,
         })
