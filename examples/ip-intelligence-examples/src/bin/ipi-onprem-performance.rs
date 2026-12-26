@@ -397,10 +397,11 @@ mod tests {
             eprintln!("no usable IP Intelligence data file or evidence file; skipping perf run");
             return;
         };
-        let json_output = std::env::temp_dir()
-            .join("ipi-onprem-performance-results")
-            .join("results.json");
-        let _ = std::fs::remove_file(&json_output);
+        let folder = std::env::temp_dir().join(format!(
+            "ipi-onprem-performance-results-{}",
+            std::process::id()
+        ));
+        let json_output = folder.join("results.json");
 
         let options = ExampleOptions {
             json_output: Some(json_output.clone()),
@@ -416,6 +417,7 @@ mod tests {
             parsed["HigherIsBetter"]["LookupsPerSecond"].is_number(),
             "the results file should carry the graph metric, got: {written}"
         );
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
 

@@ -597,7 +597,10 @@ fn a_builder_reports_what_is_wrong_rather_than_building() {
 fn a_script_can_be_read_from_a_file() {
     // The shipped scripts are compiled in, and this is the one path that needs
     // a file system, so it is worth proving on its own.
-    let folder = std::env::temp_dir().join("fiftyone-derived-properties-test");
+    let folder = std::env::temp_dir().join(format!(
+        "fiftyone-derived-properties-test-{}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("Band.yaml");
     std::fs::write(
@@ -652,7 +655,7 @@ fn a_script_can_be_read_from_a_file() {
     );
     assert_eq!(faults.faults()[0].script, None);
 
-    std::fs::remove_file(&path).ok();
+    std::fs::remove_dir_all(&folder).ok();
 }
 
 /// Element data is read only once its element has finished, as the
