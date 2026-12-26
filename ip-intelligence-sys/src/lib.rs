@@ -98,7 +98,7 @@
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
 
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_int, c_long, c_void};
 
 pub use common::{
     Date, EvidenceKeyValuePair, EvidenceKeyValuePairArray, EvidencePrefix, Exception,
@@ -1489,6 +1489,119 @@ extern "C" {
         results: *mut ResultsIpi,
         required_property_index: c_int,
     ) -> c_int;
+}
+
+// ---------------------------------------------------------------------------
+// Data file property metadata (ipi.h)
+// ---------------------------------------------------------------------------
+
+/// The property's name, for the `text` [`fiftyoneDegreesIpiGetPropertyText`]
+/// takes. The `FIFTYONE_DEGREES_PROPERTY_TEXT_` constants are the C library's
+/// `fiftyoneDegreesPropertyText` values (`src/common/property.h`).
+pub const FIFTYONE_DEGREES_PROPERTY_TEXT_NAME: c_int = 0;
+/// The property's description, empty when it has none.
+pub const FIFTYONE_DEGREES_PROPERTY_TEXT_DESCRIPTION: c_int = 1;
+/// The name of the category the property is in, empty when it is in none.
+pub const FIFTYONE_DEGREES_PROPERTY_TEXT_CATEGORY: c_int = 2;
+/// The URL of more about the property, empty when it has none.
+pub const FIFTYONE_DEGREES_PROPERTY_TEXT_URL: c_int = 3;
+/// The property's default value as text.
+pub const FIFTYONE_DEGREES_PROPERTY_TEXT_DEFAULT_VALUE: c_int = 4;
+
+extern "C" {
+    /// Returns the number of properties the data file defines, including
+    /// those the data set was not created with.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetIpiGet`] and not yet
+    /// be released.
+    pub fn fiftyoneDegreesIpiGetPropertyCount(data_set: *mut DataSetIpi) -> u32;
+
+    /// Reads the fields of the data file property at `property_index` that
+    /// are not text. Any output pointer can be null, and the name is read
+    /// only when `is_available` or `required_property_index` is not.
+    /// `is_available` is true when the data set was created with the
+    /// property, and `required_property_index` is the index the results
+    /// getters take for it, or -1 when it has none. Returns false when the
+    /// property cannot be read, or the property names no component, which
+    /// sets `exception`.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetIpiGet`] and not yet
+    /// be released. Each output pointer must be null or writable, and
+    /// `exception` must be writable.
+    pub fn fiftyoneDegreesIpiGetProperty(
+        data_set: *mut DataSetIpi,
+        property_index: u32,
+        value_type: *mut u8,
+        component_id: *mut u8,
+        display_order: *mut u8,
+        is_mandatory: *mut bool,
+        is_list: *mut bool,
+        is_obsolete: *mut bool,
+        show: *mut bool,
+        show_values: *mut bool,
+        map_count: *mut u32,
+        is_available: *mut bool,
+        required_property_index: *mut c_int,
+        exception: *mut Exception,
+    ) -> bool;
+
+    /// Reads where the values of the data file property at `property_index`
+    /// are in the values collection: the index of its first value, the
+    /// number of its values, and the index of its default value, or -1 when
+    /// it has none. Any output pointer can be null, and the default value is
+    /// found only when `default_value_index` is not. Returns false when the
+    /// property or its default value cannot be read.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetIpiGet`] and not yet
+    /// be released. Each output pointer must be null or writable, and
+    /// `exception` must be writable.
+    pub fn fiftyoneDegreesIpiGetPropertyValueIndexes(
+        data_set: *mut DataSetIpi,
+        property_index: u32,
+        first_value_index: *mut u32,
+        value_count: *mut u32,
+        default_value_index: *mut c_long,
+        exception: *mut Exception,
+    ) -> bool;
+
+    /// Gets the text `text` of the data file property at `property_index`,
+    /// one of the `FIFTYONE_DEGREES_PROPERTY_TEXT_` constants. The text is
+    /// written into `buffer` when it fits, and otherwise into memory the
+    /// caller frees with [`common::fiftyoneDegreesFree`] when the pointer returned is
+    /// not `buffer`. Returns null when the property or the text cannot be
+    /// read.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetIpiGet`] and not yet
+    /// be released. `buffer` must point to `buffer_length` writable bytes,
+    /// and `exception` must be writable.
+    pub fn fiftyoneDegreesIpiGetPropertyText(
+        data_set: *mut DataSetIpi,
+        property_index: u32,
+        text: c_int,
+        buffer: *mut c_char,
+        buffer_length: usize,
+        exception: *mut Exception,
+    ) -> *mut c_char;
+
+    /// Gets the name of the data tier at `map_index` among those the data
+    /// file property at `property_index` is in, written as
+    /// [`fiftyoneDegreesIpiGetPropertyText`] writes a text. Returns null
+    /// when the name cannot be read.
+    ///
+    /// # Safety
+    /// As for [`fiftyoneDegreesIpiGetPropertyText`].
+    pub fn fiftyoneDegreesIpiGetPropertyMapText(
+        data_set: *mut DataSetIpi,
+        property_index: u32,
+        map_index: u32,
+        buffer: *mut c_char,
+        buffer_length: usize,
+        exception: *mut Exception,
+    ) -> *mut c_char;
 }
 
 // ---------------------------------------------------------------------------
