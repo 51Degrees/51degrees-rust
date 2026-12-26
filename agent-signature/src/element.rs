@@ -433,7 +433,7 @@ impl AgentSignatureElement {
         // reported. The number checked is bounded, because each can cost a
         // directory wait and the header is written by the sender.
         // The request waits for one wait budget in all, across every
-        // signature, directory and card, counted from here.
+        // signature, directory, and card, counted from here.
         let wait_end = Instant::now()
             .checked_add(self.settings.wait_budget)
             .unwrap_or_else(Instant::now);
