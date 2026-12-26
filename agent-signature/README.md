@@ -128,6 +128,19 @@ given to a request that differs only in that header. A signature covering
 `@authority` and `signature-agent`, as the protocol draft's own example does,
 needs only the accepted headers.
 
+The element also holds what it reads to these rules.
+
+- The host of an address in `Signature-Agent` is an IPv6 address in square
+  brackets, or labels with a single dot between them and an optional dot at the
+  end. A label holds ASCII letters, digits, hyphens, and underscores, starts
+  with a letter or a digit, and has at most 63 characters. Any other host is
+  Malformed.
+- A key is used only where its `kty` and `crv` are written exactly as RFC 7518
+  and RFC 8037 register them, so `p-256` is not `P-256`.
+- A covered component whose value is not ASCII reports ComponentUnavailable.
+- A key directory or an agent card is read to 64 levels of nesting. A deeper
+  one cannot be read.
+
 ## Fetching keys
 
 The first request from an agent starts one fetch of the agent's key directory
@@ -143,7 +156,9 @@ element. `ReqwestClient` looks each host name up on a thread of its own, which
 can outlast its fetch, and no more than 256 lookups run at once for one
 client. A key directory fetch refused at either limit reports
 DirectoryUnavailable and isn't remembered, so the next request from that agent
-tries again. A fetch connects only to an address that the IANA IPv4 and IPv6
+tries again. A client of your own that calls `ReqwestClient` cannot pass on that
+a lookup was refused at the limit, so that failure is remembered as any other
+is. A fetch connects only to an address that the IANA IPv4 and IPv6
 Special-Purpose Address Registries don't mark as not globally reachable (RFC
 6890 sections 2.2.2 and 2.2.3, with globally reachable as RFC 8190 section 2.1
 defines it), and never to a multicast address. An IPv6 address that carries an
@@ -159,7 +174,8 @@ asked for is refused.
 A warning is logged once for each address whose fetch was tried and failed, for
 up to 1,000 addresses. An address the element does not fetch is logged at debug
 level, except that a name a client of your own refuses is logged as a warning,
-because the element cannot tell why that client failed.
+because the element cannot tell why that client failed. A card listed in a
+registry is read once, so its failure is always a warning.
 
 Where registries of agent cards are configured, each must be HTTPS with no
 user information, and they are read once for the life of the element. A
