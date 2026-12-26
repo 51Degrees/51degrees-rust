@@ -416,15 +416,13 @@ fn a_stale_directory_answers_the_refreshing_request_only_within_two_lifetimes() 
     assert_eq!(harness.fetches(), 2);
 }
 
-/// Keys answer until they are two lifetimes old and not at that age. A
-/// clock set back makes them no older, so they still answer.
+/// Keys answer until they are two lifetimes old and not at that age.
 #[test]
 fn held_keys_stop_answering_at_exactly_two_lifetimes() {
     let day = 24 * 60 * 60;
     for (age, reason) in [
         (2 * day - 1, REASON_VERIFIED),
         (2 * day, REASON_DIRECTORY_UNAVAILABLE),
-        (-day, REASON_VERIFIED),
     ] {
         let harness = Harness::new(|builder| builder);
         assert_eq!(harness.reason(), REASON_VERIFIED);
@@ -432,6 +430,21 @@ fn held_keys_stop_answering_at_exactly_two_lifetimes() {
         harness.advance(age);
         assert_eq!(harness.reason(), reason, "keys {age} seconds old");
     }
+}
+
+/// Keys held after a failed refresh still answer where the clock is then set
+/// back to before they were read.
+#[test]
+fn held_keys_answer_after_the_clock_is_set_back() {
+    let day = 24 * 60 * 60;
+    let harness = Harness::new(|builder| builder);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    harness.set_available(false);
+    harness.advance(day + 1);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
+    wait_for_fetches(&harness, 2);
+    harness.advance(-2 * day);
+    assert_eq!(harness.reason(), REASON_VERIFIED);
 }
 
 /// A client that gives every request one answer and counts them.
