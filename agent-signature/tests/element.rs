@@ -29,6 +29,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use fiftyone_agent_signature::constants::*;
 use fiftyone_agent_signature::AgentSignatureElement;
@@ -802,29 +804,46 @@ fn a_shared_secret_key_is_an_unsupported_algorithm() {
 /// The exponent of an RSA key decides whether the key is used. The exponents
 /// 3 and 65537 verify the signature made with their key. An exponent over 31
 /// bits, and 65537 written with a leading zero byte, are not used, so the
-/// signature made with the key reads Invalid SignatureMismatch.
+/// signature made with the key reads Invalid SignatureMismatch. So does one
+/// made with a key of 2047 bits, and one whose key has its modulus written
+/// with a leading zero byte.
 #[test]
-fn an_rsa_key_is_used_only_with_an_exponent_in_range() {
+fn an_rsa_key_is_used_only_with_a_modulus_and_an_exponent_in_range() {
     let vectors: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/rsapss_request.json"))
             .expect("the RSA vectors should be JSON");
     let verified = (STATUS_VERIFIED, REASON_VERIFIED);
     let mismatch = (STATUS_INVALID, REASON_SIGNATURE_MISMATCH);
-    for (exponent, written, expected) in [
-        (3_u64, None, verified),
-        (65_537, None, verified),
-        (65_537, Some("AAEAAQ"), mismatch),
-        (4_294_967_297, None, mismatch),
-    ] {
+    let as_made = |_: &str, text: &str| text.to_owned();
+    let padded = |padded: &'static str| {
+        move |name: &str, text: &str| {
+            if name != padded {
+                return text.to_owned();
+            }
+            let mut bytes = URL_SAFE_NO_PAD.decode(text).expect("base64url");
+            bytes.insert(0, 0);
+            URL_SAFE_NO_PAD.encode(bytes)
+        }
+    };
+    type Written = Box<dyn Fn(&str, &str) -> String>;
+    let cases: [(u64, u64, &str, Written, _); 6] = [
+        (2048, 3, "as made", Box::new(as_made), verified),
+        (2048, 65_537, "as made", Box::new(as_made), verified),
+        (2048, 65_537, "e padded", Box::new(padded("e")), mismatch),
+        (2048, 65_537, "n padded", Box::new(padded("n")), mismatch),
+        (2048, 4_294_967_297, "as made", Box::new(as_made), mismatch),
+        (2047, 65_537, "as made", Box::new(as_made), mismatch),
+    ];
+    for (bits, exponent, form, written, expected) in cases {
         let vector = vectors
             .as_array()
-            .and_then(|all| all.iter().find(|one| one["exponent"] == exponent))
+            .and_then(|all| all.iter().find(|one| one["bits"] == bits && one["exponent"] == exponent))
             .expect("the RSA vector should be there");
         let text = |name: &str| vector[name].as_str().expect("a string");
         let directory = format!(
             "{{\"keys\":[{{\"kty\":\"RSA\",\"kid\":\"rsa-key\",\"n\":\"{}\",\"e\":\"{}\"}}]}}",
-            text("n"),
-            written.unwrap_or(text("e"))
+            written("n", text("n")),
+            written("e", text("e"))
         );
         let harness = Harness::new(
             FakeClient::default().with(DIRECTORY_URL, FakeResponse::directory(directory)),
@@ -842,7 +861,7 @@ fn an_rsa_key_is_used_only_with_an_exponent_in_range() {
         assert_eq!(
             outcome(&harness.process_signed(&signed, &[])),
             (expected.0.to_owned(), expected.1.to_owned()),
-            "the exponent {exponent}, written {written:?}"
+            "{bits} bits, the exponent {exponent}, {form}"
         );
     }
 }

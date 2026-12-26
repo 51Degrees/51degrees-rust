@@ -189,7 +189,7 @@ fn modulus_bits(modulus: &[u8]) -> usize {
 /// SignatureMismatch. An exponent that passes is then held to ring's own
 /// rules, which take an odd exponent of 3 or more with no leading zero
 /// byte, the form RFC 7518 section 6.3.1.2 gives `e` in, and a key ring
-/// doesn't take reads the same way.
+/// doesn't take reads the same way. It holds the modulus to the same form.
 fn is_usable_rsa_exponent(exponent: &[u8]) -> bool {
     if exponent.is_empty() || exponent.len() > MAXIMUM_RSA_EXPONENT_BYTES {
         return false;
