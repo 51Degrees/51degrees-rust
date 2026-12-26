@@ -282,5 +282,14 @@ pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 /// and a later request for that directory tries again.
 pub const MAXIMUM_FETCHES_RUNNING: usize = 64;
 
+/// The most host name lookups one built-in client runs at once. Each lookup
+/// runs on a thread of its own, which the system's resolver can hold for
+/// longer than the fetch timeout, so the bound on fetches doesn't bound it.
+/// This is four times that bound, so fetches go on while lookups whose fetch
+/// has ended finish. A fetch whose lookup cannot start because the bound is
+/// reached reports DirectoryUnavailable, and a later request for that
+/// directory tries again.
+pub const MAXIMUM_LOOKUPS_RUNNING: usize = 4 * MAXIMUM_FETCHES_RUNNING;
+
 /// The longest period any of the builder's period settings may be given.
 pub const MAXIMUM_PERIOD: Duration = Duration::from_secs(365 * 24 * 60 * 60);

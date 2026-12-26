@@ -26,17 +26,20 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use fiftyone_pipeline_core::{Evidence, Pipeline};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::Value;
 
+use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
-use crate::http::{HttpClient, HttpRequest, HttpResponse};
+use crate::fetcher::Fetcher;
+use crate::http::{HttpClient, HttpRequest, HttpResponse, LOOKUP_NOT_STARTED};
 use crate::keys::KeyDirectory;
+use crate::signature_agent::SignatureAgentEntry;
 use crate::signature_base::{build_signature_base, ComponentResolver};
 use crate::signature_input::SignatureCandidate;
 use crate::structured_field::{parse_dictionary, serialize_item, Item};
@@ -406,6 +409,66 @@ fn a_stale_directory_answers_the_refreshing_request_only_within_two_lifetimes() 
     // refresh waits for it, and the refresh fails.
     assert_eq!(harness.reason(), REASON_DIRECTORY_UNAVAILABLE);
     assert_eq!(harness.fetches(), 2);
+}
+
+/// A client that fails every request with one reason and counts them.
+struct Failing {
+    reason: String,
+    calls: AtomicUsize,
+}
+
+impl HttpClient for Failing {
+    fn get(&self, _: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(self.reason.clone())
+    }
+}
+
+/// A fetch whose host name lookup could not start isn't remembered, for a
+/// directory or an agent card, so the next request tries again. Any other
+/// failure is remembered.
+#[test]
+fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
+    let refused = format!("error sending request: {LOOKUP_NOT_STARTED}: 256 were running");
+    for (agent_type, reason, calls) in [
+        (AGENT_TYPE_DIRECTORY, refused.as_str(), 2),
+        (AGENT_TYPE_CIMD, refused.as_str(), 2),
+        (AGENT_TYPE_DIRECTORY, "the directory is down", 1),
+        (AGENT_TYPE_CIMD, "the card is down", 1),
+    ] {
+        let client = Arc::new(Failing {
+            reason: reason.to_owned(),
+            calls: AtomicUsize::new(0),
+        });
+        let clock: crate::Clock = Arc::new(|| DateTime::<Utc>::from_timestamp(SIGNED_AT, 0).unwrap());
+        let fetcher = Fetcher::new(client.clone(), Arc::clone(&clock), 1024);
+        let times = CacheTimes {
+            lifetime: TimeDelta::hours(24),
+            negative_lifetime: TimeDelta::minutes(5),
+            fetch_timeout: Duration::from_secs(5),
+        };
+        let cache = DirectoryCache::new(Arc::new(fetcher), clock, 10, times);
+        let agent = SignatureAgentEntry {
+            label: "agent1".to_owned(),
+            value: AGENT.to_owned(),
+            agent_type: agent_type.to_owned(),
+            key_url: Some(DIRECTORY_URL.to_owned()),
+            inline_directory: None,
+        };
+        for _ in 0..2 {
+            let Lookup::Resolved(entry) =
+                cache.lookup(&agent, Instant::now() + Duration::from_secs(30))
+            else {
+                panic!("{agent_type}, {reason}: the fetch should have finished");
+            };
+            assert!(!entry.is_success(), "{agent_type}, {reason}");
+        }
+        assert_eq!(
+            client.calls.load(Ordering::SeqCst),
+            calls,
+            "{agent_type}, {reason}"
+        );
+    }
 }
 
 /// Wait for the background fetches to reach `count`.

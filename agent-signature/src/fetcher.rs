@@ -36,7 +36,7 @@ use crate::constants::{
     AGENT_TYPE_CIMD, AGENT_TYPE_JWKS_URI, DIRECTORY_MEDIA_TYPE, JSON_MEDIA_TYPE,
     REGISTRY_MEDIA_TYPE, TAG_DIRECTORY,
 };
-use crate::http::{HttpClient, HttpRequest, HttpResponse};
+use crate::http::{HttpClient, HttpRequest, HttpResponse, LOOKUP_NOT_STARTED};
 use crate::keys::{AgentCard, KeyDirectory};
 use crate::signature_base::{
     ascii_bytes, build_authority, build_signature_base, BaseFailure, ComponentResolver,
@@ -156,32 +156,27 @@ impl Fetcher {
 
     /// Fetch an agent card, or `None` where it cannot be read.
     pub(crate) fn fetch_card(&self, url: &str, deadline: Instant) -> Option<AgentCard> {
-        let response = match self.send(url, JSON_MEDIA_TYPE, deadline) {
-            Ok(response) => response,
-            Err(reason) => {
-                log_card_failure(url, &reason);
-                return None;
-            }
-        };
+        self.read_card(url, deadline)
+            .map_err(|reason| log_card_failure(url, &reason))
+            .ok()
+    }
+
+    /// Fetch an agent card, or give the reason it cannot be read.
+    fn read_card(&self, url: &str, deadline: Instant) -> Result<AgentCard, String> {
+        let response = self.send(url, JSON_MEDIA_TYPE, deadline)?;
         if response.status != STATUS_OK {
-            log_card_failure(url, &format!("the response status was {}", response.status));
-            return None;
+            return Err(format!("the response status was {}", response.status));
         }
         // The registry draft says a card is returned directly with a 200, so
         // a card reached through a redirect is not the card asked for.
         if was_redirected(&response, url) {
-            log_card_failure(url, "the request was redirected");
-            return None;
+            return Err("the request was redirected".to_owned());
         }
         let Some(body) = self.read_body(&response) else {
-            log_card_failure(url, "the card was too long to read");
-            return None;
+            return Err("the card was too long to read".to_owned());
         };
-        let card = AgentCard::parse_text(&String::from_utf8_lossy(body), url);
-        if card.is_none() {
-            log_card_failure(url, "the card could not be read");
-        }
-        card
+        AgentCard::parse_text(&String::from_utf8_lossy(body), url)
+            .ok_or_else(|| "the card could not be read".to_owned())
     }
 
     /// Fetch a registry of agent cards and return the card addresses it
@@ -208,8 +203,12 @@ impl Fetcher {
     }
 
     fn fetch_card_and_keys(&self, url: &str, deadline: Instant) -> DirectoryEntry {
-        let Some(card) = self.fetch_card(url, deadline) else {
-            return self.failed(url, "the agent card could not be read");
+        let card = match self.read_card(url, deadline) {
+            Ok(card) => card,
+            Err(reason) => {
+                log_card_failure(url, &reason);
+                return self.failed(url, format!("the agent card could not be read: {reason}"));
+            }
         };
         if let Some(jwks) = card.jwks.clone() {
             return DirectoryEntry::succeeded(jwks, Some(card), (self.clock)(), None);
@@ -299,13 +298,22 @@ impl Fetcher {
         Some(&response.body)
     }
 
+    /// The entry for a fetch that failed, which is remembered for the
+    /// negative cache lifetime. One whose host name lookup could not start is
+    /// dated the earliest time there is, as the cache dates a fetch that
+    /// could not start, so the next request tries again.
     fn failed(&self, url: &str, reason: impl Into<String>) -> DirectoryEntry {
         let reason = reason.into();
         log::warn!(
             "The key directory at '{url}' could not be read because {reason}. The request \
              reports the Unverified status, which is not evidence against the agent."
         );
-        DirectoryEntry::failed((self.clock)(), reason)
+        let fetched_at = if reason.contains(LOOKUP_NOT_STARTED) {
+            DateTime::<Utc>::MIN_UTC
+        } else {
+            (self.clock)()
+        };
+        DirectoryEntry::failed(fetched_at, reason)
     }
 
     fn report_millisecond_times(&self, url: &str, directory: &KeyDirectory) {

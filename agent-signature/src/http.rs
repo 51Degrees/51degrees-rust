@@ -89,6 +89,11 @@ impl HttpResponse {
     }
 }
 
+/// The start of the reason a fetch fails with where the built-in client
+/// could not start its host name lookup. Such a fetch says nothing of the
+/// address, so its failure isn't remembered.
+pub(crate) const LOOKUP_NOT_STARTED: &str = "the host name lookup could not start";
+
 /// Sends the GET requests the element makes.
 ///
 /// Implementations must be `Send + Sync`, because one element serves many
@@ -112,13 +117,16 @@ mod reqwest_client {
     use std::io::Read;
     use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
     use std::pin::Pin;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll, Waker};
 
     use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-    use super::{HttpClient, HttpRequest, HttpResponse};
+    use super::{HttpClient, HttpRequest, HttpResponse, LOOKUP_NOT_STARTED};
     use crate::address::{is_refused, REFUSED_ADDRESS};
+    use crate::constants::MAXIMUM_LOOKUPS_RUNNING;
+    use crate::pending::{lock, Place};
 
     /// Looks a host name up, giving its addresses.
     pub(crate) type Lookup = dyn Fn(&str) -> std::io::Result<Vec<IpAddr>> + Send + Sync;
@@ -152,7 +160,10 @@ mod reqwest_client {
             let client = reqwest::blocking::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
-                .dns_resolver(Arc::new(CheckedResolver { lookup }))
+                .dns_resolver(Arc::new(CheckedResolver {
+                    lookup,
+                    running: Arc::new(AtomicUsize::new(0)),
+                }))
                 .build()
                 .map_err(|error| format!("the HTTP client could not be built: {error}"))?;
             Ok(ReqwestClient { client })
@@ -184,14 +195,21 @@ mod reqwest_client {
     /// that passed the checks, in the order the lookup gave them. The lookup
     /// runs on a thread of its own, so the client's thread, which drives
     /// every fetch, goes on with the others while it runs. The fetch's time
-    /// limit covers the lookup, as it covers the rest of the fetch.
+    /// limit covers its wait for the lookup. The lookup itself can run for
+    /// longer, so no more than `MAXIMUM_LOOKUPS_RUNNING` run at once.
     struct CheckedResolver {
         lookup: Arc<Lookup>,
+        /// The lookups running now.
+        running: Arc<AtomicUsize>,
     }
 
     impl Resolve for CheckedResolver {
         fn resolve(&self, name: Name) -> Resolving {
-            let checked = CheckedLookup::start(Arc::clone(&self.lookup), name.as_str().to_owned());
+            let checked = CheckedLookup::start(
+                Arc::clone(&self.lookup),
+                &self.running,
+                name.as_str().to_owned(),
+            );
             Box::pin(async move {
                 let addresses = checked.await.map_err(
                     |reason| -> Box<dyn std::error::Error + Send + Sync> { reason.into() },
@@ -216,26 +234,33 @@ mod reqwest_client {
     }
 
     impl CheckedLookup {
-        fn start(lookup: Arc<Lookup>, host: String) -> Self {
+        /// Start the lookup of `host`, or give the reason it can't start,
+        /// where too many are running or no thread can be had.
+        fn start(lookup: Arc<Lookup>, running: &Arc<AtomicUsize>, host: String) -> Self {
             let state: Arc<Mutex<LookupState>> = Arc::new(Mutex::new((None, None)));
+            let Some(place) = Place::claim(running, MAXIMUM_LOOKUPS_RUNNING) else {
+                lock(&state).0 = Some(Err(format!(
+                    "{LOOKUP_NOT_STARTED}: {MAXIMUM_LOOKUPS_RUNNING} lookups were already running"
+                )));
+                return CheckedLookup { state };
+            };
             let shared = Arc::clone(&state);
             let spawned = std::thread::Builder::new()
-                .name("agent-signature-lookup".to_owned())
+                .name("fiftyone-agent-signature-lookup".to_owned())
                 .spawn(move || {
                     let found = checked_addresses(&*lookup, &host);
                     let waker = {
-                        let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut state = lock(&shared);
                         state.0 = Some(found);
                         state.1.take()
                     };
                     if let Some(waker) = waker {
                         waker.wake();
                     }
+                    drop(place);
                 });
             if let Err(error) = spawned {
-                state.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(Err(format!(
-                    "the host name lookup could not start: {error}"
-                )));
+                lock(&state).0 = Some(Err(format!("{LOOKUP_NOT_STARTED}: {error}")));
             }
             CheckedLookup { state }
         }
@@ -245,7 +270,7 @@ mod reqwest_client {
         type Output = Result<Vec<IpAddr>, String>;
 
         fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = lock(&self.state);
             match state.0.take() {
                 Some(found) => Poll::Ready(found),
                 None => {
@@ -323,11 +348,12 @@ mod reqwest_client {
 #[cfg(all(test, feature = "reqwest-client"))]
 mod tests {
     use std::net::IpAddr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::constants::{MAXIMUM_FETCHES_RUNNING, MAXIMUM_LOOKUPS_RUNNING};
 
     fn addresses(list: &[&str]) -> Vec<IpAddr> {
         list.iter()
@@ -471,7 +497,7 @@ mod tests {
                 .respond(tiny_http::Response::from_string("{}"))
                 .unwrap();
         });
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let direct = get(&client, &format!("http://127.0.0.1:{port}/keys"));
         let took = started.elapsed();
         assert_eq!(direct.map(|response| response.status), Ok(200));
@@ -486,5 +512,81 @@ mod tests {
                 .is_err_and(|reason| reason.contains("the address may not be fetched")),
             "{slow:?}"
         );
+    }
+
+    /// A client whose lookups all wait until the flag is true, the number of
+    /// lookups started, and the flag.
+    fn holding_client() -> (Arc<ReqwestClient>, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        let started = Arc::new(AtomicUsize::new(0));
+        let open = Arc::new(AtomicBool::new(false));
+        let (counted, opened) = (Arc::clone(&started), Arc::clone(&open));
+        let lookup: Arc<Lookup> = Arc::new(move |_: &str| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            // The limit keeps a failed test from leaving threads behind.
+            let limit = Instant::now() + Duration::from_secs(120);
+            while !opened.load(Ordering::SeqCst) && Instant::now() < limit {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(addresses(&["127.0.0.1"]))
+        });
+        let client = Arc::new(ReqwestClient::with_lookup(lookup).unwrap());
+        (client, started, open)
+    }
+
+    /// The reason a fetch from the host fails with.
+    fn failure(client: &ReqwestClient, host: &str, timeout: Duration) -> String {
+        client
+            .get(&HttpRequest {
+                url: &format!("http://{host}:9/keys"),
+                accept: "application/json",
+                user_agent: "test",
+                timeout,
+                max_response_bytes: 1024,
+            })
+            .map(|response| response.status)
+            .expect_err("the fetch should fail")
+    }
+
+    /// A lookup keeps its place until its thread ends, however long ago its
+    /// fetch timed out. No more run at once than the limit, a fetch past it
+    /// is refused with a reason of its own, and one made after the lookups
+    /// end is looked up.
+    #[test]
+    fn no_more_lookups_run_at_once_than_the_limit() {
+        let (client, started, open) = holding_client();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        // Each round is as many fetches as one element runs at once, and
+        // every one times out while its lookup is held.
+        while started.load(Ordering::SeqCst) < MAXIMUM_LOOKUPS_RUNNING {
+            assert!(Instant::now() < deadline, "the limit was never reached");
+            let fetches: Vec<_> = (0..MAXIMUM_FETCHES_RUNNING)
+                .map(|index| {
+                    let client = Arc::clone(&client);
+                    std::thread::spawn(move || {
+                        let host = format!("held{index}.example");
+                        failure(&client, &host, Duration::from_millis(200))
+                    })
+                })
+                .collect();
+            for fetch in fetches {
+                fetch.join().unwrap();
+            }
+        }
+        for _ in 0..10 {
+            let reason = failure(&client, "beyond.example", Duration::from_secs(30));
+            assert!(reason.contains(LOOKUP_NOT_STARTED), "{reason}");
+        }
+        assert_eq!(started.load(Ordering::SeqCst), MAXIMUM_LOOKUPS_RUNNING);
+
+        open.store(true, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let reason = failure(&client, "after.example", Duration::from_secs(30));
+            if reason.contains("the address may not be fetched") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{reason}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

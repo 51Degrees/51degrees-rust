@@ -37,7 +37,9 @@
 //! stolen key.
 //!
 //! No more than `MAXIMUM_FETCHES_RUNNING` fetches run at once, because the
-//! sender chooses the address and each fetch holds a thread.
+//! sender chooses the address and each fetch holds a thread. The built-in
+//! client looks a host name up on another thread, which
+//! `MAXIMUM_LOOKUPS_RUNNING` bounds.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -50,7 +52,7 @@ use fiftyone_caching::{Cache, LruCache, PutCache};
 
 use crate::constants::MAXIMUM_FETCHES_RUNNING;
 use crate::fetcher::{DirectoryEntry, Fetcher};
-use crate::pending::{lock, Pending};
+use crate::pending::{lock, Pending, Place};
 use crate::signature_agent::SignatureAgentEntry;
 use crate::Clock;
 
@@ -166,7 +168,7 @@ impl Loader {
     /// with a failure dated the earliest time there is, so the entry counts
     /// as old at once and the next request tries again.
     fn start(self: &Arc<Self>, pending: &Arc<PendingEntry>) {
-        let Some(place) = RunningFetch::claim(&self.running) else {
+        let Some(place) = Place::claim(&self.running, MAXIMUM_FETCHES_RUNNING) else {
             log::debug!(
                 "The key directory at '{}' was not fetched because \
                  {MAXIMUM_FETCHES_RUNNING} fetches are already running.",
@@ -204,38 +206,6 @@ impl Loader {
             self.fetcher.fetch(&self.url, &self.agent_type, deadline)
         }))
         .unwrap_or_else(|_| DirectoryEntry::failed((self.clock)(), "the fetch did not complete"))
-    }
-}
-
-/// One of the places among the fetches allowed to run at once, given back
-/// when it is dropped, which is when the fetch thread ends or could not be
-/// started.
-struct RunningFetch(Arc<AtomicUsize>);
-
-impl RunningFetch {
-    /// Take a place, or `None` where every place is taken.
-    fn claim(running: &Arc<AtomicUsize>) -> Option<Self> {
-        let mut count = running.load(Ordering::SeqCst);
-        loop {
-            if count >= MAXIMUM_FETCHES_RUNNING {
-                return None;
-            }
-            match running.compare_exchange_weak(
-                count,
-                count + 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return Some(RunningFetch(Arc::clone(running))),
-                Err(actual) => count = actual,
-            }
-        }
-    }
-}
-
-impl Drop for RunningFetch {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
