@@ -100,6 +100,19 @@ pub struct HttpFailure {
     pub not_started: bool,
 }
 
+impl HttpFailure {
+    /// The level the failure is logged at. One that was not started can come
+    /// with every request while the limit is reached, so it is debug, as a
+    /// fetch refused at its own limit is.
+    pub(crate) fn level(&self) -> log::Level {
+        if self.not_started {
+            log::Level::Debug
+        } else {
+            log::Level::Warn
+        }
+    }
+}
+
 impl From<String> for HttpFailure {
     fn from(reason: String) -> Self {
         HttpFailure {

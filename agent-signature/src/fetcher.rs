@@ -157,7 +157,7 @@ impl Fetcher {
     /// Fetch an agent card, or `None` where it cannot be read.
     pub(crate) fn fetch_card(&self, url: &str, deadline: Instant) -> Option<AgentCard> {
         self.read_card(url, deadline)
-            .map_err(|failure| log_card_failure(url, &failure.reason))
+            .map_err(|failure| log_card_failure(log::Level::Warn, url, &failure.reason))
             .ok()
     }
 
@@ -206,7 +206,7 @@ impl Fetcher {
         let card = match self.read_card(url, deadline) {
             Ok(card) => card,
             Err(mut failure) => {
-                log_card_failure(url, &failure.reason);
+                log_card_failure(failure.level(), url, &failure.reason);
                 failure.reason = format!("the agent card could not be read: {}", failure.reason);
                 return self.failed(url, failure);
             }
@@ -309,11 +309,14 @@ impl Fetcher {
     /// dated the earliest time there is, as the cache dates a fetch that
     /// could not start, so the next request tries again.
     fn failed(&self, url: &str, failure: impl Into<HttpFailure>) -> DirectoryEntry {
+        let failure = failure.into();
+        let level = failure.level();
         let HttpFailure {
             reason,
             not_started,
-        } = failure.into();
-        log::warn!(
+        } = failure;
+        log::log!(
+            level,
             "The key directory at '{url}' could not be read because {reason}. The request \
              reports the Unverified status, which is not evidence against the agent."
         );
@@ -562,8 +565,9 @@ impl ComponentResolver for ResponseResolver<'_> {
 }
 
 /// Logs an agent card that could not be read.
-fn log_card_failure(url: &str, reason: &str) {
-    log::warn!(
+fn log_card_failure(level: log::Level, url: &str, reason: &str) {
+    log::log!(
+        level,
         "The agent card at '{url}' could not be read because {reason}. The signature \
          status is unaffected."
     );
