@@ -134,7 +134,9 @@ The first request from an agent starts one fetch of the agent's key directory
 on a thread of its own and waits for at most the wait budget, 350 milliseconds
 by default. Where the fetch has not finished by then, the request reports
 Timeout and the fetch carries on, so a later request from that agent finds the
-keys. This is deliberate, and not a fault. The directories are held in a
+keys. This is deliberate, and not a fault. A request with more than one
+signature waits for one wait budget in all, across every key directory and
+registry card it needs, and a registry card is waited for last. The directories are held in a
 bounded cache for a day, a failed fetch is remembered for five minutes, and no
 more than 64 fetches run at once. A fetch connects only to an address that the
 IANA IPv4 and IPv6 Special-Purpose Address Registries don't mark as not

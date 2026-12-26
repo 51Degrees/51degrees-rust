@@ -194,7 +194,8 @@ impl AgentSignatureElement {
         self.settings.negative_cache_lifetime
     }
 
-    /// How long a request waits for a key directory fetch.
+    /// How long a request waits in all, across every key directory and
+    /// registry card it needs.
     pub fn wait_budget(&self) -> Duration {
         self.settings.wait_budget
     }
@@ -663,11 +664,6 @@ impl AgentSignatureElement {
         None
     }
 
-    /// The cards from the configured registries. The registries are read
-    /// once, on a thread of its own, the first time a request needs them. A
-    /// request that arrives before the read finishes waits for it until
-    /// `wait_end`, the end of its wait budget, and then gets no card, because
-    /// a card never changes whether a signature is valid.
     /// Fill the card properties of the outcome the request reports from the
     /// configured registries, once every signature's directory has been
     /// waited for. It waits only for what is left of the wait budget, and
@@ -685,6 +681,11 @@ impl AgentSignatureElement {
         outcome
     }
 
+    /// The cards from the configured registries. The registries are read
+    /// once, on a thread of its own, the first time a request needs them. A
+    /// request that arrives before the read finishes waits for it until
+    /// `wait_end`, the end of its wait budget, and then gets no card, because
+    /// a card never changes whether a signature is valid.
     fn registry_cards(&self, wait_end: Instant) -> Option<CardsByKeyUrl> {
         if self.settings.registries.is_empty() {
             return None;

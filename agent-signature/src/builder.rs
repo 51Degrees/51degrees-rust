@@ -162,9 +162,10 @@ impl AgentSignatureElementBuilder {
         self
     }
 
-    /// How long a request waits for a key directory fetch before it reports
-    /// Timeout. Default 350 milliseconds. The fetch carries on after the
-    /// budget runs out, so a later request finds the result.
+    /// How long a request waits in all, across every key directory and
+    /// registry card it needs, before it reports Timeout for a directory
+    /// still being fetched. Default 350 milliseconds. The fetch carries on
+    /// after the budget runs out, so a later request finds the result.
     pub fn set_wait_budget(mut self, wait_budget: Duration) -> Self {
         self.wait_budget = wait_budget;
         self
