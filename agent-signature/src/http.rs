@@ -244,25 +244,45 @@ mod reqwest_client {
                 )));
                 return CheckedLookup { state };
             };
-            let shared = Arc::clone(&state);
+            let lookup_thread = LookupThread {
+                state: Arc::clone(&state),
+                found: Err("the host name lookup did not complete".to_owned()),
+                _place: place,
+            };
             let spawned = std::thread::Builder::new()
                 .name("fiftyone-agent-signature-lookup".to_owned())
                 .spawn(move || {
-                    let found = checked_addresses(&*lookup, &host);
-                    let waker = {
-                        let mut state = lock(&shared);
-                        state.0 = Some(found);
-                        state.1.take()
-                    };
-                    if let Some(waker) = waker {
-                        waker.wake();
-                    }
-                    drop(place);
+                    let mut lookup_thread = lookup_thread;
+                    lookup_thread.found = checked_addresses(&*lookup, &host);
                 });
             if let Err(error) = spawned {
                 lock(&state).0 = Some(Err(format!("{LOOKUP_NOT_STARTED}: {error}")));
             }
             CheckedLookup { state }
+        }
+    }
+
+    /// Held by a lookup's thread. When the thread ends, whether the lookup
+    /// returned or panicked, it gives what was found to the waiting task and
+    /// then gives the lookup's place back.
+    struct LookupThread {
+        state: Arc<Mutex<LookupState>>,
+        /// What the lookup found, being an error until it returns.
+        found: Result<Vec<IpAddr>, String>,
+        _place: Place,
+    }
+
+    impl Drop for LookupThread {
+        fn drop(&mut self) {
+            let found = std::mem::replace(&mut self.found, Ok(Vec::new()));
+            let waker = {
+                let mut state = lock(&self.state);
+                state.0 = Some(found);
+                state.1.take()
+            };
+            if let Some(waker) = waker {
+                waker.wake();
+            }
         }
     }
 
@@ -588,5 +608,18 @@ mod tests {
             assert!(Instant::now() < deadline, "{reason}");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// A lookup that panics gives its fetch an error at once, rather than
+    /// leaving it to wait for its whole time limit.
+    #[test]
+    fn a_lookup_that_panics_fails_its_fetch() {
+        let lookup: Arc<Lookup> = Arc::new(|_: &str| panic!("the lookup panicked, as intended"));
+        let client = ReqwestClient::with_lookup(lookup).unwrap();
+        let reason = failure(&client, "agent.example", Duration::from_secs(10));
+        assert!(
+            reason.contains("the host name lookup did not complete"),
+            "{reason}"
+        );
     }
 }
