@@ -622,14 +622,17 @@ mod tests {
     }
 
     /// The built-in client says a name was not tried where none of its
-    /// addresses may be fetched, and only then.
+    /// addresses may be fetched, and only then, over HTTPS and over HTTP.
     #[test]
     fn a_name_with_only_refused_addresses_is_not_tried() {
-        for (list, not_tried) in [(&["10.0.0.1"] as &[&str], true), (&[], false)] {
-            let client = ReqwestClient::with_lookup(Arc::new(fixed(list))).unwrap();
-            let failed = failure(&client, "agent.example", Duration::from_secs(5));
-            assert_eq!(failed.not_tried, not_tried, "{failed:?}");
-            assert!(!failed.not_started, "{failed:?}");
+        for scheme in ["https", "http"] {
+            let url = format!("{scheme}://agent.example:9/keys");
+            for (list, not_tried) in [(&["10.0.0.1"] as &[&str], true), (&[], false)] {
+                let client = ReqwestClient::with_lookup(Arc::new(fixed(list))).unwrap();
+                let failed = failure_at(&client, &url, Duration::from_secs(5));
+                assert_eq!(failed.not_tried, not_tried, "{url}: {failed:?}");
+                assert!(!failed.not_started, "{url}: {failed:?}");
+            }
         }
     }
 
@@ -739,9 +742,14 @@ mod tests {
 
     /// Why a fetch from the host fails.
     fn failure(client: &ReqwestClient, host: &str, timeout: Duration) -> HttpFailure {
+        failure_at(client, &format!("http://{host}:9/keys"), timeout)
+    }
+
+    /// Why a fetch of the address fails.
+    fn failure_at(client: &ReqwestClient, url: &str, timeout: Duration) -> HttpFailure {
         client
             .get_or_failure(&HttpRequest {
-                url: &format!("http://{host}:9/keys"),
+                url,
                 accept: "application/json",
                 user_agent: "test",
                 timeout,
