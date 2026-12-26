@@ -852,6 +852,23 @@ fn an_address_that_is_not_fetched_takes_no_warning() {
     }
 }
 
+/// A fetch with no time left is never started, so it is logged at debug level,
+/// and its address can still be warned of.
+#[test]
+fn a_fetch_with_no_time_left_gives_no_warning() {
+    let fetcher = answering_fetcher(Err("failed".into()));
+    for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, AGENT_TYPE_CIMD] {
+        for (left, expected) in [(0, log::Level::Debug), (60, log::Level::Warn)] {
+            let messages = logged(|| {
+                let deadline = Instant::now() + Duration::from_secs(left);
+                fetcher.fetch("https://late.test/", agent_type, deadline);
+            });
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            assert_eq!(messages[0].0, expected, "{agent_type}, {left}s left");
+        }
+    }
+}
+
 /// An inline directory that can't be read, and an agent card that names keys
 /// at an address that may not be fetched, are logged at debug level.
 #[test]

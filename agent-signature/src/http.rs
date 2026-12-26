@@ -101,7 +101,8 @@ pub struct HttpFailure {
     /// was asked of the address and its failure isn't remembered.
     pub not_started: bool,
     /// Whether the address is one the element doesn't fetch, or holds its
-    /// keys itself, so nothing was asked of it.
+    /// keys itself, or no time was left to fetch it, so nothing was asked of
+    /// it.
     pub not_tried: bool,
 }
 

@@ -336,7 +336,7 @@ impl Fetcher {
     ) -> Result<HttpResponse, HttpFailure> {
         let timeout = deadline.saturating_duration_since(Instant::now());
         if timeout.is_zero() {
-            return Err("the fetch timed out".into());
+            return Err(HttpFailure::not_tried("the fetch timed out"));
         }
         self.client.get_or_failure(&HttpRequest {
             url,
