@@ -353,6 +353,95 @@ fn a_request_with_no_signature_says_why_each_detail_has_no_value() {
     assert_eq!(harness.client.total(), 0);
 }
 
+/// Empty signature headers give every property the value, or the message, of
+/// a request without them.
+#[test]
+fn empty_signature_headers_say_what_no_signature_headers_say() {
+    let harness = Harness::with_test_key();
+    let without = harness.process(&[("header.host", "example.com")]);
+    for evidence in [
+        [("header.signature", ""), ("header.signature-input", "")],
+        [("header.signature", "\t"), ("header.signature-agent", " ")],
+        [
+            ("header.signature-input", " "),
+            ("header.signature-agent", "\t"),
+        ],
+    ] {
+        let data = harness.process(&evidence);
+        for name in without.keys() {
+            let value = |data: &fiftyone_agent_signature::AgentSignatureData| {
+                data.get(&name).map_err(|error| error.message)
+            };
+            assert_eq!(value(&data), value(&without), "{name} {evidence:?}");
+        }
+    }
+    assert_eq!(harness.client.total(), 0);
+}
+
+/// An empty `Signature-Agent` header is the same as none.
+#[test]
+fn an_empty_signature_agent_is_no_agent() {
+    let harness = Harness::with_test_key();
+    for agent in [None, Some(""), Some(" "), Some("\t"), Some(" \t ")] {
+        let signed = Signed {
+            signature_agent: agent.map(str::to_owned),
+            ..Signer::default().sign()
+        };
+        assert_eq!(
+            outcome(&harness.process_signed(&signed, &[])),
+            (STATUS_UNVERIFIED.to_owned(), REASON_NO_AGENT.to_owned()),
+            "{agent:?}"
+        );
+    }
+}
+
+/// Forwarded signature headers that are empty are as if they weren't sent, so
+/// the headers of the request itself are read. One that isn't empty is enough
+/// for the forwarded ones to be read.
+#[test]
+fn empty_forwarded_signature_headers_leave_the_request_its_own() {
+    let harness = trusting_harness();
+    let signed = Signer::default().sign();
+    let input = signed.signature_input.as_str();
+    let verified = (STATUS_VERIFIED, REASON_VERIFIED);
+    let malformed = (STATUS_INVALID, REASON_MALFORMED);
+    for (signature, input, expected) in [
+        ("", "", verified),
+        ("\t", " ", verified),
+        ("", input, malformed),
+        (", ", "", malformed),
+    ] {
+        let mut evidence = signed_evidence(&signed);
+        evidence.push(("query.signature", signature));
+        evidence.push(("query.signature-input", input));
+        assert_eq!(
+            outcome(&harness.process(&evidence)),
+            (expected.0.to_owned(), expected.1.to_owned()),
+            "{signature:?} {input:?}"
+        );
+    }
+
+    // With no signature headers of its own, the request has none at all.
+    let absent = (STATUS_ABSENT.to_owned(), REASON_NO_SIGNATURE.to_owned());
+    for evidence in [
+        vec![("query.signature", ""), ("query.signature-input", "")],
+        vec![("query.signature", "\t")],
+        vec![("query.signature-input", "")],
+    ] {
+        assert_eq!(outcome(&harness.process(&evidence)), absent, "{evidence:?}");
+    }
+
+    // An empty forwarded Signature-Agent is the same as none.
+    let no_agent = Signed {
+        signature_agent: Some("\t".to_owned()),
+        ..signed.clone()
+    };
+    assert_eq!(
+        outcome(&harness.process(&forwarded_evidence(&no_agent))),
+        (STATUS_UNVERIFIED.to_owned(), REASON_NO_AGENT.to_owned())
+    );
+}
+
 #[test]
 fn one_signature_header_without_the_other_is_malformed() {
     let harness = Harness::with_test_key();

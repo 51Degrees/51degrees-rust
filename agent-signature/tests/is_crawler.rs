@@ -491,6 +491,49 @@ fn one_signature_header_without_the_other_is_not_web_bot_auth() {
     assert_unchanged(&result);
 }
 
+/// A signature header with nothing in it but spaces and tabs is read as if
+/// it weren't sent (RFC 9651 section 3.2). Two empty lines are joined with a
+/// comma, so that value isn't empty and can't be read.
+#[test]
+fn an_empty_signature_header_is_not_web_bot_auth() {
+    let good = Signer::default().sign();
+    let signature = Some(good.signature.as_str());
+    let input = Some(good.signature_input.as_str());
+    let absent = (STATUS_ABSENT, REASON_NO_SIGNATURE);
+    let malformed = (STATUS_INVALID, REASON_MALFORMED);
+    let pipeline = with_test_key();
+    let mut outcomes = Vec::new();
+    let mut expected = Vec::new();
+    for (signature, input, answer) in [
+        (Some(""), Some(""), absent),
+        (Some(" \t"), Some("\t "), absent),
+        (Some(""), None, absent),
+        (Some("\t"), None, absent),
+        (None, Some(""), absent),
+        (None, Some("\t"), absent),
+        (Some(""), input, malformed),
+        (Some("\t"), input, malformed),
+        (signature, Some(""), malformed),
+        (signature, Some("\t"), malformed),
+        (Some(", "), Some(", "), malformed),
+        (Some(", "), Some(""), malformed),
+        (Some(", "), None, malformed),
+        (Some(", "), input, malformed),
+        (Some(""), Some(", "), malformed),
+        (None, Some(", "), malformed),
+        (signature, Some(", "), malformed),
+    ] {
+        let mut evidence = Vec::new();
+        evidence.extend(signature.map(|value| ("header.signature", value)));
+        evidence.extend(input.map(|value| ("header.signature-input", value)));
+        let result = run(&pipeline, &evidence);
+        assert_unchanged(&result);
+        outcomes.push((signature, input, result.status, result.reason));
+        expected.push((signature, input, answer.0.to_owned(), answer.1.to_owned()));
+    }
+    assert_eq!(outcomes, expected);
+}
+
 #[test]
 fn a_signature_agent_header_alone_is_not_web_bot_auth() {
     let result = run(
