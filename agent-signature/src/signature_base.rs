@@ -69,24 +69,24 @@ pub(crate) fn repeats_an_identifier(components: &[Item]) -> bool {
 }
 
 /// Build the signature base: one line for each covered component in the
-/// order the signer listed them, then the `@signature-params` line. Every
-/// identifier is checked first, so a component that is not a string or is
-/// listed twice stops the signature before any value is read. The length of
-/// the base is then added up as each value is read, and nothing is built
-/// where it would pass `MAXIMUM_SIGNATURE_BASE_BYTES`.
+/// order the signer listed them, then the `@signature-params` line. The
+/// components are taken in that order, and the first that can't be rebuilt, or
+/// that takes the length past `MAXIMUM_SIGNATURE_BASE_BYTES`, stops the
+/// signature. A component's value is found before the length is compared, and
+/// nothing is built until every value is found.
 pub(crate) fn build_signature_base(
     components: &[Item],
     signature_params: &str,
     resolver: &dyn ComponentResolver,
 ) -> Result<String, BaseFailure> {
-    let mut identifiers = Vec::with_capacity(components.len());
+    let params_line = format!("\"{SIGNATURE_PARAMS_NAME}\": {signature_params}");
+    let mut size = params_line.len();
     let mut seen = HashSet::new();
+    let mut lines = Vec::with_capacity(components.len());
     for component in components {
         // RFC 9421 section 2.1 requires every component identifier to be a
         // string.
-        if component.as_string().is_none() {
-            return Err(BaseFailure::Unavailable);
-        }
+        let name = component.as_string().ok_or(BaseFailure::Unavailable)?;
         // Each identifier is written in its strict serialisation, which is
         // how a compliant signer wrote it whatever spelling the header used.
         // Comparing the serialized identifiers catches two spellings of one
@@ -95,16 +95,6 @@ pub(crate) fn build_signature_base(
         if !seen.insert(identifier.clone()) {
             return Err(BaseFailure::Unavailable);
         }
-        identifiers.push(identifier);
-    }
-    let params_line = format!("\"{SIGNATURE_PARAMS_NAME}\": {signature_params}");
-    let mut size = params_line.len();
-    if size > MAXIMUM_SIGNATURE_BASE_BYTES {
-        return Err(BaseFailure::TooLarge);
-    }
-    let mut values = Vec::with_capacity(components.len());
-    for (component, identifier) in components.iter().zip(&identifiers) {
-        let name = component.as_string().unwrap_or_default();
         let value = resolver
             .resolve(name, component)
             .ok_or(BaseFailure::Unavailable)?;
@@ -112,10 +102,13 @@ pub(crate) fn build_signature_base(
         if size > MAXIMUM_SIGNATURE_BASE_BYTES {
             return Err(BaseFailure::TooLarge);
         }
-        values.push(value);
+        lines.push((identifier, value));
+    }
+    if size > MAXIMUM_SIGNATURE_BASE_BYTES {
+        return Err(BaseFailure::TooLarge);
     }
     let mut text = String::with_capacity(size);
-    for (identifier, value) in identifiers.iter().zip(&values) {
+    for (identifier, value) in &lines {
         text.push_str(identifier);
         text.push_str(": ");
         text.push_str(value);
@@ -275,6 +268,41 @@ mod tests {
             Err(BaseFailure::TooLarge)
         );
         assert_eq!(MAXIMUM_SIGNATURE_BASE_BYTES, 65_536);
+    }
+
+    /// Has a value only for the component `a`, of the length given.
+    struct OnlyA(usize);
+
+    impl ComponentResolver for OnlyA {
+        fn resolve(&self, name: &str, _component: &Item) -> Option<String> {
+            (name == "a").then(|| "v".repeat(self.0))
+        }
+    }
+
+    /// The components are taken in order. The first that can't be rebuilt
+    /// decides, even where the parameters alone pass the limit, and one that
+    /// passes the limit decides before those after it.
+    #[test]
+    fn the_first_component_that_stops_the_base_decides() {
+        let long = "p".repeat(MAXIMUM_SIGNATURE_BASE_BYTES);
+        let over = MAXIMUM_SIGNATURE_BASE_BYTES;
+        for (list, params, length, expected) in [
+            (r#"("b")"#, long.as_str(), 1, BaseFailure::Unavailable),
+            (r#"("a")"#, long.as_str(), 1, BaseFailure::TooLarge),
+            (r#"("a" "b")"#, long.as_str(), 1, BaseFailure::TooLarge),
+            (r#"()"#, long.as_str(), 1, BaseFailure::TooLarge),
+            (r#"("a" "b")"#, "params", over, BaseFailure::TooLarge),
+            (r#"("b" "a")"#, "params", over, BaseFailure::Unavailable),
+            (r#"("a" 1)"#, "params", over, BaseFailure::TooLarge),
+            (r#"(1 "a")"#, "params", over, BaseFailure::Unavailable),
+        ] {
+            assert_eq!(
+                build_signature_base(&components(list), params, &OnlyA(length)),
+                Err(expected),
+                "{list} with {} bytes of parameters",
+                params.len()
+            );
+        }
     }
 
     #[test]
