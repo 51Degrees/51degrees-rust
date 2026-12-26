@@ -99,16 +99,25 @@ pub(crate) enum Member {
 
 /// A dictionary, with its members in the order they were written, and an
 /// index from each key to its position, so a member is found in one lookup
-/// and reading a header takes time in proportion to its length.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Dictionary {
-    members: Vec<(String, Member)>,
-    index: HashMap<String, usize>,
+/// and reading a header takes time in proportion to its length. The key type
+/// is a parameter only so that a test can count how often keys are compared.
+#[derive(Debug, Clone)]
+pub(crate) struct Dictionary<K = String> {
+    members: Vec<(K, Member)>,
+    index: HashMap<K, usize>,
 }
 
 impl PartialEq for Dictionary {
     fn eq(&self, other: &Self) -> bool {
         self.members == other.members
+    }
+}
+
+impl<K: Clone + Eq + Hash> Dictionary<K> {
+    /// Add a member. RFC 8941 section 4.2.2 step 5 overwrites a repeated key
+    /// in its original position.
+    fn add(&mut self, key: K, member: Member) {
+        add_in_order(&mut self.members, &mut self.index, key, member);
     }
 }
 
@@ -123,12 +132,6 @@ impl Dictionary {
         self.index
             .get(key)
             .map(|&position| &self.members[position].1)
-    }
-
-    /// Add a member. RFC 8941 section 4.2.2 step 5 overwrites a repeated key
-    /// in its original position.
-    fn add(&mut self, key: String, member: Member) {
-        add_in_order(&mut self.members, &mut self.index, key, member);
     }
 }
 
@@ -182,8 +185,19 @@ pub(crate) fn string_only_parameter<'a>(
 /// Parse a field value as a dictionary. An empty field value is an empty
 /// dictionary. Returns `None` for anything RFC 8941 does not allow.
 pub(crate) fn parse_dictionary(input: &str) -> Option<Dictionary> {
+    parse_dictionary_keyed(input)
+}
+
+/// Parse a dictionary with its keys held as `K`.
+fn parse_dictionary_keyed<K>(input: &str) -> Option<Dictionary<K>>
+where
+    K: Clone + Eq + Hash + From<String>,
+{
     let mut parser = Parser::new(input);
-    let mut dictionary = Dictionary::default();
+    let mut dictionary = Dictionary {
+        members: Vec::new(),
+        index: HashMap::new(),
+    };
     parser.skip_spaces();
     while !parser.at_end() {
         let key = parser.key()?;
@@ -199,7 +213,7 @@ pub(crate) fn parse_dictionary(input: &str) -> Option<Dictionary> {
                 parameters,
             })
         };
-        dictionary.add(key, member);
+        dictionary.add(K::from(key), member);
         parser.skip_optional_whitespace();
         if parser.at_end() {
             break;
@@ -405,10 +419,18 @@ impl<'a> Parser<'a> {
     }
 
     fn parameters(&mut self) -> Option<Parameters> {
-        let mut parameters: Parameters = Vec::new();
+        self.parameters_keyed()
+    }
+
+    /// Parse parameters with their names held as `K`.
+    fn parameters_keyed<K>(&mut self) -> Option<Vec<(K, BareItem)>>
+    where
+        K: Clone + Eq + Hash + From<String>,
+    {
+        let mut parameters = Vec::new();
         // Where each name was first written, so a repeated parameter is found
         // in one lookup.
-        let mut positions: HashMap<String, usize> = HashMap::new();
+        let mut positions = HashMap::new();
         while self.peek() == Some(b';') {
             self.position += 1;
             self.skip_spaces();
@@ -420,7 +442,7 @@ impl<'a> Parser<'a> {
             }
             // RFC 8941 section 4.2.3.2 step 7 overwrites a repeated parameter
             // in its original position, so the last one written wins.
-            add_in_order(&mut parameters, &mut positions, name, value);
+            add_in_order(&mut parameters, &mut positions, K::from(name), value);
         }
         Some(parameters)
     }
@@ -635,7 +657,13 @@ mod tests {
 
     /// A key that counts how often it is compared with another.
     #[derive(Clone)]
-    struct Counted(usize);
+    struct Counted(String);
+
+    impl From<String> for Counted {
+        fn from(text: String) -> Self {
+            Counted(text)
+        }
+    }
 
     impl PartialEq for Counted {
         fn eq(&self, other: &Self) -> bool {
@@ -652,30 +680,38 @@ mod tests {
         }
     }
 
-    /// The members of a dictionary and the parameters of an item are added
-    /// in time in proportion to their number. Adding 4,000 different keys
-    /// and then each of them again compares keys fewer than 16,000 times,
-    /// where a search through the keys already added compares millions.
+    /// A dictionary's members and an item's parameters are read in time in
+    /// proportion to their number. Reading 4,000 different keys and then each
+    /// of them again compares keys fewer than 16,000 times, where a search
+    /// through the keys already read compares millions.
     #[test]
-    fn adding_a_key_does_not_search_the_keys_before_it() {
+    fn reading_a_key_does_not_search_the_keys_before_it() {
         const KEYS: usize = 4_000;
-        let mut entries = Vec::new();
-        let mut index = HashMap::new();
-        for value in [1, 2] {
-            for key in 0..KEYS {
-                add_in_order(&mut entries, &mut index, Counted(key), value);
-            }
-        }
-        let comparisons = COMPARISONS.with(Cell::get);
-        assert_eq!(entries.len(), KEYS);
-        assert!(entries
-            .iter()
-            .enumerate()
-            .all(|(position, (key, value))| key.0 == position && *value == 2));
-        assert!(
-            comparisons < 4 * KEYS,
-            "{comparisons} comparisons for {KEYS} keys"
-        );
+        let twice = |separator: &str| {
+            [1, 2]
+                .iter()
+                .flat_map(|value| (0..KEYS).map(move |key| format!("k{key}={value}")))
+                .collect::<Vec<_>>()
+                .join(separator)
+        };
+        let check = |what: &str, keys: Vec<Counted>| {
+            let comparisons = COMPARISONS.with(|count| count.replace(0));
+            assert_eq!(keys.len(), KEYS, "{what}");
+            assert!(
+                comparisons < 4 * KEYS,
+                "{comparisons} comparisons for {KEYS} {what}"
+            );
+        };
+
+        let members = twice(", ");
+        let read = parse_dictionary_keyed::<Counted>(&members).unwrap();
+        check("members", read.members.into_iter().map(|(key, _)| key).collect());
+
+        let parameters = format!(";{}", twice(";"));
+        let read = Parser::new(&parameters)
+            .parameters_keyed::<Counted>()
+            .unwrap();
+        check("parameters", read.into_iter().map(|(key, _)| key).collect());
     }
 
     #[test]
