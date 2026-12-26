@@ -1029,6 +1029,34 @@ Describe 'ci/publish-planned-crates.ps1' {
         $result.Output | Should -BeLike "Dry run, would publish $($script:Order.Count) crate(s)*"
         $result.Output | Should -Not -BeLike '*stops before*'
     }
+
+    # common-ci's nightly publish runs from the folder above the checkout, so
+    # cargo, which ci/publish-crates.sh calls, has to be started in the
+    # repository. Stand-ins for cargo and curl record where cargo started and
+    # stop the publish there. Git Bash's paths on Windows differ from
+    # PowerShell's, so this runs where bash is the shell on the path.
+    It 'runs ci/publish-crates.sh in the repository, wherever it is started from' -Skip:$IsWindows {
+        $bin = New-TempFolder
+        $record = Join-Path $bin 'started-in.txt'
+        Set-Content (Join-Path $bin 'cargo') "#!/bin/bash`npwd -P >> '$record'`nexit 1`n" -NoNewline
+        Set-Content (Join-Path $bin 'curl') "#!/bin/bash`nexit 22`n" -NoNewline
+        chmod +x (Join-Path $bin 'cargo') (Join-Path $bin 'curl')
+        $saved = @($env:PATH, $env:CARGO_REGISTRY_TOKEN, $env:GITHUB_RUN_ATTEMPT)
+        $env:PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH"
+        $env:CARGO_REGISTRY_TOKEN = 'not-a-token'
+        $env:GITHUB_RUN_ATTEMPT = '1'
+        Push-Location (New-TempFolder)
+        try {
+            $result = Invoke-Publish (Write-PublishPlan @('fiftyone-caching')) (New-Registry)
+        } finally {
+            Pop-Location
+            $env:PATH, $env:CARGO_REGISTRY_TOKEN, $env:GITHUB_RUN_ATTEMPT = $saved
+        }
+        $result.Failure | Should -Not -BeNullOrEmpty
+        $started = @(Get-Content $record)
+        $started.Count | Should -BeGreaterThan 0
+        $started | ForEach-Object { $_ | Should -Be (& bash -c "cd '$script:Repo' && pwd -P") }
+    }
 }
 
 Describe 'The block ci/publish-planned-crates.ps1 prints for a publish by hand' {
