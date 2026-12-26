@@ -37,8 +37,8 @@ use serde_json::Value;
 
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
-use crate::element::{remember_once, MAXIMUM_LOGGED_KEYS};
-use crate::fetcher::{loggable, Fetcher, WARNED_ADDRESSES_RESET_MINUTES};
+use crate::element::{remember_once, LoggedKeys, MAXIMUM_LOGGED_KEYS, WARNINGS_RESET_MINUTES};
+use crate::fetcher::{loggable, Fetcher};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::KeyDirectory;
 use crate::signature_agent::SignatureAgentEntry;
@@ -682,7 +682,7 @@ fn a_failed_fetch_is_a_warning_once_for_each_address_up_to_the_limit() {
 /// reached. An address that is not fetched is still a debug message.
 #[test]
 fn the_addresses_warned_of_are_forgotten_every_hour() {
-    let hour = WARNED_ADDRESSES_RESET_MINUTES * 60;
+    let hour = WARNINGS_RESET_MINUTES * 60;
     assert_eq!(hour, 3600);
     for (change, forgotten) in [(hour - 1, false), (hour, true), (-hour, true)] {
         let now = Arc::new(AtomicI64::new(SIGNED_AT));
@@ -891,12 +891,14 @@ fn the_reachability_check_uses_up_no_warning() {
 /// long it is, and two that differ only at their ends are two addresses.
 #[test]
 fn a_logged_address_is_remembered_as_its_digest() {
-    let set = Mutex::default();
+    let set = Mutex::<LoggedKeys>::default();
+    let now = Utc::now();
     let long = "a".repeat(100_000);
-    assert!(remember_once(&set, &long));
-    assert!(remember_once(&set, &format!("{long}b")));
-    assert!(!remember_once(&set, &long));
-    let lengths: Vec<usize> = set.lock().unwrap().iter().map(|key| key.len()).collect();
+    assert!(remember_once(&set, &long, now));
+    assert!(remember_once(&set, &format!("{long}b"), now));
+    assert!(!remember_once(&set, &long, now));
+    let digests = &set.lock().unwrap().digests;
+    let lengths: Vec<usize> = digests.iter().map(|digest| digest.len()).collect();
     assert_eq!(lengths, [32, 32]);
 }
 
@@ -1084,6 +1086,59 @@ fn a_shared_secret_is_a_warning_once_for_each_key_id_up_to_the_limit() {
         assert_eq!(level(format!("k{i}")), expected, "k{i}");
     }
     assert_eq!(level("k0".to_owned()), log::Level::Debug);
+}
+
+/// The levels of the one message that each request with the key id `k` logs,
+/// for two requests at once, one a second before the hour, and one after it.
+fn levels_over_an_hour(harness: &Harness) -> Vec<log::Level> {
+    let hour = WARNINGS_RESET_MINUTES * 60;
+    [0, 0, hour - 1, 1]
+        .into_iter()
+        .map(|seconds| {
+            harness.advance(seconds);
+            let messages = logged(|| process_unsigned(&harness.pipeline, AGENT, "k"));
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            messages[0].0
+        })
+        .collect()
+}
+
+/// What `levels_over_an_hour` gives for a warning written once an hour.
+const WARNED_ONCE_AN_HOUR: [log::Level; 4] = [
+    log::Level::Warn,
+    log::Level::Debug,
+    log::Level::Debug,
+    log::Level::Warn,
+];
+
+/// A shared secret is warned of again after an hour.
+#[test]
+fn a_shared_secret_is_warned_of_again_after_an_hour() {
+    let client = Arc::new(Answering {
+        answer: Ok(HttpResponse {
+            status: 200,
+            url: DIRECTORY_URL.to_owned(),
+            headers: vec![("Content-Type".to_owned(), DIRECTORY_MEDIA_TYPE.to_owned())],
+            body: br#"{"keys":[{"kty":"oct","kid":"k","k":"c2VjcmV0"}]}"#.to_vec(),
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let harness = Harness::new(|builder| builder.set_http_client(client));
+    assert_eq!(levels_over_an_hour(&harness), WARNED_ONCE_AN_HOUR);
+}
+
+/// A directory that is still being fetched is warned of again after an hour.
+#[test]
+fn a_pending_directory_is_warned_of_again_after_an_hour() {
+    let client = Arc::new(Waiting::default());
+    let harness = Harness::new(|builder| {
+        builder
+            .set_http_client(client.clone())
+            .set_wait_budget(Duration::from_millis(1))
+    });
+    let levels = levels_over_an_hour(&harness);
+    client.released.store(true, Ordering::SeqCst);
+    assert_eq!(levels, WARNED_ONCE_AN_HOUR);
 }
 
 /// A client that serves documents by address, fails the first requests for

@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use fiftyone_pipeline_core::constants::{
     EVIDENCE_HTTP_HEADER_PREFIX, EVIDENCE_PROTOCOL_KEY, EVIDENCE_QUERY_PREFIX,
     EVIDENCE_REQUEST_METHOD_KEY, EVIDENCE_REQUEST_PATH_KEY, EVIDENCE_REQUEST_QUERY_KEY,
@@ -69,8 +69,13 @@ const MAXIMUM_SIGNATURES_CHECKED: usize = 3;
 
 /// The number of key ids, and of addresses, remembered for each warning
 /// written once for each, after which no more are remembered and no more
-/// warnings are written.
+/// warnings are written until they are forgotten.
 pub(crate) const MAXIMUM_LOGGED_KEYS: usize = 1000;
+
+/// How long the key ids and addresses warned of are remembered, in minutes.
+/// Those of one warning are all forgotten together, so a fault that lasts is
+/// warned of again, and so is one that comes after the limit was reached.
+pub(crate) const WARNINGS_RESET_MINUTES: i64 = 60;
 
 /// The precedence the element gives the evidence it accepts.
 const EVIDENCE_ORDER: i32 = 100;
@@ -171,8 +176,8 @@ pub struct AgentSignatureElement {
     cache: DirectoryCache,
     absent: Arc<AgentSignatureValues>,
     cards: OnceLock<Arc<Pending<CardsByKeyUrl>>>,
-    shared_secret_keys_logged: LoggedKeys,
-    pending_directories_logged: LoggedKeys,
+    shared_secret_keys_logged: Mutex<LoggedKeys>,
+    pending_directories_logged: Mutex<LoggedKeys>,
     disposing: Arc<AtomicBool>,
 }
 
@@ -278,8 +283,8 @@ impl AgentSignatureElement {
             cache,
             absent: Arc::new(absent_values()),
             cards: OnceLock::new(),
-            shared_secret_keys_logged: Mutex::new(HashSet::new()),
-            pending_directories_logged: Mutex::new(HashSet::new()),
+            shared_secret_keys_logged: Mutex::default(),
+            pending_directories_logged: Mutex::default(),
             disposing: Arc::new(AtomicBool::new(false)),
             settings,
         };
@@ -724,15 +729,18 @@ impl AgentSignatureElement {
     }
 
     /// A shared secret arriving from an agent points at a misconfigured
-    /// agent, which is worth an operator's attention once for each key rather
-    /// than on every request, so every later one is at debug level. The key
+    /// agent, which is worth an operator's attention once an hour for each key
+    /// rather than on every request, so every later one is at debug level. The key
     /// id is chosen by whoever holds the directory, so the set remembered is
     /// bounded.
     fn report_unsupported_algorithm(&self, algorithm: &str, key_id: &str) {
         if algorithm == ALGORITHM_HMAC_SHA256 {
             let level = if log::log_enabled!(log::Level::Warn)
-                && remember_once(&self.shared_secret_keys_logged, key_id)
-            {
+                && remember_once(
+                    &self.shared_secret_keys_logged,
+                    key_id,
+                    (self.settings.clock)(),
+                ) {
                 log::Level::Warn
             } else {
                 log::Level::Debug
@@ -748,15 +756,19 @@ impl AgentSignatureElement {
         }
     }
 
-    /// The first Timeout for each directory is written at warning level, so
-    /// a slow or unreachable directory shows in production logs, and every
-    /// later one at debug level, so a popular agent's slow directory does not
+    /// The first Timeout an hour for each directory is written at warning
+    /// level, so a slow or unreachable directory shows in production logs, and
+    /// every later one at debug level, so a popular agent's slow directory does not
     /// drown the log.
     fn log_directory_pending(&self, key_url: &str) {
         let budget = self.settings.wait_budget.as_millis();
         let logged_url = loggable(key_url);
         if log::log_enabled!(log::Level::Warn)
-            && remember_once(&self.pending_directories_logged, key_url)
+            && remember_once(
+                &self.pending_directories_logged,
+                key_url,
+                (self.settings.clock)(),
+            )
         {
             log::warn!(
                 "The key directory at '{logged_url}' had not been fetched after {budget}ms, so \
@@ -1146,15 +1158,29 @@ fn accepted_evidence(trust_forwarded: bool) -> EvidenceKeyFilterWhitelist {
     EvidenceKeyFilterWhitelist::with_orders(keys.into_iter().map(|key| (key, EVIDENCE_ORDER)))
 }
 
-/// The key ids or addresses a warning was written for, each as its SHA-256
-/// digest, so a long one takes no more memory than a short one.
-pub(crate) type LoggedKeys = Mutex<HashSet<Vec<u8>>>;
+/// The key ids or addresses a warning was written for since they were last
+/// forgotten.
+#[derive(Default)]
+pub(crate) struct LoggedKeys {
+    /// When they were last forgotten.
+    since: DateTime<Utc>,
+    /// Each as its SHA-256 digest, so a long one takes no more memory than a
+    /// short one.
+    pub(crate) digests: HashSet<Vec<u8>>,
+}
 
-/// Remember `key` in `set`, returning true the first time and false
-/// afterwards, or once the set holds as many as it is allowed to.
-pub(crate) fn remember_once(set: &LoggedKeys, key: &str) -> bool {
-    let mut set = lock(set);
-    set.len() < MAXIMUM_LOGGED_KEYS && set.insert(digest(&SHA256, key.as_bytes()).as_ref().to_vec())
+/// Remember `key` in `logged`, returning true the first time since the keys
+/// were last forgotten, and false afterwards, or once as many are remembered
+/// as may be. They are forgotten every `WARNINGS_RESET_MINUTES`. A clock set
+/// back by as long forgets them too, so it never keeps them for longer.
+pub(crate) fn remember_once(logged: &Mutex<LoggedKeys>, key: &str, now: DateTime<Utc>) -> bool {
+    let mut logged = lock(logged);
+    if now.signed_duration_since(logged.since).abs() >= TimeDelta::minutes(WARNINGS_RESET_MINUTES) {
+        logged.since = now;
+        logged.digests.clear();
+    }
+    let digest = digest(&SHA256, key.as_bytes()).as_ref().to_vec();
+    logged.digests.len() < MAXIMUM_LOGGED_KEYS && logged.digests.insert(digest)
 }
 
 /// A signature time, or `None` where it names a time outside the years 1 to

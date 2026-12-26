@@ -175,7 +175,9 @@ A warning is logged once an hour for each address whose fetch was tried and
 failed, for up to 1,000 addresses an hour. An address the element does not fetch
 is logged at debug level, except that a name a client of your own refuses is
 logged as a warning, because the element cannot tell why that client failed. A
-card listed in a registry is read once, so its failure is always a warning.
+card listed in a registry is read once, so its failure is always a warning. The
+warning of a shared secret, once an hour for each key id, and the one of a first
+Timeout, once an hour for each directory, have the same limit.
 
 Where registries of agent cards are configured, each must be HTTPS with no
 user information, and they are read once for the life of the element. A

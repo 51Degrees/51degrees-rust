@@ -23,7 +23,6 @@
 //! Fetches key directories, agent cards and registries, checking every
 //! address before it is fetched and every response before it is used.
 
-use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -40,7 +39,6 @@ use crate::constants::{
 use crate::element::{remember_once, LoggedKeys};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
-use crate::pending::lock;
 use crate::signature_base::{
     build_authority, build_signature_base, needs_another_form, trim_white_space, BaseFailure,
     ComponentResolver,
@@ -49,11 +47,6 @@ use crate::signature_input::{tagged_member, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, BareItem, Item, Member};
 use crate::verify::{resolve_algorithm, verify};
 use crate::Clock;
-
-/// How long an address is remembered as warned of, in minutes. The addresses
-/// are all forgotten together, so a failure that lasts is warned of again, and
-/// so is one that comes after the limit was reached.
-pub(crate) const WARNED_ADDRESSES_RESET_MINUTES: i64 = 60;
 
 /// The status a directory, card or registry response must have.
 const STATUS_OK: u16 = 200;
@@ -114,11 +107,8 @@ pub(crate) struct Fetcher {
     clock: Clock,
     user_agent: String,
     max_response_bytes: usize,
-    /// The addresses whose failure was written as a warning since
-    /// `failures_logged_since`.
-    failures_logged: LoggedKeys,
-    /// When `failures_logged` was last emptied.
-    failures_logged_since: Mutex<DateTime<Utc>>,
+    /// The addresses whose failure was written as a warning.
+    failures_logged: Mutex<LoggedKeys>,
     /// Whether a directory that could not be read is logged here.
     logs_failures: bool,
 }
@@ -137,8 +127,7 @@ impl Fetcher {
                 env!("CARGO_PKG_VERSION")
             ),
             max_response_bytes,
-            failures_logged: Mutex::new(HashSet::new()),
-            failures_logged_since: Mutex::new(DateTime::<Utc>::MIN_UTC),
+            failures_logged: Mutex::default(),
             logs_failures: true,
         }
     }
@@ -151,8 +140,7 @@ impl Fetcher {
             clock: Arc::clone(&self.clock),
             user_agent: self.user_agent.clone(),
             max_response_bytes: self.max_response_bytes,
-            failures_logged: Mutex::new(HashSet::new()),
-            failures_logged_since: Mutex::new(DateTime::<Utc>::MIN_UTC),
+            failures_logged: Mutex::default(),
             logs_failures: false,
         }
     }
@@ -382,29 +370,14 @@ impl Fetcher {
     /// The level a failure is logged at. The first failure of a fetch that was
     /// tried is a warning for each address, for as many addresses as are
     /// remembered, and every other is debug, so the number of warnings in each
-    /// `WARNED_ADDRESSES_RESET_MINUTES` is bounded. An address nothing was
+    /// `WARNINGS_RESET_MINUTES` is bounded. An address nothing was
     /// asked of is not remembered.
     fn failure_level(&self, url: &str, failure: &HttpFailure) -> log::Level {
         let level = failure.level();
-        if level == log::Level::Warn && !self.is_first_warning(url) {
+        if level == log::Level::Warn && !remember_once(&self.failures_logged, url, (self.clock)()) {
             return log::Level::Debug;
         }
         level
-    }
-
-    /// Whether the address has not been warned of since the addresses were
-    /// last forgotten, and may be. A clock set back by as long forgets them
-    /// too, so it never keeps them for longer.
-    fn is_first_warning(&self, url: &str) -> bool {
-        let now = (self.clock)();
-        let mut since = lock(&self.failures_logged_since);
-        if now.signed_duration_since(*since).abs()
-            >= TimeDelta::minutes(WARNED_ADDRESSES_RESET_MINUTES)
-        {
-            *since = now;
-            lock(&self.failures_logged).clear();
-        }
-        remember_once(&self.failures_logged, url)
     }
 
     fn report_millisecond_times(&self, url: &str, directory: &KeyDirectory) {
