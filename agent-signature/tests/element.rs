@@ -868,6 +868,43 @@ fn an_agent_type_that_is_not_a_name_is_malformed() {
     }
 }
 
+/// A signed request whose agent address isn't written as an `https` origin is
+/// Malformed. One whose host is a name the client can't look up is read, and
+/// its directory is unavailable.
+#[test]
+fn an_agent_address_is_read_as_it_is_written() {
+    let malformed = (STATUS_INVALID, REASON_MALFORMED);
+    for (address, expected) in [
+        (
+            "https://signature-agent.test/",
+            (STATUS_VERIFIED, REASON_VERIFIED),
+        ),
+        ("https:signature-agent.test", malformed),
+        (" https://signature-agent.test", malformed),
+        ("https://signature-agent.test ", malformed),
+        ("https://signature-agent.test/.", malformed),
+        ("https://@signature-agent.test", malformed),
+        ("https://:@signature-agent.test", malformed),
+        ("https://signature%2dagent.test", malformed),
+        (
+            "https://xn--a.signature-agent.test",
+            (STATUS_UNVERIFIED, REASON_DIRECTORY_UNAVAILABLE),
+        ),
+    ] {
+        let signed = Signer {
+            agent: Some(address.to_owned()),
+            ..Signer::default()
+        }
+        .sign();
+        let data = Harness::with_test_key().process_signed(&signed, &[]);
+        assert_eq!(
+            outcome(&data),
+            (expected.0.to_owned(), expected.1.to_owned()),
+            "{address:?}"
+        );
+    }
+}
+
 /// Spaces and tabs around a covered value are not part of it, and any other
 /// white space is, so a no-break space leaves a signature made without it
 /// Invalid.
