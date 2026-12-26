@@ -801,6 +801,48 @@ fn a_shared_secret_key_is_an_unsupported_algorithm() {
     );
 }
 
+/// A key directory or an agent card with 64 levels of objects and arrays, the
+/// outermost one included, is read, and one with 65 isn't.
+#[test]
+fn a_directory_or_a_card_is_read_to_64_levels() {
+    const CARD: &str = "https://signature-agent.test/card";
+    for (levels, expected) in [
+        (64, (STATUS_VERIFIED, REASON_VERIFIED)),
+        (65, (STATUS_UNVERIFIED, REASON_DIRECTORY_UNAVAILABLE)),
+    ] {
+        // The document's own object is the first level.
+        let nested = levels - 1;
+        for (open, close) in [("[", "]"), ("{\"a\":", "}")] {
+            let deep = format!("{}1{}", open.repeat(nested), close.repeat(nested));
+            let keys = test_key_directory(None);
+            let directory = format!("{{\"deep\":{deep},{}", &keys[1..]);
+            let card = format!("{{\"client_id\":\"{CARD}\",\"jwks\":{keys},\"deep\":{deep}}}");
+            let card_signer = Signer {
+                agent: Some(CARD.to_owned()),
+                agent_parameters: ";type=cimd".to_owned(),
+                ..Signer::default()
+            };
+            for (url, document, signer) in [
+                (
+                    DIRECTORY_URL,
+                    FakeResponse::directory(directory),
+                    Signer::default(),
+                ),
+                (CARD, FakeResponse::json(card), card_signer),
+            ] {
+                let harness =
+                    Harness::new(FakeClient::default().with(url, document), |builder| builder);
+                let data = harness.process_signed(&signer.sign(), &[]);
+                assert_eq!(
+                    outcome(&data),
+                    (expected.0.to_owned(), expected.1.to_owned()),
+                    "{url} with {levels} levels of {open}"
+                );
+            }
+        }
+    }
+}
+
 /// The exponent of an RSA key decides whether the key is used. The exponents
 /// 3 and 65537 verify the signature made with their key. An exponent over 31
 /// bits, and 65537 written with a leading zero byte, are not used, so the
