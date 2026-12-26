@@ -964,6 +964,46 @@ fn a_host_of_only_white_space_gives_no_authority() {
     }
 }
 
+/// A Host header that starts with a colon names no host, so neither
+/// `@authority` nor `@target-uri` can be rebuilt from it. Each request is
+/// signed over the header as sent, and without its default port.
+#[test]
+fn a_host_that_starts_with_a_colon_gives_no_authority() {
+    let verified = || (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned());
+    let target = |host: &str| format!("https://{host}/articles/rust");
+    for (host, signed_host, expected) in [
+        ("example.com:443", "example.com", verified()),
+        ("[::1]:443", "[::1]", verified()),
+        (":443", "", component_unavailable()),
+        (":", ":", component_unavailable()),
+        (" :8443", ":8443", component_unavailable()),
+        ("::1", "::1", component_unavailable()),
+    ] {
+        let authority = Signer {
+            host: signed_host.to_owned(),
+            ..Signer::default()
+        };
+        let target_uri = Signer {
+            cover_authority: false,
+            extra: vec![("\"@target-uri\"".to_owned(), target(signed_host))],
+            ..Signer::default()
+        };
+        for signer in [authority, target_uri] {
+            let signed = signer.sign();
+            let mut evidence = signed_evidence(&signed);
+            evidence.retain(|(key, _)| *key != "header.host");
+            evidence.push(("header.host", host));
+            evidence.extend(REQUEST_LINE);
+            assert_eq!(
+                outcome(&Harness::with_test_key().process(&evidence)),
+                expected,
+                "{host:?} for {}",
+                signed.signature_input
+            );
+        }
+    }
+}
+
 /// A covered value that holds a character outside ASCII can't be rebuilt. Each
 /// request is signed over the value with a question mark for the character, or
 /// with the ASCII letter the character has as its lower case.

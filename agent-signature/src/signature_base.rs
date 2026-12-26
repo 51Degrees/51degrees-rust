@@ -138,10 +138,11 @@ pub(crate) fn trim_white_space(value: &str) -> &str {
 /// The `@authority` value RFC 9421 section 2.2.3 describes: the host
 /// lowercased, with the port removed where it is the default one for the
 /// scheme. A host in square brackets keeps them, and only a port after the
-/// closing bracket is removed.
+/// closing bracket is removed. A host with no name before its first colon
+/// gives no authority.
 pub(crate) fn build_authority(host: &str, scheme: Option<&str>) -> Option<String> {
     let authority = trim_white_space(host).to_ascii_lowercase();
-    if authority.is_empty() {
+    if authority.is_empty() || authority.starts_with(':') {
         return None;
     }
     let default_port = if scheme == Some("http") {
