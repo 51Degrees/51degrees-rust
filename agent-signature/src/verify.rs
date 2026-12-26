@@ -183,21 +183,20 @@ fn modulus_bits(modulus: &[u8]) -> usize {
     (modulus.len() - first) * 8 - modulus[first].leading_zeros() as usize
 }
 
-/// Whether an RSA exponent is one to `MAXIMUM_RSA_EXPONENT_BYTES` bytes
-/// with a value from 2 to 2^31 - 1. A key with any other exponent isn't
-/// used, so a signature that names it reads Invalid with the reason
-/// SignatureMismatch. An exponent that passes is then held to ring's own
-/// rules, which take an odd exponent of 3 or more with no leading zero
-/// byte, the form RFC 7518 section 6.3.1.2 gives `e` in, and a key ring
-/// doesn't take reads the same way. It holds the modulus to the same form.
+/// Whether an RSA exponent is an odd number from 3 to 2^31 - 1 with no
+/// leading zero byte, the form RFC 7518 section 6.3.1.2 gives `e` in. A key
+/// with any other exponent isn't used, so a signature that names it reads
+/// Invalid with the reason SignatureMismatch. ring refuses an even exponent,
+/// one below 3, and a leading zero byte in the exponent or the modulus too.
 fn is_usable_rsa_exponent(exponent: &[u8]) -> bool {
-    if exponent.is_empty() || exponent.len() > MAXIMUM_RSA_EXPONENT_BYTES {
+    if exponent.len() > MAXIMUM_RSA_EXPONENT_BYTES || exponent.first().is_none_or(|byte| *byte == 0)
+    {
         return false;
     }
     let value = exponent
         .iter()
         .fold(0u64, |value, byte| (value << 8) | u64::from(*byte));
-    (2..1u64 << MAXIMUM_RSA_EXPONENT_BITS).contains(&value)
+    value % 2 == 1 && (3..1u64 << MAXIMUM_RSA_EXPONENT_BITS).contains(&value)
 }
 
 /// ECDSA over P-256 with SHA-256, where the signature is r and s side by
@@ -224,22 +223,35 @@ fn verify_ecdsa(key: &JsonWebKey, message: &[u8], signature: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    /// An exponent is given to ring only where it is one to four bytes with a
-    /// value from 2 to 2^31 - 1.
+    /// The bits of a modulus are counted from its first one bit.
     #[test]
-    fn only_an_rsa_exponent_of_at_most_31_bits_is_given_to_ring() {
-        for exponent in [
-            &[3][..],
-            &[1, 0, 1],
-            &[0x7f, 0xff, 0xff, 0xff],
-            &[0, 0, 0, 2],
+    fn a_modulus_is_counted_without_its_leading_zeros() {
+        for (modulus, bits) in [
+            (&[][..], 0),
+            (&[0, 0], 0),
+            (&[1], 1),
+            (&[0, 0x7f, 0xff], 15),
+            (&[0x80, 0], 16),
         ] {
+            assert_eq!(modulus_bits(modulus), bits, "{modulus:?}");
+        }
+    }
+
+    /// An exponent is given to ring only where it is odd, from 3 to 2^31 - 1,
+    /// and written with no leading zero byte.
+    #[test]
+    fn only_an_odd_rsa_exponent_of_at_most_31_bits_is_given_to_ring() {
+        for exponent in [&[3][..], &[1, 0, 1], &[0x7f, 0xff, 0xff, 0xff]] {
             assert!(is_usable_rsa_exponent(exponent), "{exponent:?}");
         }
         for exponent in [
             &[][..],
             &[0],
             &[1],
+            &[2],
+            &[1, 0, 0],
+            &[0, 3],
+            &[0, 0, 0, 2],
             &[0x80, 0, 0, 0],
             &[0xff, 0xff, 0xff, 0xff],
             &[0, 1, 0, 0, 1],
