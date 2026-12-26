@@ -160,6 +160,21 @@ pub fn redact_with<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, s
 /// What takes the place of a value [`hide_with`] leaves out whole.
 pub const HIDDEN: &str = "(hidden)";
 
+/// The values to hide for a License Key setting, being the setting whole and,
+/// where it joins several keys with `,` or `|`, each of them, because an
+/// answer can repeat just one.
+pub fn license_keys(setting: &str) -> Vec<String> {
+    let mut keys = vec![setting.to_owned()];
+    keys.extend(
+        setting
+            .split([',', '|'])
+            .map(str::trim)
+            .filter(|key| !key.is_empty() && *key != setting)
+            .map(str::to_owned),
+    );
+    keys
+}
+
 /// Leave `secrets` out of `text` whole, writing [`HIDDEN`] in place of each,
 /// and then mask anything else that has the shape of a credential, as
 /// [`redact`] does.
@@ -182,38 +197,74 @@ pub fn hide_with<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, str
 /// and leave everything else as it is.
 ///
 /// Each secret is found as it is and in its percent-encoded form, in any
-/// letter case, the longest first, so a short one that is part of a longer one
-/// can't break it up before it's found. A secret that is only whitespace is
-/// ignored.
+/// letter case. Every one is looked for in the text as it came, and matches
+/// that overlap or touch are left out as one, so leaving one out can't leave
+/// part of another behind. A secret that is only whitespace is ignored.
 ///
-/// The text comes back borrowed when there was nothing to leave out.
+/// The text comes back borrowed when it holds none of them.
 pub fn leave_out<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, str> {
-    let mut current: Cow<'a, str> = Cow::Borrowed(text);
-    let mut known: Vec<&str> = secrets
-        .iter()
-        .map(|secret| secret.as_ref().trim())
-        .filter(|secret| !secret.is_empty())
-        .collect();
-    known.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    for secret in known {
-        for form in [secret.to_owned(), percent_encode(secret)] {
-            // Changing the case of ASCII alone keeps every byte in its place,
-            // so a position in one text is the same position in the other.
-            let lower = current.to_ascii_lowercase();
-            let mut kept = String::new();
-            let mut from = 0;
-            for (at, found) in lower.match_indices(&form.to_ascii_lowercase()) {
-                kept.push_str(&current[from..at]);
-                kept.push_str(HIDDEN);
-                from = at + found.len();
-            }
-            if from > 0 {
-                kept.push_str(&current[from..]);
-                current = Cow::Owned(kept);
+    // Changing the case of ASCII alone keeps every byte in its place, so a
+    // position in one text is the same position in the other.
+    let lower = text.to_ascii_lowercase();
+    let mut matches: Vec<(usize, usize)> = Vec::new();
+    for secret in secrets {
+        let secret = secret.as_ref().trim().to_ascii_lowercase();
+        if !secret.is_empty() {
+            collect_matches(&lower, &secret, &mut matches);
+            let encoded = percent_encode(&secret).to_ascii_lowercase();
+            if encoded != secret {
+                collect_matches(&lower, &encoded, &mut matches);
             }
         }
     }
-    current
+    if matches.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    matches.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut covered: Option<usize> = None;
+    for (start, end) in matches {
+        if covered.is_none_or(|covered| start > covered) {
+            out.push_str(&text[covered.unwrap_or(0)..start]);
+            out.push_str(HIDDEN);
+        }
+        covered = covered.max(Some(end));
+    }
+    out.push_str(&text[covered.unwrap_or(0)..]);
+    Cow::Owned(out)
+}
+
+/// Add the range of every match of `value` in `text`, the ones that overlap
+/// included. A sealed result comes from the browser and can be any length, so
+/// the text is read once and never gone back over after a part match, and no
+/// value can make this slow (the Knuth-Morris-Pratt search).
+fn collect_matches(text: &str, value: &str, matches: &mut Vec<(usize, usize)>) {
+    let (text, value) = (text.as_bytes(), value.as_bytes());
+    if value.len() > text.len() {
+        return;
+    }
+    // For each part match, the longest shorter one that ends at the same
+    // place.
+    let mut shorter = vec![0usize; value.len()];
+    let next = |shorter: &[usize], mut matched: usize, byte: u8| {
+        while matched > 0 && value[matched] != byte {
+            matched = shorter[matched - 1];
+        }
+        matched + usize::from(value[matched] == byte)
+    };
+    let mut matched = 0;
+    for index in 1..value.len() {
+        matched = next(&shorter, matched, value[index]);
+        shorter[index] = matched;
+    }
+    matched = 0;
+    for (index, &byte) in text.iter().enumerate() {
+        matched = next(&shorter, matched, byte);
+        if matched == value.len() {
+            matches.push((index + 1 - matched, index + 1));
+            matched = shorter[matched - 1];
+        }
+    }
 }
 
 /// Mask every occurrence of `needle`, or return `None` when the needle is not
@@ -283,8 +334,10 @@ fn redact_by_shape(text: &str) -> Option<String> {
 fn collect_parameter_values(text: &str, ranges: &mut Vec<(usize, usize)>) {
     let lowered = text.to_ascii_lowercase();
     for name in CREDENTIAL_PARAMETERS {
+        // A name inside a value already covered adds nothing to it.
+        let mut covered = 0;
         for (index, _) in lowered.match_indices(name) {
-            if !is_parameter_start(&lowered, index) {
+            if index < covered || !is_parameter_start(&lowered, index) {
                 continue;
             }
             let after_name = index + name.len();
@@ -294,6 +347,7 @@ fn collect_parameter_values(text: &str, ranges: &mut Vec<(usize, usize)>) {
             let start = after_name + 1;
             let end = start + value_length(&text[start..], is_parameter_value_end);
             collect_keys(lowered.as_bytes(), start, end, ranges);
+            covered = end;
         }
     }
 }
@@ -353,7 +407,12 @@ fn is_parameter_value_end(byte: u8) -> bool {
 /// Only text that looks like a URL is examined, so prose that happens to carry
 /// the word `key` is left alone.
 fn collect_route_segments(text: &str, ranges: &mut Vec<(usize, usize)>) {
+    // A URL inside the path of one already read has no segment left to find.
+    let mut covered = 0;
     for (scheme_index, _) in text.match_indices("://") {
+        if scheme_index < covered {
+            continue;
+        }
         let mut cursor = scheme_index + "://".len();
         // Step over the authority, which is everything up to the first slash.
         cursor += value_length(&text[cursor..], |byte| byte == b'/' || is_url_end(byte));
@@ -375,6 +434,7 @@ fn collect_route_segments(text: &str, ranges: &mut Vec<(usize, usize)>) {
             previous = Some(segment);
             cursor += length;
         }
+        covered = cursor;
     }
 }
 
@@ -579,6 +639,67 @@ mod tests {
         let out = hide_with("value: ABCDEFGH", &["CDEF", "ABCDEFGH"]);
         assert_eq!(out, "value: (hidden)");
     }
+    /// A page can guess the words around the key in the cloud's answer, and
+    /// send them with part of the key as its sealed result.
+    #[test]
+    fn hide_with_leaves_no_part_of_a_key_another_value_overlaps() {
+        let key = "TESTKEYNOTREALABCDEFGH1234";
+        let text = format!("The license key {key} for this account of yours, sorry");
+        for (sealed, shown) in [
+            (
+                "4 for this account of yours, sorry",
+                "The license key (hidden)",
+            ),
+            (
+                "The license key T",
+                "(hidden) for this account of yours, sorry",
+            ),
+            (
+                "NOTREAL",
+                "The license key (hidden) for this account of yours, sorry",
+            ),
+        ] {
+            assert_eq!(hide_with(&text, &[sealed, key]), shown);
+        }
+        assert_eq!(hide_with("is abcabcabc.", &["abcabc"]), "is (hidden).");
+        assert_eq!(
+            hide_with("a KEYONEKEYTWO b", &["KEYONE", "KEYTWO"]),
+            "a (hidden) b"
+        );
+    }
+
+    /// A sealed result comes from the browser, so it can be anything. The
+    /// limit leaves room for a busy machine and a debug build.
+    #[test]
+    fn a_sealed_result_of_a_million_characters_is_hidden_soon() {
+        let half = 500_000;
+        let almost = "a".repeat(2 * half);
+        for sealed in [
+            "Ab1.".repeat(half / 2),
+            "+".repeat(2 * half),
+            format!("{}b{}", "a".repeat(half), "a".repeat(half - 1)),
+        ] {
+            let text = format!("Refused secret+key123 and {sealed} {almost}");
+            let started = std::time::Instant::now();
+            let shown = hide_with(&text, &[sealed.as_str(), "SECRET+KEY123"]);
+            assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+            // Compared first, so a failure does not print the whole text.
+            let expected = format!("Refused (hidden) and (hidden) {almost}");
+            assert!(shown == expected.as_str());
+        }
+    }
+
+    /// Text can repeat what a browser sent, so masking by shape can't be made
+    /// slow either.
+    #[test]
+    fn a_million_characters_are_masked_by_shape_soon() {
+        for text in ["license=".repeat(125_000), "a://b/key/c".repeat(100_000)] {
+            let started = std::time::Instant::now();
+            assert!(redact(&text) != text.as_str());
+            assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        }
+    }
+
     #[test]
     fn a_blank_secret_is_ignored() {
         let out = redact_with("nothing to see", &["   ", ""]);
