@@ -751,6 +751,8 @@ mod tests {
             .collect();
         assert_eq!(keys, ["a", "b"]);
         assert_eq!(serialize_member(dictionary.get("a").unwrap()), "3");
+        let item = parse_item("1;a=1;b=2;a=3").unwrap();
+        assert_eq!(serialize_item(&item), "1;a=3;b=2");
     }
 
     #[test]
