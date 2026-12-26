@@ -155,8 +155,10 @@ static QUERY_SOURCE: Source = Source {
 /// Timeout, and the fetch carries on so that a later request finds the keys.
 ///
 /// The registries of agent cards are read once for the life of the element.
-/// A registry or card that cannot be fetched at that read is not tried again
-/// until the element is built again. Only the card properties are affected.
+/// A registry or card that cannot be fetched at that read, for any reason, is
+/// not tried again until the element is built again. That includes one whose
+/// host name lookup could not start, where a key directory is tried again by
+/// the next request. Only the card properties are affected.
 ///
 /// Build one with [`AgentSignatureElement::builder`].
 pub struct AgentSignatureElement {

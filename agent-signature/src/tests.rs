@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -273,6 +273,15 @@ impl Harness {
     /// Sign a request covering the authority and the agent, made at
     /// `created` and valid for `lifetime` seconds, and process it.
     fn process(&self, created: i64, lifetime: i64) -> (String, String) {
+        let result = self.data(created, lifetime);
+        (
+            result.agent_signature().value().unwrap().clone(),
+            result.agent_signature_reason().value().unwrap().clone(),
+        )
+    }
+
+    /// The element's data for the request [`Harness::process`] processes.
+    fn data(&self, created: i64, lifetime: i64) -> crate::AgentSignatureData {
         let params = format!(
             "(\"@authority\" \"signature-agent\";key=\"agent1\");created={created};\
              expires={};keyid=\"{ED25519_THUMBPRINT}\";tag=\"web-bot-auth\"",
@@ -293,11 +302,7 @@ impl Harness {
             .build();
         let mut data = self.pipeline.create_flow_data_with(evidence);
         data.process().unwrap();
-        let result = data.get(AgentSignatureElement::KEY).unwrap();
-        (
-            result.agent_signature().value().unwrap().clone(),
-            result.agent_signature_reason().value().unwrap().clone(),
-        )
+        data.get(AgentSignatureElement::KEY).unwrap().clone()
     }
 
     /// The reason for a request signed just now, valid for an hour.
@@ -505,6 +510,110 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
             assert!(!entry.is_success(), "{case}");
         }
         assert_eq!(client.calls.load(Ordering::SeqCst), calls, "{case}");
+    }
+}
+
+/// A client that serves documents by address, fails the first requests for
+/// some, and counts the requests for each.
+struct Scripted {
+    documents: HashMap<&'static str, (&'static str, String)>,
+    failures: Mutex<HashMap<&'static str, Vec<HttpFailure>>>,
+    calls: Mutex<HashMap<String, usize>>,
+}
+
+impl Scripted {
+    fn calls(&self, url: &str) -> usize {
+        self.calls.lock().unwrap().get(url).copied().unwrap_or(0)
+    }
+}
+
+impl HttpClient for Scripted {
+    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        self.get_or_failure(request)
+            .map_err(|failure| failure.reason)
+    }
+
+    fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
+        *self
+            .calls
+            .lock()
+            .unwrap()
+            .entry(request.url.to_owned())
+            .or_default() += 1;
+        let mut failures = self.failures.lock().unwrap();
+        if let Some(failure) = failures.get_mut(request.url).and_then(Vec::pop) {
+            return Err(failure);
+        }
+        let (content_type, body) = self.documents.get(request.url).ok_or("nothing is there")?;
+        Ok(HttpResponse {
+            status: 200,
+            url: request.url.to_owned(),
+            headers: vec![("Content-Type".to_owned(), (*content_type).to_owned())],
+            body: body.clone().into_bytes(),
+        })
+    }
+}
+
+/// A registry, or a card it lists, whose host name lookup could not start is
+/// not read again, because the registries are read once for the life of the
+/// element. The signature is verified either way.
+#[test]
+fn a_registry_or_card_whose_lookup_could_not_start_is_not_read_again() {
+    const REGISTRY: &str = "https://registry.test/cards";
+    const CARD: &str = "https://signature-agent.test/card";
+    let public = Ed25519KeyPair::from_seed_unchecked(&ED25519_SEED).unwrap();
+    let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public.public_key());
+    // The address whose first request is refused, and how often each address
+    // is asked for over three requests. A second request would be answered.
+    for (fails, registry_calls, card_calls) in [(REGISTRY, 1, 0), (CARD, 1, 1)] {
+        let client = Arc::new(Scripted {
+            documents: HashMap::from([
+                (
+                    DIRECTORY_URL,
+                    (
+                        DIRECTORY_MEDIA_TYPE,
+                        format!(
+                            "{{\"keys\":[{{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"{x}\"}}]}}"
+                        ),
+                    ),
+                ),
+                (REGISTRY, (REGISTRY_MEDIA_TYPE, format!("{CARD}\n"))),
+                (
+                    CARD,
+                    (
+                        JSON_MEDIA_TYPE,
+                        format!(
+                            "{{\"client_id\":\"{CARD}\",\"client_name\":\"Test Agent\",\
+                             \"jwks_uri\":\"{DIRECTORY_URL}\"}}"
+                        ),
+                    ),
+                ),
+            ]),
+            failures: Mutex::new(HashMap::from([(
+                fails,
+                vec![HttpFailure {
+                    reason: "refused".to_owned(),
+                    not_started: true,
+                }],
+            )])),
+            calls: Mutex::new(HashMap::new()),
+        });
+        let harness = Harness::new(|builder| {
+            builder
+                .set_http_client(client.clone())
+                .set_registry(REGISTRY)
+        });
+        for _ in 0..3 {
+            let data = harness.data(SIGNED_AT, 3600);
+            assert_eq!(
+                data.agent_signature_reason().value().unwrap(),
+                REASON_VERIFIED,
+                "{fails}"
+            );
+            assert!(data.agent_signature_name().value().is_err(), "{fails}");
+        }
+        assert_eq!(client.calls(REGISTRY), registry_calls, "{fails}");
+        assert_eq!(client.calls(CARD), card_calls, "{fails}");
     }
 }
 

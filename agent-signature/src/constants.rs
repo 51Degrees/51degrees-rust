@@ -285,10 +285,11 @@ pub const MAXIMUM_FETCHES_RUNNING: usize = 64;
 /// The most host name lookups one built-in client runs at once. Each lookup
 /// runs on a thread of its own, which the system's resolver can hold for
 /// longer than the fetch timeout, so the bound on fetches doesn't bound it.
-/// This is four times that bound, so fetches go on while lookups whose fetch
-/// has ended finish. A fetch whose lookup cannot start because the bound is
+/// This is four times that bound, which leaves room for lookups that outlast
+/// their fetch. A fetch whose lookup cannot start because the bound is
 /// reached reports DirectoryUnavailable, and a later request for that
-/// directory tries again.
+/// directory tries again. A registry of agent cards, or a card one lists,
+/// isn't tried again, because the registries are read once.
 pub const MAXIMUM_LOOKUPS_RUNNING: usize = 4 * MAXIMUM_FETCHES_RUNNING;
 
 /// The longest period any of the builder's period settings may be given.
