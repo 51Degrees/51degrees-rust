@@ -132,7 +132,8 @@ mod reqwest_client {
     /// gets, and connects only to an address that passed. It reads no proxy
     /// from the environment, so the address it connects to is the one it
     /// checked. Where no address passes, the fetch fails with the reason
-    /// "the address may not be fetched".
+    /// "the address may not be fetched", and where the name has no address,
+    /// with the reason "the host name has no address".
     ///
     /// Compiled only with the `reqwest-client` feature.
     #[derive(Debug, Clone)]
@@ -258,9 +259,13 @@ mod reqwest_client {
     /// The addresses of `host` the element connects to. An IPv4 address the
     /// lookup gives in its IPv4-mapped form, as it does for one read from the
     /// hosts file, is checked and connected to as the IPv4 address. Gives
-    /// the refused address reason where none passes.
+    /// the refused address reason where none passes, and a reason of its own
+    /// where the lookup finds no address at all.
     pub(crate) fn checked_addresses(lookup: &Lookup, host: &str) -> Result<Vec<IpAddr>, String> {
         let found = lookup(host).map_err(|error| error.to_string())?;
+        if found.is_empty() {
+            return Err("the host name has no address".to_owned());
+        }
         let passed: Vec<IpAddr> = found
             .into_iter()
             .map(|address| address.to_canonical())
@@ -352,6 +357,21 @@ mod tests {
                 "{list:?}"
             );
         }
+    }
+
+    /// A lookup that finds no address, and one that fails, each give their
+    /// own reason rather than the refused address one.
+    #[test]
+    fn a_name_with_no_address_gives_its_own_reason() {
+        assert_eq!(
+            checked_addresses(&fixed(&[]), "agent.example"),
+            Err("the host name has no address".to_owned())
+        );
+        let failing = |_: &str| Err(std::io::Error::other("the lookup failed"));
+        assert_eq!(
+            checked_addresses(&failing, "agent.example"),
+            Err("the lookup failed".to_owned())
+        );
     }
 
     /// Only the addresses that pass are given, in the order the lookup gave
