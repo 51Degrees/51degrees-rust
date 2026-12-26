@@ -164,6 +164,10 @@ pub const REASON_KEY_EXPIRED: &str = "KeyExpired";
 /// The signature uses an algorithm this element does not verify.
 pub const REASON_UNSUPPORTED_ALGORITHM: &str = "UnsupportedAlgorithm";
 
+/// The signature base would have held more than 64 KB, so the signature was
+/// not checked.
+pub const REASON_BASE_TOO_LARGE: &str = "BaseTooLarge";
+
 /// The signature did not check out against the key the agent publishes.
 pub const REASON_SIGNATURE_MISMATCH: &str = "SignatureMismatch";
 
@@ -172,6 +176,14 @@ pub const REASON_VERIFIED: &str = "Verified";
 
 /// The tag a Web Bot Auth request signature carries.
 pub const TAG_WEB_BOT_AUTH: &str = "web-bot-auth";
+
+/// The data key of device detection's element data, which this element
+/// shares so it can set [`DEVICE_IS_CRAWLER`] in it.
+pub const DEVICE_DATA_KEY: &str = "device";
+
+/// The device detection property this element sets True for a request that
+/// carries a Web Bot Auth signature, verified or not.
+pub const DEVICE_IS_CRAWLER: &str = "IsCrawler";
 
 /// The tag the signature over a key directory response carries.
 pub const TAG_DIRECTORY: &str = "http-message-signatures-directory";
@@ -269,6 +281,16 @@ pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 /// cannot start because the bound is reached reports DirectoryUnavailable,
 /// and a later request for that directory tries again.
 pub const MAXIMUM_FETCHES_RUNNING: usize = 64;
+
+/// The most host name lookups one built-in client runs at once. Each lookup
+/// runs on a thread of its own, which the system's resolver can hold for
+/// longer than the fetch timeout, so the bound on fetches doesn't bound it.
+/// This is four times that bound, which leaves room for lookups that outlast
+/// their fetch. A fetch whose lookup cannot start because the bound is
+/// reached reports DirectoryUnavailable, and a later request for that
+/// directory tries again. A registry of agent cards, or a card one lists,
+/// isn't tried again, because the registries are read once.
+pub const MAXIMUM_LOOKUPS_RUNNING: usize = 4 * MAXIMUM_FETCHES_RUNNING;
 
 /// The longest period any of the builder's period settings may be given.
 pub const MAXIMUM_PERIOD: Duration = Duration::from_secs(365 * 24 * 60 * 60);

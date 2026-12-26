@@ -1776,7 +1776,7 @@ mod tests {
         {
             let waker = Waker::noop();
             let mut cx = Context::from_waker(waker);
-            let mut fetch = Box::pin(client.public_keys());
+            let mut fetch = std::pin::pin!(client.public_keys());
             assert!(fetch.as_mut().poll(&mut cx).is_pending());
             assert!(client.lock_cache().fetching, "the fetch is in flight");
         }

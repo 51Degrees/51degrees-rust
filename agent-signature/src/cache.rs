@@ -37,10 +37,12 @@
 //! stolen key.
 //!
 //! No more than `MAXIMUM_FETCHES_RUNNING` fetches run at once, because the
-//! sender chooses the address and each fetch holds a thread.
+//! sender chooses the address and each fetch holds a thread. The built-in
+//! client looks a host name up on another thread, which
+//! `MAXIMUM_LOOKUPS_RUNNING` bounds.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -49,8 +51,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use fiftyone_caching::{Cache, LruCache, PutCache};
 
 use crate::constants::MAXIMUM_FETCHES_RUNNING;
-use crate::fetcher::{DirectoryEntry, Fetcher};
-use crate::pending::{lock, Pending};
+use crate::fetcher::{document_key, loggable, DirectoryEntry, Fetcher};
+use crate::pending::{lock, Pending, Place};
 use crate::signature_agent::SignatureAgentEntry;
 use crate::Clock;
 
@@ -74,7 +76,6 @@ pub(crate) enum Lookup {
 pub(crate) struct CacheTimes {
     pub(crate) lifetime: TimeDelta,
     pub(crate) negative_lifetime: TimeDelta,
-    pub(crate) wait_budget: Duration,
     pub(crate) fetch_timeout: Duration,
 }
 
@@ -105,8 +106,9 @@ impl DirectoryCache {
         }
     }
 
-    /// Find the directory for an agent.
-    pub(crate) fn lookup(&self, agent: &SignatureAgentEntry) -> Lookup {
+    /// Find the directory for an agent, waiting for a fetch until
+    /// `wait_end`, the end of the request's wait budget.
+    pub(crate) fn lookup(&self, agent: &SignatureAgentEntry, wait_end: Instant) -> Lookup {
         if let Some(inline) = &agent.inline_directory {
             // The agent carried the directory in the header itself, so there
             // is nothing to fetch and nothing to cache.
@@ -114,7 +116,7 @@ impl DirectoryCache {
         }
         let url = agent.key_url.as_deref().unwrap_or_default();
         let slot = self.slot(url, &agent.agent_type);
-        match slot.resolve(&self.clock, &self.times) {
+        match slot.resolve(&self.clock, &self.times, wait_end) {
             Some(entry) => Lookup::Resolved(entry),
             None => Lookup::Pending,
         }
@@ -126,7 +128,7 @@ impl DirectoryCache {
     /// agent's address under the wrong type must not cache a failure that
     /// answers the real agent.
     fn slot(&self, url: &str, agent_type: &str) -> Arc<Slot> {
-        let key = format!("{agent_type} {url}");
+        let key = document_key(url, agent_type);
         if let Some(slot) = self.slots.get(&key) {
             return slot;
         }
@@ -166,16 +168,18 @@ impl Loader {
     /// with a failure dated the earliest time there is, so the entry counts
     /// as old at once and the next request tries again.
     fn start(self: &Arc<Self>, pending: &Arc<PendingEntry>) {
-        let Some(place) = RunningFetch::claim(&self.running) else {
-            log::debug!(
-                "The key directory at '{}' was not fetched because \
-                 {MAXIMUM_FETCHES_RUNNING} fetches are already running.",
-                self.url
-            );
+        let Some(place) = Place::claim(&self.running, MAXIMUM_FETCHES_RUNNING) else {
+            // Completed before it is logged, so a logger that panics does not
+            // leave it pending.
             pending.complete(Arc::new(DirectoryEntry::failed(
                 DateTime::<Utc>::MIN_UTC,
                 format!("{MAXIMUM_FETCHES_RUNNING} fetches were already running"),
             )));
+            log::debug!(
+                "The key directory at '{}' was not fetched because \
+                 {MAXIMUM_FETCHES_RUNNING} fetches are already running.",
+                loggable(&self.url)
+            );
             return;
         };
         let loader = Arc::clone(self);
@@ -191,6 +195,11 @@ impl Loader {
                 DateTime::<Utc>::MIN_UTC,
                 format!("the fetch could not be started: {error}"),
             )));
+            log::debug!(
+                "The key directory at '{}' was not fetched because the fetch could not be \
+                 started: {error}.",
+                loggable(&self.url)
+            );
         }
     }
 
@@ -203,39 +212,14 @@ impl Loader {
         catch_unwind(AssertUnwindSafe(|| {
             self.fetcher.fetch(&self.url, &self.agent_type, deadline)
         }))
-        .unwrap_or_else(|_| DirectoryEntry::failed((self.clock)(), "the fetch did not complete"))
-    }
-}
-
-/// One of the places among the fetches allowed to run at once, given back
-/// when it is dropped, which is when the fetch thread ends or could not be
-/// started.
-struct RunningFetch(Arc<AtomicUsize>);
-
-impl RunningFetch {
-    /// Take a place, or `None` where every place is taken.
-    fn claim(running: &Arc<AtomicUsize>) -> Option<Self> {
-        let mut count = running.load(Ordering::SeqCst);
-        loop {
-            if count >= MAXIMUM_FETCHES_RUNNING {
-                return None;
-            }
-            match running.compare_exchange_weak(
-                count,
-                count + 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return Some(RunningFetch(Arc::clone(running))),
-                Err(actual) => count = actual,
-            }
-        }
-    }
-}
-
-impl Drop for RunningFetch {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        .unwrap_or_else(|_| {
+            let reason = "the fetch did not complete";
+            // The logger may be what panicked, and may again for this line.
+            catch_unwind(AssertUnwindSafe(|| {
+                self.fetcher.failed(&self.url, &self.agent_type, reason)
+            }))
+            .unwrap_or_else(|_| DirectoryEntry::failed((self.clock)(), reason))
+        })
     }
 }
 
@@ -256,11 +240,16 @@ struct SlotState {
 
 impl Slot {
     /// The directory to answer with, or `None` where the fetch had not
-    /// finished when the wait budget ran out.
-    fn resolve(&self, clock: &Clock, times: &CacheTimes) -> Option<Arc<DirectoryEntry>> {
+    /// finished by `wait_end`.
+    fn resolve(
+        &self,
+        clock: &Clock,
+        times: &CacheTimes,
+        wait_end: Instant,
+    ) -> Option<Arc<DirectoryEntry>> {
         let current = self.current_or_start();
         let Some(entry) = current.get() else {
-            return self.wait(&current, clock, times);
+            return self.wait(&current, clock, times, wait_end);
         };
         self.remember(&entry);
         let now = clock();
@@ -273,17 +262,15 @@ impl Slot {
             return Some(self.answer(entry, clock, times));
         }
         self.start_refresh(&current);
-        if entry.is_success() {
-            // Answer from what is already known whilst the fresh copy is
-            // fetched. A directory that fails to resolve must not throw away
-            // a key already held.
-            return Some(entry);
-        }
+        // Answer from keys already held, while they are less than two
+        // lifetimes old, as the fresh copy is fetched. A directory that fails
+        // to resolve must not throw away a key already held, and older keys
+        // wait for that copy.
         if let Some(known) = self.usable_known(clock, times) {
             return Some(known);
         }
         let latest = self.current_or_start();
-        self.wait(&latest, clock, times)
+        self.wait(&latest, clock, times, wait_end)
     }
 
     fn wait(
@@ -291,13 +278,14 @@ impl Slot {
         pending: &Arc<PendingEntry>,
         clock: &Clock,
         times: &CacheTimes,
+        wait_end: Instant,
     ) -> Option<Arc<DirectoryEntry>> {
         // Keys already held answer at once, which serves every request that
         // arrives whilst a refresh of a stale directory runs.
         if let Some(known) = self.usable_known(clock, times) {
             return Some(known);
         }
-        let entry = pending.wait(times.wait_budget)?;
+        let entry = pending.wait(wait_end.saturating_duration_since(Instant::now()))?;
         self.remember(&entry);
         Some(self.answer(entry, clock, times))
     }

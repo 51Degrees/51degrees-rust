@@ -94,6 +94,16 @@ pub trait FlowElement: Send + Sync {
     /// flow data. This is a specification MUST.
     fn data_key(&self) -> &str;
 
+    /// The data keys of other elements' data that this element shares, so it
+    /// may set values in that data while it processes, through
+    /// [`crate::FlowData::set_value`], as the
+    /// [thread-safety specification](https://github.com/51Degrees/specifications/blob/rc/pipeline-specification/features/thread-safety.md#element-data)
+    /// allows for the Flow Elements that share an Element Data instance. The
+    /// default shares nothing.
+    fn shared_data_keys(&self) -> &[&str] {
+        &[]
+    }
+
     /// A filter describing the evidence keys this element can make use of.
     ///
     /// Advertising accepted evidence is a specification MUST. See the
