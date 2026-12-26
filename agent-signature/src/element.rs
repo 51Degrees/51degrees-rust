@@ -732,9 +732,9 @@ impl AgentSignatureElement {
 
     /// A shared secret arriving from an agent points at a misconfigured
     /// agent, which is worth an operator's attention once an hour for each key
-    /// rather than on every request, so every later one is at debug level. The key
-    /// id is chosen by whoever holds the directory, so the set remembered is
-    /// bounded.
+    /// rather than on every request, so every later one is at debug level. The
+    /// key id is chosen by whoever holds the directory, so the set remembered
+    /// is bounded.
     fn report_unsupported_algorithm(&self, algorithm: &str, key_id: &str) {
         if algorithm == ALGORITHM_HMAC_SHA256 {
             let level = if log::log_enabled!(log::Level::Warn)
@@ -760,8 +760,8 @@ impl AgentSignatureElement {
 
     /// The first Timeout an hour for each directory is written at warning
     /// level, so a slow or unreachable directory shows in production logs, and
-    /// every later one at debug level, so a popular agent's slow directory does not
-    /// drown the log.
+    /// every later one at debug level, so a popular agent's slow directory does
+    /// not drown the log.
     fn log_directory_pending(&self, key_url: &str) {
         let budget = self.settings.wait_budget.as_millis();
         let logged_url = loggable(key_url);

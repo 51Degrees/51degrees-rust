@@ -100,9 +100,9 @@ pub struct HttpFailure {
     /// Whether the client could not start the host name lookup, so nothing
     /// was asked of the address and its failure isn't remembered.
     pub not_started: bool,
-    /// Whether the address is one the element doesn't fetch, or holds its
-    /// keys itself, or no time was left to fetch it, so nothing was asked of
-    /// it.
+    /// Whether the keys were not asked for, because their address is one the
+    /// element doesn't fetch or holds the keys itself, or because no time was
+    /// left.
     pub not_tried: bool,
 }
 

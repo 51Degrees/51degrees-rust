@@ -1363,7 +1363,7 @@ fn a_shared_secret_is_a_warning_once_for_each_key_id_up_to_the_limit() {
 }
 
 /// The levels of the one message that each request with the key id `k` logs,
-/// for two requests at once, one a second before the hour, and one after it.
+/// for two requests one after the other, one a second before the hour, and one after it.
 fn levels_over_an_hour(harness: &Harness) -> Vec<log::Level> {
     let hour = WARNINGS_RESET_MINUTES * 60;
     [0, 0, hour - 1, 1]
