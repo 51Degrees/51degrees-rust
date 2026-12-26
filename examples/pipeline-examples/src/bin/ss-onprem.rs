@@ -303,8 +303,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runs_with_default_options() {
-        run(&ExampleOptions::default()).expect("the on-premise example should run");
+    fn runs_with_the_default_table() {
+        let path = std::env::temp_dir().join(format!(
+            "starsigns-onprem-default-test-{}.csv",
+            std::process::id()
+        ));
+        write_default_data_file(&path).unwrap();
+
+        run(&ExampleOptions {
+            data_file: Some(path.clone()),
+            ..ExampleOptions::default()
+        })
+        .expect("the on-premise example should run");
+
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
