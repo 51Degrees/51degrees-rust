@@ -411,6 +411,24 @@ fn a_stale_directory_answers_the_refreshing_request_only_within_two_lifetimes() 
     assert_eq!(harness.fetches(), 2);
 }
 
+/// Keys answer until they are two lifetimes old and not at that age. A
+/// clock set back makes them no older, so they still answer.
+#[test]
+fn held_keys_stop_answering_at_exactly_two_lifetimes() {
+    let day = 24 * 60 * 60;
+    for (age, reason) in [
+        (2 * day - 1, REASON_VERIFIED),
+        (2 * day, REASON_DIRECTORY_UNAVAILABLE),
+        (-day, REASON_VERIFIED),
+    ] {
+        let harness = Harness::new(|builder| builder);
+        assert_eq!(harness.reason(), REASON_VERIFIED);
+        harness.set_available(false);
+        harness.advance(age);
+        assert_eq!(harness.reason(), reason, "keys {age} seconds old");
+    }
+}
+
 /// A client that fails every request with one reason and counts them.
 struct Failing {
     reason: String,
