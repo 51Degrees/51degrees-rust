@@ -23,8 +23,9 @@
 //! Fetches key directories, agent cards and registries, checking every
 //! address before it is fetched and every response before it is used.
 
+use std::collections::HashSet;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -36,6 +37,7 @@ use crate::constants::{
     AGENT_TYPE_CIMD, AGENT_TYPE_JWKS_URI, DIRECTORY_MEDIA_TYPE, JSON_MEDIA_TYPE,
     REGISTRY_MEDIA_TYPE, TAG_DIRECTORY,
 };
+use crate::element::remember_once;
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
 use crate::signature_base::{
@@ -105,6 +107,8 @@ pub(crate) struct Fetcher {
     clock: Clock,
     user_agent: String,
     max_response_bytes: usize,
+    /// The addresses whose failure was written as a warning.
+    failures_logged: Mutex<HashSet<String>>,
 }
 
 impl Fetcher {
@@ -121,6 +125,7 @@ impl Fetcher {
                 env!("CARGO_PKG_VERSION")
             ),
             max_response_bytes,
+            failures_logged: Mutex::new(HashSet::new()),
         }
     }
 
@@ -157,7 +162,15 @@ impl Fetcher {
     /// Fetch an agent card, or `None` where it cannot be read.
     pub(crate) fn fetch_card(&self, url: &str, deadline: Instant) -> Option<AgentCard> {
         self.read_card(url, deadline)
-            .map_err(|failure| log_card_failure(log::Level::Warn, url, &failure.reason))
+            .map_err(|failure| {
+                log::log!(
+                    self.failure_level(url, &failure),
+                    "The agent card at '{}' could not be read because {}. The signature status \
+                     is unaffected.",
+                    loggable(url),
+                    loggable(&failure.reason)
+                );
+            })
             .ok()
     }
 
@@ -206,7 +219,6 @@ impl Fetcher {
         let card = match self.read_card(url, deadline) {
             Ok(card) => card,
             Err(mut failure) => {
-                log_card_failure(failure.level(), url, &failure.reason);
                 failure.reason = format!("the agent card could not be read: {}", failure.reason);
                 return self.failed(url, failure);
             }
@@ -252,7 +264,7 @@ impl Fetcher {
             return self.failed(
                 url,
                 format!(
-                    "the media type was '{}'",
+                    "the media type was {}",
                     media_type.as_deref().unwrap_or("absent")
                 ),
             );
@@ -310,22 +322,34 @@ impl Fetcher {
     /// could not start, so the next request tries again.
     fn failed(&self, url: &str, failure: impl Into<HttpFailure>) -> DirectoryEntry {
         let failure = failure.into();
-        let level = failure.level();
+        log::log!(
+            self.failure_level(url, &failure),
+            "The key directory at '{}' could not be read because {}. The request reports the \
+             Unverified status, which is not evidence against the agent.",
+            loggable(url),
+            loggable(&failure.reason)
+        );
         let HttpFailure {
             reason,
             not_started,
         } = failure;
-        log::log!(
-            level,
-            "The key directory at '{url}' could not be read because {reason}. The request \
-             reports the Unverified status, which is not evidence against the agent."
-        );
         let fetched_at = if not_started {
             DateTime::<Utc>::MIN_UTC
         } else {
             (self.clock)()
         };
         DirectoryEntry::failed(fetched_at, reason)
+    }
+
+    /// The level a failure is logged at. The first for each address is a
+    /// warning, for as many addresses as are remembered, and every other is
+    /// debug, so the number of warnings is bounded.
+    fn failure_level(&self, url: &str, failure: &HttpFailure) -> log::Level {
+        let level = failure.level();
+        if level == log::Level::Warn && !remember_once(&self.failures_logged, url) {
+            return log::Level::Debug;
+        }
+        level
     }
 
     fn report_millisecond_times(&self, url: &str, directory: &KeyDirectory) {
@@ -558,20 +582,42 @@ impl ComponentResolver for ResponseResolver<'_> {
     }
 }
 
-/// Logs an agent card that could not be read.
-fn log_card_failure(level: log::Level, url: &str, reason: &str) {
-    log::log!(
-        level,
-        "The agent card at '{url}' could not be read because {reason}. The signature \
-         status is unaffected."
-    );
+/// The most characters of an address, or of any other text a sender or a
+/// server chose, that a log line holds.
+const MAXIMUM_LOGGED_CHARACTERS: usize = 200;
+
+/// Text a sender or a server chose, as a log line holds it. A character that
+/// doesn't print is written as an escape, so the line stays one line, and so
+/// is a single quote, which ends the address in the line. A backslash is
+/// written as two, so an escape reads apart from the same characters sent as
+/// text. No more than `MAXIMUM_LOGGED_CHARACTERS` are kept.
+pub(crate) fn loggable(text: &str) -> String {
+    let mut cleaned = String::new();
+    for character in text.chars().take(MAXIMUM_LOGGED_CHARACTERS + 1) {
+        match character {
+            '\\' => cleaned.push_str("\\\\"),
+            '"' => cleaned.push(character),
+            _ if character.escape_debug().len() == 1 => cleaned.push(character),
+            _ => cleaned.push_str(&match u32::from(character) {
+                code @ 0..=0xff => format!("\\x{code:02x}"),
+                code @ 0x100..=0xffff => format!("\\u{code:04x}"),
+                code => format!("\\U{code:08x}"),
+            }),
+        }
+    }
+    if let Some((end, _)) = cleaned.char_indices().nth(MAXIMUM_LOGGED_CHARACTERS) {
+        cleaned.truncate(end);
+        cleaned.push_str("...");
+    }
+    cleaned
 }
 
 /// Logs a registry of agent cards that could not be read.
 pub(crate) fn log_registry_failure(url: &str, reason: &str) {
     log::warn!(
-        "The agent card registry at '{url}' could not be read because {reason}. The \
-         signature status is unaffected."
+        "The agent card registry at '{url}' could not be read because {}. The signature \
+         status is unaffected.",
+        loggable(reason)
     );
 }
 

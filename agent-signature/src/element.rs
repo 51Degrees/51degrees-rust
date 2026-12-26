@@ -47,7 +47,7 @@ use crate::builder::{AgentSignatureElementBuilder, Settings};
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
 use crate::data::{AgentSignatureData, AgentSignatureValues, PROPERTY_NAMES};
-use crate::fetcher::{log_registry_failure, Fetcher};
+use crate::fetcher::{log_registry_failure, loggable, Fetcher};
 use crate::keys::{AgentCard, EARLIEST_UNIX_SECONDS, LATEST_UNIX_SECONDS};
 use crate::messages::*;
 use crate::pending::{lock, Pending};
@@ -66,9 +66,10 @@ use crate::verify::{resolve_algorithm, verify};
 /// waits for one wait budget in all.
 const MAXIMUM_SIGNATURES_CHECKED: usize = 3;
 
-/// The number of key ids and directories remembered for the warnings written
-/// once each, after which no more are remembered and no more are written.
-const MAXIMUM_LOGGED_KEYS: usize = 1000;
+/// The number of key ids, and of addresses, remembered for each warning
+/// written once for each, after which no more are remembered and no more
+/// warnings are written.
+pub(crate) const MAXIMUM_LOGGED_KEYS: usize = 1000;
 
 /// The precedence the element gives the evidence it accepts.
 const EVIDENCE_ORDER: i32 = 100;
@@ -731,9 +732,10 @@ impl AgentSignatureElement {
         {
             log::warn!(
                 "A request was signed with the shared secret algorithm '{algorithm}' using key \
-                 id '{key_id}'. The Web Bot Auth protocol forbids shared secrets, so the \
+                 id '{}'. The Web Bot Auth protocol forbids shared secrets, so the \
                  signature was not verified. This points at a misconfigured agent and is worth \
-                 an operator's attention."
+                 an operator's attention.",
+                loggable(key_id)
             );
         }
     }
@@ -744,17 +746,18 @@ impl AgentSignatureElement {
     /// drown the log.
     fn log_directory_pending(&self, key_url: &str) {
         let budget = self.settings.wait_budget.as_millis();
+        let logged_url = loggable(key_url);
         if log::log_enabled!(log::Level::Warn)
             && remember_once(&self.pending_directories_logged, key_url)
         {
             log::warn!(
-                "The key directory at '{key_url}' had not been fetched after {budget}ms, so \
+                "The key directory at '{logged_url}' had not been fetched after {budget}ms, so \
                  this request reports the Timeout status. The fetch keeps running, so a later \
                  request from this agent finds the result."
             );
         } else {
             log::debug!(
-                "The key directory at '{key_url}' had not been fetched after {budget}ms, so \
+                "The key directory at '{logged_url}' had not been fetched after {budget}ms, so \
                  this request reports the Timeout status. The fetch keeps running, so a later \
                  request from this agent finds the result."
             );
@@ -1143,7 +1146,7 @@ fn accepted_evidence(trust_forwarded: bool) -> EvidenceKeyFilterWhitelist {
 
 /// Remember `key` in `set`, returning true the first time and false
 /// afterwards, or once the set holds as many as it is allowed to.
-fn remember_once(set: &Mutex<HashSet<String>>, key: &str) -> bool {
+pub(crate) fn remember_once(set: &Mutex<HashSet<String>>, key: &str) -> bool {
     let mut set = lock(set);
     set.len() < MAXIMUM_LOGGED_KEYS && set.insert(key.to_owned())
 }

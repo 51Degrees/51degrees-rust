@@ -37,6 +37,7 @@ use serde_json::Value;
 
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
+use crate::element::MAXIMUM_LOGGED_KEYS;
 use crate::fetcher::Fetcher;
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::KeyDirectory;
@@ -641,6 +642,73 @@ fn a_fetch_whose_lookup_could_not_start_is_logged_at_debug_level() {
             }
         }
     }
+}
+
+/// Requests that name different addresses write a warning for each up to the
+/// limit, and then debug messages. A repeat of an address is one too.
+#[test]
+fn a_failed_fetch_is_a_warning_once_for_each_address_up_to_the_limit() {
+    for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_CIMD] {
+        let fetcher = answering_fetcher(Err("failed".into()));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let warnings = |run: &dyn Fn()| {
+            let messages = logged(run);
+            let warnings = messages
+                .iter()
+                .filter(|(level, _)| *level == log::Level::Warn)
+                .count();
+            (warnings, messages.len())
+        };
+        let repeated = warnings(&|| {
+            for _ in 0..5 {
+                fetcher.fetch("https://repeated.test/", agent_type, deadline);
+            }
+        });
+        assert_eq!(repeated, (1, 5), "{agent_type}");
+        let flood = warnings(&|| {
+            for i in 0..MAXIMUM_LOGGED_KEYS + 100 {
+                fetcher.fetch(&format!("https://a{i}.test/"), agent_type, deadline);
+            }
+        });
+        let expected = (MAXIMUM_LOGGED_KEYS - 1, MAXIMUM_LOGGED_KEYS + 100);
+        assert_eq!(flood, expected, "{agent_type}");
+    }
+}
+
+/// The address and the reason are cleaned and shortened in the line logged.
+#[test]
+fn a_failed_fetch_is_logged_on_one_line_of_bounded_length() {
+    let media_type = format!("a\\b\n\u{202e}{}", "c".repeat(1000));
+    let fetcher = answering_fetcher(Ok(HttpResponse {
+        status: 200,
+        headers: vec![("Content-Type".to_owned(), media_type)],
+        ..HttpResponse::default()
+    }));
+    let url = format!("https://long.test/{}", "d".repeat(1000));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let messages = logged(|| {
+        fetcher.fetch(&url, AGENT_TYPE_DIRECTORY, deadline);
+    });
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    let message = &messages[0].1;
+    assert!(message.contains("a\\\\b\\x0a\\u202eccc"), "{message}");
+    assert!(message.contains("ddd...'"), "{message}");
+    assert!(message.len() < 700, "{message}");
+    assert!(!message.contains('\n'), "{message}");
+}
+
+/// A single quote, a line feed, and a backslash in an address are escaped.
+#[test]
+fn an_address_is_escaped_where_it_is_logged() {
+    let fetcher = answering_fetcher(Err("failed".into()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let messages = logged(|| {
+        let url = "https://10.0.0.1/x' could not be read. FAKE\n\\";
+        fetcher.fetch(url, AGENT_TYPE_DIRECTORY, deadline);
+    });
+    let expected = r"'https://10.0.0.1/x\x27 could not be read. FAKE\x0a\\' could not";
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].1.contains(expected), "{messages:?}");
 }
 
 /// A client that serves documents by address, fails the first requests for
