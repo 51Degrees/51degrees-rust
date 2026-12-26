@@ -28,6 +28,7 @@ param(
     [int]$LimitSeconds = 300
 )
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "start-to-files.ps1")
 
 # The first of the names in a folder on the path, as the suite searches.
 function Find-OnPath([string[]]$Names) {
@@ -129,17 +130,18 @@ foreach ($browser in $browsers) {
     $base = "http://127.0.0.1:$port"
     $logs = Join-Path ([IO.Path]::GetTempPath()) "start-$($browser.Name.ToLower())"
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $process = Start-Process -FilePath $driver -PassThru -NoNewWindow `
-        -ArgumentList (& $browser.PortArguments $port) `
-        -RedirectStandardOutput "$logs.out.txt" -RedirectStandardError "$logs.err.txt"
+    $process = Start-ToFiles -FilePath $driver `
+        -Arguments (& $browser.PortArguments $port) `
+        -Output "$logs.out.txt" -Errors "$logs.err.txt"
     $session = $null
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds($LimitSeconds)
         $ready = $false
         while (-not $ready) {
             if ($process.HasExited) {
+                $reason = (Get-Content "$logs.err.txt" -TotalCount 5 -ErrorAction SilentlyContinue) -join " "
                 throw "The $($browser.Name) driver exited with code " +
-                    "$($process.ExitCode) before it was ready."
+                    "$($process.ExitCode) before it was ready. $reason"
             }
             if ([DateTime]::UtcNow -gt $deadline) {
                 throw "The $($browser.Name) driver was not ready within " +

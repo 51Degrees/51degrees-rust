@@ -16,6 +16,7 @@ on:
       - 'examples/fodid-examples/**'
       - 'ci/check-51did-demo-page.ps1'
       - 'ci/run-51did-demo-page.ps1'
+      - 'ci/start-to-files.ps1'
       - '.github/workflows/fodid-demo-page.yml'
   workflow_dispatch:
 
