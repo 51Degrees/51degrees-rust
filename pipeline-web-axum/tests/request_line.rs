@@ -162,17 +162,22 @@ async fn serve(app: Router) -> SocketAddr {
 }
 
 /// The three headers of a GET request signed over the five request
-/// components and the agent.
+/// components and the agent, made to [`AUTHORITY`].
 fn sign(path: &str, query: &str) -> Vec<(&'static str, String)> {
+    sign_for(AUTHORITY, path, query)
+}
+
+/// The same three headers for a request made to the authority given.
+fn sign_for(authority: &str, path: &str, query: &str) -> Vec<(&'static str, String)> {
     let member = format!("\"{AGENT}\"");
     let target_uri = if query.is_empty() {
-        format!("http://{AUTHORITY}{path}")
+        format!("http://{authority}{path}")
     } else {
-        format!("http://{AUTHORITY}{path}?{query}")
+        format!("http://{authority}{path}?{query}")
     };
     let components = [
         ("\"@method\"", "GET".to_owned()),
-        ("\"@authority\"", AUTHORITY.to_owned()),
+        ("\"@authority\"", authority.to_owned()),
         ("\"@path\"", path.to_owned()),
         ("\"@query\"", format!("?{query}")),
         ("\"@target-uri\"", target_uri),
@@ -260,14 +265,26 @@ fn direct(web: &WebPipeline, target: &str, signed: &[(&str, String)]) -> String 
 /// Send a GET over HTTP/1.1, as a client does, with the target in the
 /// request line and the authority in the Host header.
 async fn send_http1(address: SocketAddr, target: &str, signed: &[(&str, String)]) -> String {
+    send_http1_with_host(address, target, Some(AUTHORITY), signed).await
+}
+
+/// Send a GET over HTTP/1.1 with the target as it is given, in absolute form
+/// where it has an authority, and with the Host header given or none.
+async fn send_http1_with_host(
+    address: SocketAddr,
+    target: &str,
+    host: Option<&str>,
+    signed: &[(&str, String)],
+) -> String {
     let stream = TcpStream::connect(address).await.unwrap();
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .unwrap();
     tokio::spawn(connection);
-    let mut request = hyper::Request::get(target)
-        .version(Version::HTTP_11)
-        .header("host", AUTHORITY);
+    let mut request = hyper::Request::get(target).version(Version::HTTP_11);
+    if let Some(host) = host {
+        request = request.header("host", host);
+    }
     for (name, value) in signed {
         request = request.header(*name, value);
     }
@@ -337,6 +354,38 @@ async fn a_signed_request_over_http2_gives_the_same_answer_as_the_web_crate() {
         send_http2(address, &target, &signed).await,
         format!("{expected} HTTP/2.0 host:false")
     );
+}
+
+/// A target in absolute form gives `@authority` and `@target-uri` its own
+/// authority, whatever the Host header says, and a Host that differs is not
+/// refused (RFC 9421 section 2.2.3 and RFC 9112 section 3.2.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_absolute_target_gives_the_authority_whatever_the_host_header_says() {
+    let web = web_pipeline();
+    let address = serve(app(&web)).await;
+    let with_port = "target.example:8080";
+    let mut answers = Vec::new();
+    let mut expected = Vec::new();
+    for (authority, host) in [
+        (AUTHORITY, Some(AUTHORITY)),
+        (AUTHORITY, Some("other.example")),
+        (AUTHORITY, None),
+        (with_port, Some(with_port)),
+        (with_port, Some("target.example")),
+        (with_port, Some("other.example:9090")),
+        (with_port, None),
+    ] {
+        let signed = sign_for(authority, PATH, QUERY);
+        let target = format!("http://{authority}{PATH}?{QUERY}");
+        let answer = send_http1_with_host(address, &target, host, &signed).await;
+        answers.push((authority, host, answer));
+        let verified = format!(
+            "{STATUS_VERIFIED}/{REASON_VERIFIED} HTTP/1.1 host:{}",
+            host.is_some()
+        );
+        expected.push((authority, host, verified));
+    }
+    assert_eq!(answers, expected);
 }
 
 #[tokio::test(flavor = "multi_thread")]

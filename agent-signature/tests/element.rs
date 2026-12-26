@@ -373,6 +373,67 @@ fn one_signature_header_without_the_other_is_malformed() {
     assert_eq!(outcome(&data).1, REASON_MALFORMED);
 }
 
+/// An empty line of a repeated `Signature` or `Signature-Input` header keeps
+/// its comma in the joined value (RFC 9110 section 5.2). A dictionary has no
+/// empty member (RFC 9651 section 4.2.2), so the header is Malformed wherever
+/// the empty line is. The same lines without it are read.
+#[test]
+fn an_empty_signature_header_line_is_malformed() {
+    let harness = Harness::with_test_key();
+    let one = Signer::default().sign();
+    let other = Signer {
+        label: "sig0".to_owned(),
+        tag: Some("other".to_owned()),
+        ..Signer::default()
+    }
+    .sign();
+    let two = merge(&[other.clone(), one.clone()]);
+
+    let first = |line: &str| format!(", {line}");
+    let last = |line: &str| format!("{line}, ");
+    let middle = |before: &str, after: &str| format!("{before}, , {after}");
+    let with_signature = |signed: &Signed, signature: String| Signed {
+        signature,
+        ..signed.clone()
+    };
+    let with_input = |signed: &Signed, signature_input: String| Signed {
+        signature_input,
+        ..signed.clone()
+    };
+    let cases = [
+        ("first", with_signature(&one, first(&one.signature))),
+        (
+            "middle",
+            with_signature(&two, middle(&other.signature, &one.signature)),
+        ),
+        ("last", with_signature(&one, last(&one.signature))),
+        ("first input", with_input(&one, first(&one.signature_input))),
+        (
+            "middle input",
+            with_input(&two, middle(&other.signature_input, &one.signature_input)),
+        ),
+        ("last input", with_input(&one, last(&one.signature_input))),
+    ];
+    let malformed = (STATUS_INVALID.to_owned(), REASON_MALFORMED.to_owned());
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(place, _)| (*place, malformed.clone()))
+        .collect();
+    let outcomes: Vec<_> = cases
+        .iter()
+        .map(|(place, signed)| (*place, outcome(&harness.process_signed(signed, &[]))))
+        .collect();
+    assert_eq!(outcomes, expected);
+    assert_eq!(harness.client.total(), 0);
+
+    for signed in [&one, &two] {
+        assert_eq!(
+            outcome(&harness.process_signed(signed, &[])),
+            (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+        );
+    }
+}
+
 #[test]
 fn another_tag_is_a_tag_mismatch() {
     let harness = Harness::with_test_key();
