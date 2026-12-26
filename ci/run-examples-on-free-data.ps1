@@ -58,6 +58,7 @@ param (
     [switch]$Published
 )
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "start-to-files.ps1")
 
 # The console examples, each run once with no arguments.
 $Console = @(
@@ -169,11 +170,11 @@ function Get-Exe([string]$Bin) {
 # Start an example with its output going to files, and return the process.
 function Start-Example([string]$Bin, [string]$Argument) {
     $arguments = @{}
-    if ($Argument) { $arguments.ArgumentList = $Argument }
-    $process = Start-Process -FilePath (Get-Exe $Bin) -PassThru -NoNewWindow `
+    if ($Argument) { $arguments.Arguments = $Argument }
+    $process = Start-ToFiles -FilePath (Get-Exe $Bin) `
         -WorkingDirectory $Examples @arguments `
-        -RedirectStandardOutput (Join-Path $Logs "$Bin.out.txt") `
-        -RedirectStandardError (Join-Path $Logs "$Bin.err.txt")
+        -Output (Join-Path $Logs "$Bin.out.txt") `
+        -Errors (Join-Path $Logs "$Bin.err.txt")
     # Reading the handle now keeps the exit code readable once it exits.
     $null = $process.Handle
     return $process
@@ -325,13 +326,7 @@ function Invoke-Console($Example) {
     Write-Host "Running $bin"
     $process = Start-Example $bin
     $finished = $process.WaitForExit($TimeoutSeconds * 1000)
-    if ($finished) {
-        # Only a wait with no time limit also waits for the output to reach
-        # its file, which on Linux PowerShell copies there line by line.
-        $process.WaitForExit()
-    } else {
-        Stop-Tree $process
-    }
+    if (-not $finished) { Stop-Tree $process }
     # What the example printed is shown even when it ran out of time, so the
     # log says what it was doing.
     $text = Get-Content -Raw (Join-Path $Logs "$bin.out.txt")
