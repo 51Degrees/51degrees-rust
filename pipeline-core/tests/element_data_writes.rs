@@ -25,7 +25,7 @@
 //! thread-safety specification's Element Data section requires.
 
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fiftyone_pipeline_core::{
     ElementData, Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
@@ -348,16 +348,118 @@ impl ElementData for Other {
     }
 }
 
-/// A parallel group holding an element that shares another element's data is
-/// built.
+/// Keeps the warnings written while the tests run.
+struct Recorder;
+
+fn warnings() -> &'static Mutex<Vec<String>> {
+    static WARNINGS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    WARNINGS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+impl log::Log for Recorder {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            warnings().lock().unwrap().push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// The build writes one warning for an element that sets values in data an
+/// element running after it provides, and one for such an element in a
+/// parallel group with the providing element before it or beside it. It
+/// writes none where the element runs after the providing element, in no
+/// group, or where no element provides the data. The pipeline is built in
+/// every layout. The data key is one no other test here shares, so the
+/// warnings counted are this test's own.
 #[test]
-fn a_parallel_group_holding_an_element_that_shares_data_is_built() {
-    Pipeline::builder()
-        .add_element(writer("first", "1"))
-        .add_parallel_elements([
-            sharer("second", &["first"], |_| Ok(())),
-            writer("third", "3"),
-        ])
-        .build()
-        .expect("the pipeline is built");
+fn the_build_warns_of_shared_data_the_element_cannot_set() {
+    static RECORDER: Recorder = Recorder;
+    let _ = log::set_logger(&RECORDER);
+    log::set_max_level(log::LevelFilter::Warn);
+
+    let provider = || writer("provided", "1");
+    let other = || writer("other", "2");
+    let sharing = || sharer("sharing", &["PROVIDED"], |_| Ok(()));
+    let later = Some("comes after it");
+    let member = Some("is a member of a parallel group");
+    let layouts = [
+        (
+            "the provider, then the element",
+            Pipeline::builder()
+                .add_element(provider())
+                .add_element(sharing()),
+            None,
+        ),
+        (
+            "the element, then the provider",
+            Pipeline::builder()
+                .add_element(sharing())
+                .add_element(provider()),
+            later,
+        ),
+        (
+            "the element in a group, then the provider",
+            Pipeline::builder()
+                .add_parallel_elements([sharing(), other()])
+                .add_element(provider()),
+            later,
+        ),
+        (
+            "the element, then the provider in a group",
+            Pipeline::builder()
+                .add_element(sharing())
+                .add_parallel_elements([provider(), other()]),
+            later,
+        ),
+        (
+            "the two in one group",
+            Pipeline::builder().add_parallel_elements([sharing(), provider()]),
+            member,
+        ),
+        (
+            "the provider, then the element in a group",
+            Pipeline::builder()
+                .add_element(provider())
+                .add_parallel_elements([sharing(), other()]),
+            member,
+        ),
+        (
+            "the provider in a group, then the element",
+            Pipeline::builder()
+                .add_parallel_elements([provider(), other()])
+                .add_element(sharing()),
+            None,
+        ),
+        (
+            "the element in a group with no provider",
+            Pipeline::builder().add_parallel_elements([sharing(), other()]),
+            None,
+        ),
+    ];
+    for (layout, builder, expected) in layouts {
+        warnings().lock().unwrap().clear();
+        builder
+            .build()
+            .unwrap_or_else(|error| panic!("{layout}: the build gave {error}"));
+        let written: Vec<String> = warnings()
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|message| message.to_lowercase().contains("'provided' element data"))
+            .cloned()
+            .collect();
+        match expected {
+            Some(text) => assert!(
+                written.len() == 1 && written[0].contains(text),
+                "{layout}: {written:?}"
+            ),
+            None => assert!(written.is_empty(), "{layout}: {written:?}"),
+        }
+    }
 }
