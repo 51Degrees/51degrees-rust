@@ -163,6 +163,50 @@ fn every_appendix_b_signature_base_is_rebuilt_and_checks_out() {
     }
 }
 
+/// A key is used only where its `kty` and `crv` are the registered names, so
+/// one with no `crv`, or with either name in another case, checks nothing.
+#[test]
+fn a_key_without_its_registered_names_is_not_used() {
+    let examples: Vec<Value> = serde_json::from_str(APPENDIX_B).unwrap();
+    let mut checked = 0;
+    for example in examples
+        .iter()
+        .filter(|example| example["supported"] == true)
+    {
+        let section = example["section"].as_str().unwrap();
+        let candidate = first_candidate(
+            example["signature_input_header"].as_str().unwrap(),
+            example["signature_header"].as_str().unwrap(),
+        );
+        let verifies = |key: &Value| {
+            let directory = KeyDirectory::parse_text(&format!("{{\"keys\":[{key}]}}")).unwrap();
+            verify(
+                example["algorithm"].as_str().unwrap(),
+                &directory.keys[0],
+                example["signature_base"].as_str().unwrap().as_bytes(),
+                &candidate.signature,
+            )
+        };
+        let key = &example["key"];
+        assert!(verifies(key), "{section}");
+        for name in ["kty", "crv"] {
+            let Some(value) = key[name].as_str() else {
+                continue;
+            };
+            let mut changed = key.clone();
+            changed[name] = Value::from(value.to_lowercase());
+            assert!(!verifies(&changed), "{section}, {changed}");
+            checked += 1;
+        }
+        if key["crv"].is_string() {
+            let mut changed = key.clone();
+            changed.as_object_mut().unwrap().remove("crv");
+            assert!(!verifies(&changed), "{section}, {changed}");
+        }
+    }
+    assert!(checked >= 5, "only {checked} names were changed");
+}
+
 #[test]
 fn the_algorithm_is_settled_from_the_key_and_the_signature() {
     let examples: Vec<Value> = serde_json::from_str(APPENDIX_B).unwrap();

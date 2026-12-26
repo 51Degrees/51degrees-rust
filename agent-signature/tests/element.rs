@@ -905,6 +905,44 @@ fn an_agent_address_is_read_as_it_is_written() {
     }
 }
 
+/// A key whose `kty` or `crv` isn't the registered name checks nothing, so a
+/// signature that names it by its `kid` is Invalid with SignatureMismatch, and
+/// its algorithm is still reported.
+#[test]
+fn a_key_with_an_unregistered_name_is_a_signature_mismatch() {
+    let keys = test_key_directory(None);
+    let signed = Signer {
+        key_id: Some("test-key-ed25519".to_owned()),
+        ..Signer::default()
+    }
+    .sign();
+    let mismatch = (STATUS_INVALID, REASON_SIGNATURE_MISMATCH);
+    for (written, changed, expected) in [
+        ("\"OKP\"", "\"OKP\"", (STATUS_VERIFIED, REASON_VERIFIED)),
+        ("\"OKP\"", "\"okp\"", mismatch),
+        ("\"Ed25519\"", "\"ed25519\"", mismatch),
+        ("\"crv\"", "\"not-crv\"", mismatch),
+    ] {
+        assert!(keys.contains(written), "{keys}");
+        let directory = FakeResponse::directory(keys.replace(written, changed));
+        let harness = Harness::new(
+            FakeClient::default().with(DIRECTORY_URL, directory),
+            |builder| builder,
+        );
+        let data = harness.process_signed(&signed, &[]);
+        assert_eq!(
+            outcome(&data),
+            (expected.0.to_owned(), expected.1.to_owned()),
+            "{changed}"
+        );
+        assert_eq!(
+            data.agent_signature_algorithm().value().unwrap(),
+            ALGORITHM_ED25519,
+            "{changed}"
+        );
+    }
+}
+
 /// Spaces and tabs around a covered value are not part of it, and any other
 /// white space is, so a no-break space leaves a signature made without it
 /// Invalid.

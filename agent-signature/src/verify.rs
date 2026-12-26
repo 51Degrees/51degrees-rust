@@ -136,8 +136,21 @@ fn from_key(key: &JsonWebKey) -> Option<String> {
 
 /// Check `signature` over `message` with the key. A key that cannot be read
 /// counts as a signature that did not check out, because a signature that
-/// cannot be checked has not been checked.
+/// cannot be checked has not been checked. The key's `kty` and `crv` must be
+/// the ones RFC 7518 and RFC 8037 register for the algorithm, which are case
+/// sensitive.
 pub(crate) fn verify(algorithm: &str, key: &JsonWebKey, message: &[u8], signature: &[u8]) -> bool {
+    let is_key_for_algorithm = match algorithm {
+        ALGORITHM_ED25519 => key.key_type == "OKP" && key.curve.as_deref() == Some("Ed25519"),
+        ALGORITHM_RSA_PSS_SHA512 => key.key_type == "RSA",
+        ALGORITHM_ECDSA_P256_SHA256 => {
+            key.key_type == "EC" && key.curve.as_deref() == Some("P-256")
+        }
+        _ => false,
+    };
+    if !is_key_for_algorithm {
+        return false;
+    }
     match algorithm {
         ALGORITHM_ED25519 => verify_ed25519(key, message, signature),
         ALGORITHM_RSA_PSS_SHA512 => verify_rsa_pss(key, message, signature),
