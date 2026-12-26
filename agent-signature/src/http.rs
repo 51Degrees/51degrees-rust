@@ -159,6 +159,10 @@ mod reqwest_client {
     /// Looks a host name up, giving its addresses.
     pub(crate) type Lookup = dyn Fn(&str) -> std::io::Result<Vec<IpAddr>> + Send + Sync;
 
+    /// Starts a thread that does the work given, or drops it and gives the
+    /// error where no thread can be had.
+    pub(crate) type StartThread = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
     /// The built-in [`HttpClient`], backed by a blocking reqwest client that
     /// follows no redirects, because the address fetched is chosen by
     /// whoever sent the request and a redirect would move the fetch
@@ -185,11 +189,21 @@ mod reqwest_client {
 
         /// Create a client that looks host names up with `lookup`.
         pub(crate) fn with_lookup(lookup: Arc<Lookup>) -> Result<Self, String> {
+            Self::with_threads(lookup, start_lookup_thread)
+        }
+
+        /// Create a client that looks host names up with `lookup`, on the
+        /// threads `start_thread` starts.
+        pub(crate) fn with_threads(
+            lookup: Arc<Lookup>,
+            start_thread: StartThread,
+        ) -> Result<Self, String> {
             let client = reqwest::blocking::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .no_proxy()
                 .dns_resolver(Arc::new(CheckedResolver {
                     lookup,
+                    start_thread,
                     running: Arc::new(AtomicUsize::new(0)),
                 }))
                 .build()
@@ -246,6 +260,14 @@ mod reqwest_client {
             .collect())
     }
 
+    /// Starts a lookup's thread.
+    fn start_lookup_thread(work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        std::thread::Builder::new()
+            .name("fiftyone-agent-signature-lookup".to_owned())
+            .spawn(work)
+            .map(|_| ())
+    }
+
     /// Resolves a host name once and gives the client only the addresses
     /// that passed the checks, in the order the lookup gave them. The lookup
     /// runs on a thread of its own, so the client's thread, which drives
@@ -254,6 +276,7 @@ mod reqwest_client {
     /// longer, so no more than `MAXIMUM_LOOKUPS_RUNNING` run at once.
     struct CheckedResolver {
         lookup: Arc<Lookup>,
+        start_thread: StartThread,
         /// The lookups running now.
         running: Arc<AtomicUsize>,
     }
@@ -262,6 +285,7 @@ mod reqwest_client {
         fn resolve(&self, name: Name) -> Resolving {
             let checked = CheckedLookup::start(
                 Arc::clone(&self.lookup),
+                self.start_thread,
                 &self.running,
                 name.as_str().to_owned(),
             );
@@ -289,7 +313,12 @@ mod reqwest_client {
     impl CheckedLookup {
         /// Start the lookup of `host`, or give the reason it can't start,
         /// where too many are running or no thread can be had.
-        fn start(lookup: Arc<Lookup>, running: &Arc<AtomicUsize>, host: String) -> Self {
+        fn start(
+            lookup: Arc<Lookup>,
+            start_thread: StartThread,
+            running: &Arc<AtomicUsize>,
+            host: String,
+        ) -> Self {
             let state: Arc<Mutex<LookupState>> = Arc::new(Mutex::new((None, None)));
             let Some(place) = Place::claim(running, MAXIMUM_LOOKUPS_RUNNING) else {
                 let reason = format!("{MAXIMUM_LOOKUPS_RUNNING} lookups were already running");
@@ -301,14 +330,13 @@ mod reqwest_client {
                 found: Err("the host name lookup did not complete".into()),
                 _place: place,
             };
-            let spawned = std::thread::Builder::new()
-                .name("fiftyone-agent-signature-lookup".to_owned())
-                .spawn(move || {
-                    let mut lookup_thread = lookup_thread;
-                    lookup_thread.found =
-                        checked_addresses(&*lookup, &host).map_err(BoxedError::from);
-                });
-            if let Err(error) = spawned {
+            let started = start_thread(Box::new(move || {
+                let mut lookup_thread = lookup_thread;
+                lookup_thread.found = checked_addresses(&*lookup, &host).map_err(BoxedError::from);
+            }));
+            if let Err(error) = started {
+                // The guard went with the work and gave the place back. This
+                // takes the place of the error it left.
                 lock(&state).0 = Some(Err(LookupNotStarted(error.to_string()).into()));
             }
             CheckedLookup { state }
@@ -316,7 +344,7 @@ mod reqwest_client {
     }
 
     /// Held by a lookup's thread. When the thread ends, whether the lookup
-    /// returned or panicked, it gives what was found to the waiting task and
+    /// returned or a panic unwound it, it gives what was found to the waiting task and
     /// then gives the lookup's place back.
     struct LookupThread {
         state: Arc<Mutex<LookupState>>,
@@ -689,5 +717,23 @@ mod tests {
                 .contains("the host name lookup did not complete"),
             "{failed:?}"
         );
+    }
+
+    /// A lookup whose thread can't start fails its fetch as not started and
+    /// gives its place back, so more fetches than the limit get the same
+    /// reason and not the limit's.
+    #[test]
+    fn a_lookup_whose_thread_cannot_start_gives_its_place_back() {
+        let lookup: Arc<Lookup> = Arc::new(|_: &str| panic!("no lookup should run"));
+        let client = ReqwestClient::with_threads(lookup, |work| {
+            drop(work);
+            Err(std::io::Error::other("no thread can be had"))
+        })
+        .unwrap();
+        for _ in 0..=MAXIMUM_LOOKUPS_RUNNING {
+            let failed = failure(&client, "agent.example", Duration::from_secs(30));
+            assert!(failed.not_started, "{failed:?}");
+            assert!(failed.reason.contains("no thread can be had"), "{failed:?}");
+        }
     }
 }
