@@ -195,6 +195,11 @@ impl Loader {
                 DateTime::<Utc>::MIN_UTC,
                 format!("the fetch could not be started: {error}"),
             )));
+            log::debug!(
+                "The key directory at '{}' was not fetched because the fetch could not be \
+                 started: {error}.",
+                loggable(&self.url)
+            );
         }
     }
 
@@ -207,7 +212,14 @@ impl Loader {
         catch_unwind(AssertUnwindSafe(|| {
             self.fetcher.fetch(&self.url, &self.agent_type, deadline)
         }))
-        .unwrap_or_else(|_| DirectoryEntry::failed((self.clock)(), "the fetch did not complete"))
+        .unwrap_or_else(|_| {
+            let reason = "the fetch did not complete";
+            // The logger may be what panicked, and may again for this line.
+            catch_unwind(AssertUnwindSafe(|| {
+                self.fetcher.failed(&self.url, &self.agent_type, reason)
+            }))
+            .unwrap_or_else(|_| DirectoryEntry::failed((self.clock)(), reason))
+        })
     }
 }
 

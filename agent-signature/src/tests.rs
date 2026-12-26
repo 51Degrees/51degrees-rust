@@ -1083,6 +1083,33 @@ fn a_fetch_settles_where_the_logger_panics() {
     }
 }
 
+/// A client that panics.
+struct Panicking;
+
+impl HttpClient for Panicking {
+    fn get(&self, _: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        panic!("the client panicked, as intended")
+    }
+}
+
+/// A fetch whose client panics was tried and failed, so it is a warning.
+#[test]
+fn a_fetch_that_does_not_complete_is_a_warning() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let url = "https://client-panics.test/keys";
+    let cache = cache_with(Arc::new(Panicking));
+    let settled = look_up(&cache, url, Duration::from_secs(30));
+    assert!(matches!(settled, Lookup::Resolved(_)));
+    let messages = MESSAGES.lock().unwrap().clone();
+    let levels: Vec<_> = messages
+        .iter()
+        .filter(|(_, _, text)| text.contains(url) && text.contains("the fetch did not complete"))
+        .map(|(_, level, _)| *level)
+        .collect();
+    assert_eq!(levels, [log::Level::Warn]);
+}
+
 /// A registry read whose line the logger panics for settles, so a request
 /// does not wait for it to the end of the wait budget.
 #[test]

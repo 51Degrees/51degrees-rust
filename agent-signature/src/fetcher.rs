@@ -366,7 +366,7 @@ impl Fetcher {
     /// negative cache lifetime. One whose host name lookup could not start is
     /// dated the earliest time there is, as the cache dates a fetch that
     /// could not start, so the next request tries again.
-    fn failed(
+    pub(crate) fn failed(
         &self,
         url: &str,
         agent_type: &str,
