@@ -129,10 +129,10 @@ pub(crate) fn trim_white_space(value: &str) -> &str {
 /// scheme. A host in square brackets keeps them, and only a port after the
 /// closing bracket is removed.
 pub(crate) fn build_authority(host: &str, scheme: Option<&str>) -> Option<String> {
-    if host.is_empty() {
+    let authority = trim_white_space(host).to_lowercase();
+    if authority.is_empty() {
         return None;
     }
-    let authority = trim_white_space(host).to_lowercase();
     let default_port = if scheme == Some("http") {
         ":80"
     } else {

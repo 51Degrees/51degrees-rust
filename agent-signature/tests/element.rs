@@ -943,6 +943,27 @@ fn a_key_with_an_unregistered_name_is_a_signature_mismatch() {
     }
 }
 
+/// A Host header of only white space holds no host, so `@authority` can't be
+/// rebuilt from it. The request is signed over an empty authority.
+#[test]
+fn a_host_of_only_white_space_gives_no_authority() {
+    let signed = Signer {
+        host: String::new(),
+        ..Signer::default()
+    }
+    .sign();
+    for host in ["", " ", " \t "] {
+        let mut evidence = signed_evidence(&signed);
+        evidence.retain(|(key, _)| *key != "header.host");
+        evidence.push(("header.host", host));
+        assert_eq!(
+            outcome(&Harness::with_test_key().process(&evidence)),
+            component_unavailable(),
+            "{host:?}"
+        );
+    }
+}
+
 /// Spaces and tabs around a covered value are not part of it, and any other
 /// white space is, so a no-break space leaves a signature made without it
 /// Invalid.
