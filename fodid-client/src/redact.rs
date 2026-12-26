@@ -163,6 +163,21 @@ pub fn redact_with<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, s
 /// What takes the place of a value [`hide_with`] leaves out whole.
 pub const HIDDEN: &str = "(hidden)";
 
+/// The values to hide for a License Key setting, being the setting whole and,
+/// where it joins several keys with `,` or `|`, each of them, because an
+/// answer can repeat just one.
+pub(crate) fn license_keys(setting: &str) -> Vec<String> {
+    let mut keys = vec![setting.to_owned()];
+    keys.extend(
+        setting
+            .split([',', '|'])
+            .map(str::trim)
+            .filter(|key| !key.is_empty() && *key != setting)
+            .map(str::to_owned),
+    );
+    keys
+}
+
 /// Leave `secrets` out of `text` whole, writing [`HIDDEN`] in place of each,
 /// and then mask anything else that has the shape of a credential, as
 /// [`redact`] does.

@@ -33,7 +33,9 @@ use std::time::Duration;
 
 use fiftyone_caching::PutCache;
 use fiftyone_pipeline_core::constants::EVIDENCE_HTTP_REQUEST_KEY;
-use fiftyone_pipeline_core::redact::{hide_with, leave_out, mask, redact, redact_with, HIDDEN};
+use fiftyone_pipeline_core::redact::{
+    hide_with, leave_out, license_keys, mask, redact, redact_with, HIDDEN,
+};
 use fiftyone_pipeline_core::{
     Error, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, EvidencePrefix, FlowData,
     FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result, TypedKey,
@@ -2509,7 +2511,7 @@ fn hide_in_value(value: &mut serde_json::Value, secrets: &[String]) -> bool {
 /// data request and the service can repeat it back.
 fn credentials(resource_key: Option<&str>, license_key: Option<&str>) -> Secrets {
     Secrets {
-        hidden: license_key.map(str::to_owned).into_iter().collect(),
+        hidden: license_key.map(license_keys).unwrap_or_default(),
         masked: resource_key.map(str::to_owned).into_iter().collect(),
     }
 }

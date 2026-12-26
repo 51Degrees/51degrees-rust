@@ -216,6 +216,21 @@ async fn any_other_status_is_an_error_holding_no_secret() {
 }
 
 #[tokio::test]
+async fn each_license_key_of_several_is_hidden_in_an_error() {
+    for status in [400, 500] {
+        let cloud = StandIn::answering(status, r#"{"errors":["Refused secondkey2."]}"#, &[]);
+        let error = HumanConfidenceClient::builder("FIRSTKEY1|SECONDKEY2")
+            .endpoint(&cloud.base)
+            .build()
+            .expect("the client builds")
+            .redeem(SEALED, Some(TRANSACTION))
+            .await
+            .expect_err("an error");
+        assert!(error.to_string().contains("Refused (hidden)."), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn a_request_that_does_not_complete_is_an_error_holding_no_secret() {
     // A port that was bound and let go, so nothing listens on it.
     let base = {
