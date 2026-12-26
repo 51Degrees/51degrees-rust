@@ -327,11 +327,12 @@ impl AgentSignatureElement {
                 if !disposing.load(Ordering::SeqCst) {
                     log::error!(
                         "Agent signature verification could NOT reach the key directory at \
-                         '{url}' at start up because {reason}. Unless outbound HTTPS is \
+                         '{url}' at start up because {}. Unless outbound HTTPS is \
                          opened for this deployment, every signed request will report the \
                          Unverified status with the DirectoryUnavailable reason, because \
                          no agent's keys can be fetched. Signature checking is effectively \
-                         switched off until this is fixed."
+                         switched off until this is fixed.",
+                        loggable(&reason)
                     );
                 }
             });

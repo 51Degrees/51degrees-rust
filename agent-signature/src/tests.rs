@@ -844,6 +844,45 @@ fn the_reachability_check_uses_up_no_warning() {
     assert_eq!(levels(), [log::Level::Error, log::Level::Warn]);
 }
 
+/// The check at start up escapes and shortens the reason it logs.
+#[test]
+fn the_reachability_check_escapes_its_reason() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let url = "https://odd.test/keys";
+    let client = Arc::new(Answering {
+        answer: Ok(HttpResponse {
+            status: 200,
+            url: url.to_owned(),
+            headers: vec![(
+                "Content-Type".to_owned(),
+                format!("a\n{}", "b".repeat(1000)),
+            )],
+            ..HttpResponse::default()
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let _harness = Harness::new(|builder| {
+        builder
+            .set_http_client(client)
+            .set_reachability_check_url(url)
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let message = loop {
+        let messages = MESSAGES.lock().unwrap();
+        let found = messages.iter().find(|(_, _, text)| text.contains(url));
+        if let Some((_, _, text)) = found {
+            break text.clone();
+        }
+        drop(messages);
+        assert!(Instant::now() < deadline, "the check logged nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(message.contains("a\\x0abbb"), "{message}");
+    assert!(message.contains("bbb.... Unless"), "{message}");
+    assert!(message.len() < 800, "{message}");
+}
+
 /// Logged text ends before an escape that would take it past 200 characters.
 #[test]
 fn an_escape_is_never_cut_in_two() {
