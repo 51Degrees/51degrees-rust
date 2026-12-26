@@ -995,6 +995,22 @@ fn a_registry_read_ends_with_the_number_of_cards_not_read() {
     assert!(levels.is_empty(), "{last:?}");
 }
 
+/// A registry left when the fetch timeout runs out is a warning.
+#[test]
+fn a_registry_left_unread_is_a_warning() {
+    let lines = "https://late.test/\n";
+    let fetcher = Fetcher::new(Arc::new(Registry { lines }), Arc::new(Utc::now), 1024);
+    let registries = ["https://one.test/", "https://two.test/"].map(str::to_owned);
+    let messages = logged(|| {
+        load_cards(&fetcher, &registries, Duration::from_secs(1));
+    });
+    let (level, message) = messages.last().unwrap();
+    assert_eq!(*level, log::Level::Warn, "{message}");
+    let expected = "'https://two.test/' could not be read because the fetch timeout ran out \
+                    before it was read.";
+    assert!(message.contains(expected), "{message}");
+}
+
 /// The check at start up logs its own result and nothing else, and a request
 /// that then names the address it could not reach still warns.
 #[test]

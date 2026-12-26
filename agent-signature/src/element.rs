@@ -968,7 +968,8 @@ pub(crate) fn load_cards(
     let mut cards = HashMap::new();
     for registry in registries {
         if Instant::now() >= deadline {
-            break;
+            log_registry_failure(registry, "the fetch timeout ran out before it was read");
+            continue;
         }
         let listed = fetcher.fetch_registry(registry, deadline);
         let mut unread = 0;
