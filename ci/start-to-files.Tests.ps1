@@ -52,21 +52,22 @@ Describe 'Start-ToFiles' {
 
     It 'sets and removes variables for the program alone, in the folder given' {
         $program = New-Program 'environment' `
-            "echo %START_TO_FILES_SET%`r`nif defined START_TO_FILES_GONE echo still there`r`ncd" `
-            "echo `"`$START_TO_FILES_SET`"`nif [ -n `"`${START_TO_FILES_GONE+x}`" ]; then echo still there; fi`npwd -P"
+            "echo %_51DEGREES_EXAMPLE_HTTP_PORTS%`r`nif defined _51DEGREES_EXAMPLE_URL echo still there`r`ncd" `
+            "echo `"`$_51DEGREES_EXAMPLE_HTTP_PORTS`"`nif [ -n `"`${_51DEGREES_EXAMPLE_URL+x}`" ]; then echo still there; fi`npwd -P"
         $folder = Join-Path $Root 'folder'
         New-Item -ItemType Directory -Path $folder | Out-Null
-        $env:START_TO_FILES_GONE = 'here'
+        $saved = ${env:_51DEGREES_EXAMPLE_URL}
+        ${env:_51DEGREES_EXAMPLE_URL} = 'here'
         try {
             $process = Start-ToFiles -FilePath $program -Output $Out -Errors $Err -WorkingDirectory $folder `
-                -Environment @{ START_TO_FILES_SET = 'given'; START_TO_FILES_GONE = $null }
+                -Environment @{ _51DEGREES_EXAMPLE_HTTP_PORTS = 'given'; _51DEGREES_EXAMPLE_URL = $null }
             $process.WaitForExit(30000) | Should -BeTrue
-            $env:START_TO_FILES_GONE | Should -Be 'here'
+            ${env:_51DEGREES_EXAMPLE_URL} | Should -Be 'here'
         } finally {
-            Remove-Item Env:START_TO_FILES_GONE
+            ${env:_51DEGREES_EXAMPLE_URL} = $saved
         }
 
-        $env:START_TO_FILES_SET | Should -BeNullOrEmpty
+        ${env:_51DEGREES_EXAMPLE_HTTP_PORTS} | Should -BeNullOrEmpty
         $lines = @(Get-Content $Out)
         $lines.Count | Should -Be 2
         $lines[0] | Should -Be 'given'
