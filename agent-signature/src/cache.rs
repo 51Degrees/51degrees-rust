@@ -51,7 +51,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use fiftyone_caching::{Cache, LruCache, PutCache};
 
 use crate::constants::MAXIMUM_FETCHES_RUNNING;
-use crate::fetcher::{loggable, DirectoryEntry, Fetcher};
+use crate::fetcher::{document_key, loggable, DirectoryEntry, Fetcher};
 use crate::pending::{lock, Pending, Place};
 use crate::signature_agent::SignatureAgentEntry;
 use crate::Clock;
@@ -128,7 +128,7 @@ impl DirectoryCache {
     /// agent's address under the wrong type must not cache a failure that
     /// answers the real agent.
     fn slot(&self, url: &str, agent_type: &str) -> Arc<Slot> {
-        let key = format!("{agent_type} {url}");
+        let key = document_key(url, agent_type);
         if let Some(slot) = self.slots.get(&key) {
             return slot;
         }

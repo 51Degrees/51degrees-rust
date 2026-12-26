@@ -33,8 +33,8 @@ use url::{Host, Url};
 
 use crate::address::is_refused;
 use crate::constants::{
-    AGENT_TYPE_CIMD, AGENT_TYPE_JWKS_URI, DIRECTORY_MEDIA_TYPE, JSON_MEDIA_TYPE,
-    REGISTRY_MEDIA_TYPE, TAG_DIRECTORY,
+    AGENT_TYPE_CIMD, AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, DIRECTORY_MEDIA_TYPE,
+    JSON_MEDIA_TYPE, REGISTRY_MEDIA_TYPE, TAG_DIRECTORY,
 };
 use crate::element::{remember_once, LoggedKeys};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
@@ -108,7 +108,8 @@ pub(crate) struct Fetcher {
     timer: Timer,
     user_agent: String,
     max_response_bytes: usize,
-    /// The addresses whose failure was written as a warning.
+    /// The documents whose failure was written as a warning, each as its
+    /// `document_key`.
     failures_logged: Mutex<LoggedKeys>,
     /// Whether a directory that could not be read is logged here.
     logs_failures: bool,
@@ -166,6 +167,7 @@ impl Fetcher {
         if !is_safe_url(url) {
             return self.failed(
                 url,
+                agent_type,
                 HttpFailure::not_tried("the address may not be fetched"),
             );
         }
@@ -185,6 +187,7 @@ impl Fetcher {
             }
             None => self.failed(
                 url,
+                AGENT_TYPE_DIRECTORY,
                 HttpFailure::not_tried("the directory could not be read"),
             ),
         }
@@ -252,20 +255,21 @@ impl Fetcher {
             Ok(card) => card,
             Err(mut failure) => {
                 failure.reason = format!("the agent card could not be read: {}", failure.reason);
-                return self.failed(url, failure);
+                return self.failed(url, AGENT_TYPE_CIMD, failure);
             }
         };
         if let Some(jwks) = card.jwks.clone() {
             return DirectoryEntry::succeeded(jwks, Some(card), (self.clock)(), None);
         }
         let Some(jwks_uri) = card.jwks_uri.clone().filter(|uri| !uri.is_empty()) else {
-            return self.failed(url, "the agent card names no keys");
+            return self.failed(url, AGENT_TYPE_CIMD, "the agent card names no keys");
         };
         // The card was fetched because of a header the sender wrote, so the
         // address it names is checked as the header's own is.
         if !is_safe_url(&jwks_uri) {
             return self.failed(
                 url,
+                AGENT_TYPE_CIMD,
                 HttpFailure::not_tried("the agent card names an address that may not be fetched"),
             );
         }
@@ -281,20 +285,25 @@ impl Fetcher {
     ) -> DirectoryEntry {
         let response = match self.send(url, DIRECTORY_MEDIA_TYPE, deadline) {
             Ok(response) => response,
-            Err(failure) => return self.failed(url, failure),
+            Err(failure) => return self.failed(url, agent_type, failure),
         };
         if response.status != STATUS_OK {
-            return self.failed(url, format!("the response status was {}", response.status));
+            return self.failed(
+                url,
+                agent_type,
+                format!("the response status was {}", response.status),
+            );
         }
         // The well known path is what ties a key set to a domain, so a
         // response from anywhere else is not the document asked for.
         if was_redirected(&response, url) {
-            return self.failed(url, "the request was redirected");
+            return self.failed(url, agent_type, "the request was redirected");
         }
         let media_type = media_type(&response);
         if !is_acceptable_media_type(media_type.as_deref(), agent_type) {
             return self.failed(
                 url,
+                agent_type,
                 format!(
                     "the media type was {}",
                     media_type.as_deref().unwrap_or("absent")
@@ -302,14 +311,14 @@ impl Fetcher {
             );
         }
         let Some(body) = self.read_body(&response) else {
-            return self.failed(url, "the document was too long to read");
+            return self.failed(url, agent_type, "the document was too long to read");
         };
         let Some(directory) = KeyDirectory::parse_text(&String::from_utf8_lossy(body)) else {
-            return self.failed(url, "the directory could not be read");
+            return self.failed(url, agent_type, "the directory could not be read");
         };
         self.report_millisecond_times(url, &directory);
         if let Err(reason) = verify_response_signature(url, &response, body, &directory) {
-            return self.failed(url, reason);
+            return self.failed(url, agent_type, reason);
         }
         DirectoryEntry::succeeded(directory, card, (self.clock)(), max_age(&response))
     }
@@ -352,11 +361,16 @@ impl Fetcher {
     /// negative cache lifetime. One whose host name lookup could not start is
     /// dated the earliest time there is, as the cache dates a fetch that
     /// could not start, so the next request tries again.
-    fn failed(&self, url: &str, failure: impl Into<HttpFailure>) -> DirectoryEntry {
+    fn failed(
+        &self,
+        url: &str,
+        agent_type: &str,
+        failure: impl Into<HttpFailure>,
+    ) -> DirectoryEntry {
         let failure = failure.into();
         if self.logs_failures {
             log::log!(
-                self.failure_level(url, &failure),
+                self.failure_level(url, agent_type, &failure),
                 "The key directory at '{}' could not be read because {}. The request reports \
                  the Unverified status, which is not evidence against the agent.",
                 loggable(url),
@@ -377,13 +391,15 @@ impl Fetcher {
     }
 
     /// The level a failure is logged at. The first failure of a fetch that was
-    /// tried is a warning for each address, for as many addresses as are
+    /// tried is a warning for each address and type, for as many as are
     /// remembered, and every other is debug, so the number of warnings in each
     /// `WARNINGS_RESET_MINUTES` is bounded. An address nothing was
     /// asked of is not remembered.
-    fn failure_level(&self, url: &str, failure: &HttpFailure) -> log::Level {
+    fn failure_level(&self, url: &str, agent_type: &str, failure: &HttpFailure) -> log::Level {
         let level = failure.level();
-        if level == log::Level::Warn && !remember_once(&self.failures_logged, url, (self.timer)()) {
+        let key = document_key(url, agent_type);
+        if level == log::Level::Warn && !remember_once(&self.failures_logged, &key, (self.timer)())
+        {
             return log::Level::Debug;
         }
         level
@@ -398,6 +414,12 @@ impl Fetcher {
             );
         }
     }
+}
+
+/// What a document is remembered by, being the type it is fetched as and its
+/// address, so one type of document never stands for another at its address.
+pub(crate) fn document_key(url: &str, agent_type: &str) -> String {
+    format!("{agent_type} {url}")
 }
 
 /// The card addresses a registry lists, one to a line, where a `#` starts a

@@ -743,6 +743,23 @@ fn the_addresses_warned_of_are_forgotten_every_hour() {
     }
 }
 
+/// An address that fails as one type of document is still warned of as
+/// another, once for each.
+#[test]
+fn a_failed_fetch_is_a_warning_once_for_each_type_of_document() {
+    let fetcher = answering_fetcher(Err("failed".into()));
+    let deadline = Instant::now() + Duration::from_secs(60);
+    for expected in [log::Level::Warn, log::Level::Debug] {
+        for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, AGENT_TYPE_CIMD] {
+            let messages = logged(|| {
+                fetcher.fetch("https://down.test/", agent_type, deadline);
+            });
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            assert_eq!(messages[0].0, expected, "{agent_type}");
+        }
+    }
+}
+
 /// The address and the reason are cleaned and shortened in the line logged.
 #[test]
 fn a_failed_fetch_is_logged_on_one_line_of_bounded_length() {
