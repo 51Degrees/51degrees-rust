@@ -662,8 +662,8 @@ fn paid_tier_data_resolves_hardware_vendor() {
 /// reader returned that does not parse as the declared bool, integer or double)
 /// is a real type-mapping defect and fails this test, naming every offender.
 ///
-/// Several diverse user agents are looked up so a wide cross-section of the 285
-/// properties resolves. Skips cleanly when no data file is present.
+/// Several diverse user agents are looked up so a wide cross-section of the
+/// generated properties resolves. Skips cleanly when no data file is present.
 #[test]
 fn every_present_property_unpacks_as_its_declared_type() {
     let Some(engine) = build_engine() else {
