@@ -356,8 +356,9 @@ impl Fetcher {
     fn report_millisecond_times(&self, url: &str, directory: &KeyDirectory) {
         if directory.times_were_in_milliseconds {
             log::debug!(
-                "The key directory at '{url}' carried key times in milliseconds where the \
-                 standard uses seconds, so the times were divided by 1,000."
+                "The key directory at '{}' carried key times in milliseconds where the \
+                 standard uses seconds, so the times were divided by 1,000.",
+                loggable(url)
             );
         }
     }

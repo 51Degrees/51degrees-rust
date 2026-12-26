@@ -51,7 +51,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use fiftyone_caching::{Cache, LruCache, PutCache};
 
 use crate::constants::MAXIMUM_FETCHES_RUNNING;
-use crate::fetcher::{DirectoryEntry, Fetcher};
+use crate::fetcher::{loggable, DirectoryEntry, Fetcher};
 use crate::pending::{lock, Pending, Place};
 use crate::signature_agent::SignatureAgentEntry;
 use crate::Clock;
@@ -172,7 +172,7 @@ impl Loader {
             log::debug!(
                 "The key directory at '{}' was not fetched because \
                  {MAXIMUM_FETCHES_RUNNING} fetches are already running.",
-                self.url
+                loggable(&self.url)
             );
             pending.complete(Arc::new(DirectoryEntry::failed(
                 DateTime::<Utc>::MIN_UTC,

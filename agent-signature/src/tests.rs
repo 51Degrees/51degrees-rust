@@ -711,6 +711,76 @@ fn an_address_is_escaped_where_it_is_logged() {
     assert!(messages[0].1.contains(expected), "{messages:?}");
 }
 
+/// A client whose requests wait until it lets them go.
+#[derive(Default)]
+struct Waiting {
+    released: AtomicBool,
+}
+
+impl HttpClient for Waiting {
+    fn get(&self, _request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        while !self.released.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err("failed".to_owned())
+    }
+}
+
+/// The debug messages about key times and about too many fetches escape the
+/// address too.
+#[test]
+fn an_address_is_escaped_in_a_debug_message() {
+    let url = "https://agent.test/x'\\";
+    let escaped = r"'https://agent.test/x\x27\\'";
+    let fetcher = answering_fetcher(Ok(HttpResponse {
+        status: 200,
+        url: url.to_owned(),
+        headers: vec![("Content-Type".to_owned(), JSON_MEDIA_TYPE.to_owned())],
+        body: br#"{"keys":[{"kty":"OKP","crv":"Ed25519","x":"AA","nbf":1735689600000}]}"#.to_vec(),
+    }));
+    let times = logged(|| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        fetcher.fetch(url, AGENT_TYPE_JWKS_URI, deadline);
+    });
+    let expected = format!("{escaped} carried key times in milliseconds");
+    assert_eq!(times.len(), 1, "{times:?}");
+    assert!(times[0].1.contains(&expected), "{times:?}");
+
+    let client = Arc::new(Waiting::default());
+    let clock: crate::Clock = Arc::new(Utc::now);
+    let fetcher = Fetcher::new(client.clone(), clock.clone(), 1024);
+    let cache = DirectoryCache::new(
+        Arc::new(fetcher),
+        clock,
+        MAXIMUM_FETCHES_RUNNING + 1,
+        CacheTimes {
+            lifetime: TimeDelta::hours(1),
+            negative_lifetime: TimeDelta::hours(1),
+            fetch_timeout: Duration::from_secs(60),
+        },
+    );
+    let look_up = |url: String| {
+        let agent = SignatureAgentEntry {
+            label: "agent1".to_owned(),
+            value: AGENT.to_owned(),
+            agent_type: AGENT_TYPE_DIRECTORY.to_owned(),
+            key_url: Some(url),
+            inline_directory: None,
+        };
+        cache.lookup(&agent, Instant::now());
+    };
+    for i in 0..MAXIMUM_FETCHES_RUNNING {
+        look_up(format!("https://a{i}.test/"));
+    }
+    let refused = logged(|| look_up(url.to_owned()));
+    client.released.store(true, Ordering::SeqCst);
+    let expected = format!("{escaped} was not fetched");
+    assert!(!refused.is_empty());
+    for (_, message) in refused {
+        assert!(message.contains(&expected), "{message}");
+    }
+}
+
 /// A client that serves documents by address, fails the first requests for
 /// some, and counts the requests for each.
 struct Scripted {
