@@ -136,20 +136,21 @@ by default. Where the fetch has not finished by then, the request reports
 Timeout and the fetch carries on, so a later request from that agent finds the
 keys. This is deliberate, and not a fault. A request with more than one
 signature waits for one wait budget in all, across every key directory and
-registry card it needs, and a registry card is waited for last. The directories are held in a
-bounded cache for a day, a failed fetch is remembered for five minutes, and no
-more than 64 fetches run at once. A fetch connects only to an address that the
-IANA IPv4 and IPv6 Special-Purpose Address Registries don't mark as not
-globally reachable (RFC 6890 sections 2.2.2 and 2.2.3, with globally reachable
-as RFC 8190 section 2.1 defines it), and never to a multicast address. An IPv6
-address that carries an IPv4 address is held to the same rule for the IPv4
-address it carries. The rule covers an address written in the URI and every
-address a host name resolves to. `ReqwestClient` resolves the name itself,
-once, checks each address and connects only to one that passed, and it reads
-no proxy from the environment. A client supplied with `set_http_client`
-resolves names itself, so it must apply the same rule when it connects, or
-send the fetches through a proxy that does. A document that arrives from any
-address other than the one asked for is refused.
+registry card it needs, and a registry card is waited for last. The
+directories are held in a bounded cache for a day, a failed fetch is
+remembered for five minutes, and no more than 64 fetches run at once. A fetch
+connects only to an address that the IANA IPv4 and IPv6 Special-Purpose
+Address Registries don't mark as not globally reachable (RFC 6890 sections
+2.2.2 and 2.2.3, with globally reachable as RFC 8190 section 2.1 defines it),
+and never to a multicast address. An IPv6 address that carries an IPv4 address
+is held to the same rule for the IPv4 address it carries. The rule covers an
+address written in the URI and every address a host name resolves to.
+`ReqwestClient` resolves the name itself, once, checks each address and
+connects only to one that passed, and it reads no proxy from the environment.
+A client supplied with `set_http_client` resolves names itself, so it must
+apply the same rule when it connects, or send the fetches through a proxy that
+does. A document that arrives from any address other than the one asked for is
+refused.
 
 Where registries of agent cards are configured, each must be HTTPS with no user
 information, and they are read once for the life of the element. A registry or
