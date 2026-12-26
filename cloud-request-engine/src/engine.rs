@@ -288,6 +288,11 @@ pub struct CloudRequestEngine {
     /// The accessible properties for this resource key, from the
     /// `accessibleproperties` endpoint, set as the evidence keys are.
     public_properties: OnceLock<LicensedProducts>,
+    /// True where the accepted evidence keys were not known when the engine
+    /// was built, so a web request's evidence can have been built without
+    /// values the service accepts (see
+    /// [`CloudRequestEngine::add_web_request_evidence`]).
+    evidence_keys_deferred: bool,
     /// Held while a process call retries discovery. Requests that arrive
     /// during an attempt wait for it and use its result if it succeeded. After
     /// a failed attempt each makes its own in turn, unless the failures opened
@@ -517,7 +522,38 @@ impl CloudRequestEngine {
             self.keep_failed_discovery(data, made);
             return Err(error);
         }
+        self.add_web_request_evidence(data);
         self.request(data, transport).await
+    }
+
+    /// Add to the evidence each value of the web request that the service
+    /// accepts and the evidence does not hold, where the accepted keys were
+    /// not known when the engine was built.
+    ///
+    /// A web integration adds only the values the pipeline accepts at the
+    /// time, so evidence built before the keys were known lacks, for example,
+    /// the User-Agent. The whole web request is given with the evidence, so
+    /// the values are taken from there once the keys are known. This applies
+    /// to any request until the engine is dropped, because one can be built
+    /// before the keys are known and processed after another request has
+    /// fetched them. A value already in the evidence is kept.
+    fn add_web_request_evidence(&self, data: &mut FlowData) {
+        if !self.evidence_keys_deferred {
+            return;
+        }
+        let Some(request) = data.evidence().http_request() else {
+            return;
+        };
+        let missing: Vec<(String, String)> = request
+            .entries()
+            .filter(|entry| {
+                self.accepted().include(entry.key()) && !data.evidence().contains_key(entry.key())
+            })
+            .map(|entry| (entry.key_as_given().to_owned(), entry.value().to_owned()))
+            .collect();
+        for (key, value) in missing {
+            data.add_evidence(key, value);
+        }
     }
 
     /// Issue a page its id and transaction for a sealed Human Confidence
@@ -1400,6 +1436,7 @@ impl FlowElement for CloudRequestEngine {
             self.keep_failed_discovery(data, made);
             return Err(error);
         }
+        self.add_web_request_evidence(data);
         run_blocking(self.request(data, Transport::Blocking(http.as_ref())))
     }
 
@@ -2116,6 +2153,7 @@ impl CloudRequestEngineBuilder {
     /// The engine made from `parts`.
     fn finish(&self, parts: Parts) -> CloudRequestEngine {
         let (properties, aspect_properties) = build_property_metadata();
+        let evidence_keys_deferred = parts.evidence_filter.get().is_none();
         CloudRequestEngine {
             resource_key: parts.resource_key,
             license_key: parts.license_key,
@@ -2133,6 +2171,7 @@ impl CloudRequestEngineBuilder {
             aspect_properties,
             evidence_filter: AcceptedEvidence::new(parts.evidence_filter),
             public_properties: parts.public_properties,
+            evidence_keys_deferred,
             discovery: Mutex::new(()),
             transactions: self
                 .human_confidence_transactions
