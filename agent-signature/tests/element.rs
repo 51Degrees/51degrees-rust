@@ -801,6 +801,42 @@ fn a_shared_secret_key_is_an_unsupported_algorithm() {
     );
 }
 
+/// Spaces and tabs around a covered value are not part of it, and any other
+/// white space is, so a no-break space leaves a signature made without it
+/// Invalid.
+#[test]
+fn only_spaces_and_tabs_are_trimmed_from_a_covered_value() {
+    let scheme_signer = Signer {
+        extra: vec![("\"@scheme\"".to_owned(), "https".to_owned())],
+        ..Signer::default()
+    };
+    for (key, value, signer) in [
+        ("header.protocol", "https", scheme_signer),
+        ("header.protocol", "https", protocol_signer()),
+        ("header.host", "example.com", Signer::default()),
+    ] {
+        let harness = Harness::with_test_key();
+        let signed = signer.sign();
+        for (received, expected) in [
+            (format!(" \t{value}\t "), (STATUS_VERIFIED, REASON_VERIFIED)),
+            (
+                format!("{value}\u{a0}"),
+                (STATUS_INVALID, REASON_SIGNATURE_MISMATCH),
+            ),
+        ] {
+            let mut evidence = signed_evidence(&signed);
+            evidence.retain(|(held, _)| *held != key);
+            evidence.push((key, received.as_str()));
+            assert_eq!(
+                outcome(&harness.process(&evidence)),
+                (expected.0.to_owned(), expected.1.to_owned()),
+                "{key} {received:?} for {:?}",
+                signer.extra
+            );
+        }
+    }
+}
+
 /// A key directory or an agent card with 64 levels of objects and arrays, the
 /// outermost one included, is read, and one with 65 isn't.
 #[test]

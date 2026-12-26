@@ -53,8 +53,8 @@ use crate::messages::*;
 use crate::pending::{lock, Pending};
 use crate::signature_agent::{parse_signature_agents, SignatureAgentEntry};
 use crate::signature_base::{
-    ascii_bytes, build_authority, build_signature_base, repeats_an_identifier, BaseFailure,
-    ComponentResolver,
+    ascii_bytes, build_authority, build_signature_base, repeats_an_identifier, trim_white_space,
+    BaseFailure, ComponentResolver,
 };
 use crate::signature_input::{carries_web_bot_auth, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, serialize_member, BareItem, Dictionary, Item};
@@ -1039,7 +1039,7 @@ impl EvidenceResolver<'_> {
     fn scheme(&self) -> Option<String> {
         self.evidence
             .get(self.source.protocol)
-            .map(|protocol| protocol.trim().to_lowercase())
+            .map(|protocol| trim_white_space(protocol).to_lowercase())
     }
 
     fn derived(&self, name: &str) -> Option<String> {
@@ -1127,7 +1127,7 @@ impl ComponentResolver for EvidenceResolver<'_> {
         {
             return None;
         }
-        Some(header.trim().to_owned())
+        Some(trim_white_space(header).to_owned())
     }
 }
 

@@ -39,7 +39,8 @@ use crate::constants::{
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
 use crate::signature_base::{
-    ascii_bytes, build_authority, build_signature_base, BaseFailure, ComponentResolver,
+    ascii_bytes, build_authority, build_signature_base, trim_white_space, BaseFailure,
+    ComponentResolver,
 };
 use crate::signature_input::{tagged_member, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, BareItem, Item, Member};
@@ -560,7 +561,7 @@ impl ComponentResolver for ResponseResolver<'_> {
         }
         self.response
             .header(name)
-            .map(|value| value.trim().to_owned())
+            .map(|value| trim_white_space(&value).to_owned())
     }
 }
 
@@ -984,5 +985,24 @@ mod tests {
             let result = verify_response_signature(&url, &response, body.as_bytes(), &directory);
             assert_eq!(result.is_ok(), accepted, "{name}: {result:?}");
         }
+    }
+
+    /// Spaces and tabs around a directory response's header are not part of
+    /// the value its signature covers, and a no-break space is.
+    #[test]
+    fn only_spaces_and_tabs_are_trimmed_from_a_response_header() {
+        let response = HttpResponse {
+            headers: vec![("X-Test".to_owned(), " \tcovered\u{a0}\t ".to_owned())],
+            ..HttpResponse::default()
+        };
+        let resolver = ResponseResolver {
+            authority: None,
+            response: &response,
+        };
+        let component = crate::structured_field::parse_item("\"x-test\"").unwrap();
+        assert_eq!(
+            resolver.resolve("x-test", &component).as_deref(),
+            Some("covered\u{a0}")
+        );
     }
 }

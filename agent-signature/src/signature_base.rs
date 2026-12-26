@@ -125,6 +125,12 @@ pub(crate) fn build_signature_base(
     Ok(text)
 }
 
+/// The value without the white space around it, which RFC 9110 section 5.6.3
+/// defines as spaces and tabs. Any other character is part of the value.
+pub(crate) fn trim_white_space(value: &str) -> &str {
+    value.trim_matches([' ', '\t'])
+}
+
 /// The `@authority` value RFC 9421 section 2.2.3 describes: the host
 /// lowercased, with the port removed where it is the default one for the
 /// scheme. A host in square brackets keeps them, and only a port after the
@@ -133,7 +139,7 @@ pub(crate) fn build_authority(host: &str, scheme: Option<&str>) -> Option<String
     if host.is_empty() {
         return None;
     }
-    let authority = host.trim().to_lowercase();
+    let authority = trim_white_space(host).to_lowercase();
     let default_port = if scheme == Some("http") {
         ":80"
     } else {
