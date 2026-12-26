@@ -837,7 +837,10 @@ fn an_rsa_key_is_used_only_with_a_modulus_and_an_exponent_in_range() {
     for (bits, exponent, form, written, expected) in cases {
         let vector = vectors
             .as_array()
-            .and_then(|all| all.iter().find(|one| one["bits"] == bits && one["exponent"] == exponent))
+            .and_then(|all| {
+                all.iter()
+                    .find(|one| one["bits"] == bits && one["exponent"] == exponent)
+            })
             .expect("the RSA vector should be there");
         let text = |name: &str| vector[name].as_str().expect("a string");
         let directory = format!(

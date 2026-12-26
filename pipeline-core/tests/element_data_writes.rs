@@ -464,9 +464,7 @@ fn the_build_warns_of_shared_data_the_element_cannot_set() {
             .collect();
         match expected {
             Some((reason, advice)) => assert!(
-                written.len() == 1
-                    && written[0].contains(reason)
-                    && written[0].ends_with(advice),
+                written.len() == 1 && written[0].contains(reason) && written[0].ends_with(advice),
                 "{layout}: {written:?}"
             ),
             None => assert!(written.is_empty(), "{layout}: {written:?}"),

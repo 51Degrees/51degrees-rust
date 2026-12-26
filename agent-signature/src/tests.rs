@@ -458,7 +458,8 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
             reason: reason.to_owned(),
             calls: AtomicUsize::new(0),
         });
-        let clock: crate::Clock = Arc::new(|| DateTime::<Utc>::from_timestamp(SIGNED_AT, 0).unwrap());
+        let clock: crate::Clock =
+            Arc::new(|| DateTime::<Utc>::from_timestamp(SIGNED_AT, 0).unwrap());
         let fetcher = Fetcher::new(client.clone(), Arc::clone(&clock), 1024);
         let times = CacheTimes {
             lifetime: TimeDelta::hours(24),

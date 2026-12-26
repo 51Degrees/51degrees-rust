@@ -705,7 +705,10 @@ mod tests {
 
         let members = twice(", ");
         let read = parse_dictionary_keyed::<Counted>(&members).unwrap();
-        check("members", read.members.into_iter().map(|(key, _)| key).collect());
+        check(
+            "members",
+            read.members.into_iter().map(|(key, _)| key).collect(),
+        );
 
         let parameters = format!(";{}", twice(";"));
         let read = Parser::new(&parameters)
