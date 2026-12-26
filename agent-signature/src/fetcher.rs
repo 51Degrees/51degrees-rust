@@ -581,6 +581,11 @@ impl ComponentResolver for ResponseResolver<'_> {
         if name.starts_with('@') || component.parameter("req").is_some() {
             return None;
         }
+        // The member a key names would have to be written again, which this
+        // element does for a component of the request alone.
+        if component.parameter("key").is_some() {
+            return None;
+        }
         self.response
             .header(name)
             .map(|value| trim_white_space(&value).to_owned())
@@ -849,6 +854,23 @@ mod tests {
                 let result = check_signed_over(&identifier, value);
                 assert_eq!(result.is_ok(), accepted, "{identifier}: {result:?}");
             }
+        }
+    }
+
+    /// A header covered with `key` in a directory response's signature can't
+    /// be rebuilt, whether the response is signed over the whole header or
+    /// over the member.
+    #[test]
+    fn a_response_component_with_a_key_cannot_be_rebuilt() {
+        assert_eq!(check_signed_over("\"x-test\"", "a=1, b=2"), Ok(()));
+        for value in ["a=1, b=2", "1"] {
+            let result = check_signed_over("\"x-test\";key=\"a\"", value);
+            assert!(
+                result
+                    .as_ref()
+                    .is_err_and(|reason| reason.contains("could not be rebuilt")),
+                "{value}: {result:?}"
+            );
         }
     }
 
