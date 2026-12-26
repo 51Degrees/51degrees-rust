@@ -779,3 +779,75 @@ fn a_registry_still_being_read_changes_no_signature_status() {
         "the request took {took:?} with a wait budget of {SHARED_BUDGET:?}"
     );
 }
+
+/// The card properties come from the card of the agent whose signature the
+/// request reports. The first of two signatures names a key its agent's
+/// directory lacks, the second verifies, and a registry lists a card for
+/// each agent.
+#[test]
+fn a_registry_card_is_the_one_for_the_signature_reported() {
+    let registry = "https://registry.test/cards";
+    let mut client = FakeClient::default().with(
+        registry,
+        FakeResponse {
+            content_type: Some(REGISTRY_MEDIA_TYPE.to_owned()),
+            ..FakeResponse::directory(
+                "https://agent1.test/card\nhttps://agent2.test/card\n".to_owned(),
+            )
+        },
+    );
+    let mut signatures = Vec::new();
+    for i in 1..=2 {
+        let origin = format!("https://agent{i}.test");
+        let directory = format!("{origin}{DIRECTORY_PATH}");
+        let card = format!("{origin}/card");
+        client = client
+            .with(
+                &directory,
+                FakeResponse::directory(test_key_directory(None)),
+            )
+            .with(
+                &card,
+                FakeResponse::json(format!(
+                    "{{\"client_id\":\"{card}\",\"client_name\":\"Agent {i}\",\
+                     \"jwks_uri\":\"{directory}\"}}"
+                )),
+            );
+        signatures.push(
+            Signer {
+                label: format!("sig{i}"),
+                agent: Some(origin),
+                agent_label: Some(format!("agent{i}")),
+                key_id: if i == 1 {
+                    Some("a-key-the-directory-lacks".to_owned())
+                } else {
+                    Signer::default().key_id
+                },
+                ..Signer::default()
+            }
+            .sign(),
+        );
+    }
+    let agents: Vec<String> = signatures
+        .iter()
+        .filter_map(|signed| signed.signature_agent.clone())
+        .collect();
+    let signed = Signed {
+        signature_agent: Some(agents.join(", ")),
+        ..merge(&signatures)
+    };
+    let harness = Harness::new(client, |builder| {
+        builder
+            .set_wait_budget(Duration::from_secs(30))
+            .set_registry(registry)
+    });
+    let data = harness.process_signed(&signed, &[]);
+    assert_eq!(
+        outcome(&data),
+        (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+    );
+    assert_eq!(
+        text_or_reason(data.agent_signature_name()),
+        Ok("Agent 2".to_owned())
+    );
+}
