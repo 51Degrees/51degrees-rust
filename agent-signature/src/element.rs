@@ -723,14 +723,20 @@ impl AgentSignatureElement {
 
     /// A shared secret arriving from an agent points at a misconfigured
     /// agent, which is worth an operator's attention once for each key rather
-    /// than on every request. The key id is chosen by whoever holds the
-    /// directory, so the set remembered is bounded.
+    /// than on every request, so every later one is at debug level. The key
+    /// id is chosen by whoever holds the directory, so the set remembered is
+    /// bounded.
     fn report_unsupported_algorithm(&self, algorithm: &str, key_id: &str) {
-        if algorithm == ALGORITHM_HMAC_SHA256
-            && log::log_enabled!(log::Level::Warn)
-            && remember_once(&self.shared_secret_keys_logged, key_id)
-        {
-            log::warn!(
+        if algorithm == ALGORITHM_HMAC_SHA256 {
+            let level = if log::log_enabled!(log::Level::Warn)
+                && remember_once(&self.shared_secret_keys_logged, key_id)
+            {
+                log::Level::Warn
+            } else {
+                log::Level::Debug
+            };
+            log::log!(
+                level,
                 "A request was signed with the shared secret algorithm '{algorithm}' using key \
                  id '{}'. The Web Bot Auth protocol forbids shared secrets, so the \
                  signature was not verified. This points at a misconfigured agent and is worth \

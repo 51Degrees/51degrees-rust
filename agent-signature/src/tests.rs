@@ -781,6 +781,66 @@ fn an_address_is_escaped_in_a_debug_message() {
     }
 }
 
+/// Process a request that names `agent` and a key, whose signature is no
+/// signature of any key.
+fn process_unsigned(pipeline: &Arc<Pipeline>, agent: &str, key_id: &str) {
+    let input = format!(
+        "sig1=(\"@authority\" \"signature-agent\";key=\"agent1\");created={SIGNED_AT};\
+         expires={};keyid=\"{key_id}\";tag=\"web-bot-auth\"",
+        SIGNED_AT + 86400
+    );
+    let evidence = Evidence::builder()
+        .add(EVIDENCE_SIGNATURE_KEY, "sig1=:AAAA:")
+        .add(EVIDENCE_SIGNATURE_INPUT_KEY, input)
+        .add(EVIDENCE_SIGNATURE_AGENT_KEY, format!("agent1=\"{agent}\""))
+        .add(EVIDENCE_HOST_KEY, "example.com")
+        .build();
+    let mut data = pipeline.create_flow_data_with(evidence);
+    data.process().unwrap();
+}
+
+/// A shared secret is a warning once for each key id up to the limit. A
+/// repeat, and every key id after that, is a debug message, and the first key
+/// id is still remembered then.
+#[test]
+fn a_shared_secret_is_a_warning_once_for_each_key_id_up_to_the_limit() {
+    let beyond = 5;
+    let keys: Vec<String> = (0..MAXIMUM_LOGGED_KEYS + beyond)
+        .map(|i| format!("{{\"kty\":\"oct\",\"kid\":\"k{i}\",\"k\":\"c2VjcmV0\"}}"))
+        .collect();
+    let client = Arc::new(Answering {
+        answer: Ok(HttpResponse {
+            status: 200,
+            url: DIRECTORY_URL.to_owned(),
+            headers: vec![("Content-Type".to_owned(), DIRECTORY_MEDIA_TYPE.to_owned())],
+            body: format!("{{\"keys\":[{}]}}", keys.join(",")).into_bytes(),
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let harness = Harness::new(|builder| builder.set_http_client(client));
+    let level = |key_id: String| {
+        let messages = logged(|| process_unsigned(&harness.pipeline, AGENT, &key_id));
+        let levels: Vec<log::Level> = messages
+            .iter()
+            .filter(|(_, message)| message.contains(&format!("key id '{key_id}'")))
+            .map(|(level, _)| *level)
+            .collect();
+        assert_eq!(levels.len(), 1, "{key_id}: {messages:?}");
+        levels[0]
+    };
+    assert_eq!(level("k0".to_owned()), log::Level::Warn);
+    assert_eq!(level("k0".to_owned()), log::Level::Debug);
+    for i in 1..MAXIMUM_LOGGED_KEYS + beyond {
+        let expected = if i < MAXIMUM_LOGGED_KEYS {
+            log::Level::Warn
+        } else {
+            log::Level::Debug
+        };
+        assert_eq!(level(format!("k{i}")), expected, "k{i}");
+    }
+    assert_eq!(level("k0".to_owned()), log::Level::Debug);
+}
+
 /// A client that serves documents by address, fails the first requests for
 /// some, and counts the requests for each.
 struct Scripted {
