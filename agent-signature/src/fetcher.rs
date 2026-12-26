@@ -600,24 +600,29 @@ const MAXIMUM_LOGGED_CHARACTERS: usize = 200;
 /// doesn't print is written as an escape, so the line stays one line, and so
 /// is a single quote, which ends the address in the line. A backslash is
 /// written as two, so an escape reads apart from the same characters sent as
-/// text. No more than `MAXIMUM_LOGGED_CHARACTERS` are kept.
+/// text. The text ends, with three dots, before the first character or escape
+/// that would take it past `MAXIMUM_LOGGED_CHARACTERS`, so no escape is cut in
+/// two.
 pub(crate) fn loggable(text: &str) -> String {
     let mut cleaned = String::new();
-    for character in text.chars().take(MAXIMUM_LOGGED_CHARACTERS + 1) {
-        match character {
-            '\\' => cleaned.push_str("\\\\"),
-            '"' => cleaned.push(character),
-            _ if character.escape_debug().len() == 1 => cleaned.push(character),
-            _ => cleaned.push_str(&match u32::from(character) {
+    let mut length = 0;
+    for character in text.chars() {
+        let written = match character {
+            '\\' => "\\\\".to_owned(),
+            '"' => character.to_string(),
+            _ if character.escape_debug().len() == 1 => character.to_string(),
+            _ => match u32::from(character) {
                 code @ 0..=0xff => format!("\\x{code:02x}"),
                 code @ 0x100..=0xffff => format!("\\u{code:04x}"),
                 code => format!("\\U{code:08x}"),
-            }),
+            },
+        };
+        length += written.chars().count();
+        if length > MAXIMUM_LOGGED_CHARACTERS {
+            cleaned.push_str("...");
+            break;
         }
-    }
-    if let Some((end, _)) = cleaned.char_indices().nth(MAXIMUM_LOGGED_CHARACTERS) {
-        cleaned.truncate(end);
-        cleaned.push_str("...");
+        cleaned.push_str(&written);
     }
     cleaned
 }

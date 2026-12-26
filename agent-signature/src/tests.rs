@@ -38,7 +38,7 @@ use serde_json::Value;
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
 use crate::element::MAXIMUM_LOGGED_KEYS;
-use crate::fetcher::Fetcher;
+use crate::fetcher::{loggable, Fetcher};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::KeyDirectory;
 use crate::signature_agent::SignatureAgentEntry;
@@ -709,6 +709,23 @@ fn an_address_is_escaped_where_it_is_logged() {
     let expected = r"'https://10.0.0.1/x\x27 could not be read. FAKE\x0a\\' could not";
     assert_eq!(messages.len(), 1, "{messages:?}");
     assert!(messages[0].1.contains(expected), "{messages:?}");
+}
+
+/// Logged text ends before an escape that would take it past 200 characters.
+#[test]
+fn an_escape_is_never_cut_in_two() {
+    let letters = |count: usize| "a".repeat(count);
+    for (text, expected) in [
+        (letters(200), letters(200)),
+        (letters(201), letters(200) + "..."),
+        (letters(196) + "\n", letters(196) + "\\x0a"),
+        (letters(197) + "\n", letters(197) + "..."),
+        (letters(199) + "\n", letters(199) + "..."),
+        (letters(199) + "\\", letters(199) + "..."),
+        (letters(199) + "\u{e9}", letters(199) + "\u{e9}"),
+    ] {
+        assert_eq!(loggable(&text), expected, "{text:?}");
+    }
 }
 
 /// A client whose requests wait until it lets them go.
