@@ -943,6 +943,48 @@ fn a_key_with_an_unregistered_name_is_a_signature_mismatch() {
     }
 }
 
+/// An EC key with its curve in another case than `P-256` can't be read, so the
+/// signature is Invalid with SignatureMismatch. A key on another curve is for
+/// an algorithm the element doesn't support.
+#[test]
+fn a_p256_curve_in_another_case_is_a_signature_mismatch() {
+    let signed = Signer {
+        key_id: Some("k".to_owned()),
+        algorithm: Some(ALGORITHM_ECDSA_P256_SHA256.to_owned()),
+        ..Signer::default()
+    }
+    .sign();
+    let mismatch = (STATUS_INVALID, REASON_SIGNATURE_MISMATCH);
+    let unsupported = (STATUS_UNVERIFIED, REASON_UNSUPPORTED_ALGORITHM);
+    for (curve, expected) in [
+        ("P-256", mismatch),
+        ("p-256", mismatch),
+        ("P-384", unsupported),
+        ("p-384", unsupported),
+    ] {
+        let keys = format!(
+            r#"{{"keys":[{{"kty":"EC","crv":"{curve}","kid":"k",
+            "x":"DIbIFztEMPD1C7DV2C-ACWnA_qELyoQZi8wj7r1dUUk",
+            "y":"6OvRC6QScFkweId2jgM8dI5S4mo6l6VTxY0VyC3l6gA"}}]}}"#
+        );
+        let harness = Harness::new(
+            FakeClient::default().with(DIRECTORY_URL, FakeResponse::directory(keys)),
+            |builder| builder,
+        );
+        let data = harness.process_signed(&signed, &[]);
+        assert_eq!(
+            outcome(&data),
+            (expected.0.to_owned(), expected.1.to_owned()),
+            "{curve}"
+        );
+        assert_eq!(
+            data.agent_signature_algorithm().value().unwrap(),
+            ALGORITHM_ECDSA_P256_SHA256,
+            "{curve}"
+        );
+    }
+}
+
 /// A Host header of only white space holds no host, so `@authority` can't be
 /// rebuilt from it. The request is signed over an empty authority.
 #[test]

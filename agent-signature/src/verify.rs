@@ -123,7 +123,13 @@ fn from_key(key: &JsonWebKey) -> Option<String> {
     }
     match key.key_type.as_str() {
         "OKP" if key.curve.as_deref() == Some("Ed25519") => Some(ALGORITHM_ED25519.to_owned()),
-        "EC" if key.curve.as_deref() == Some("P-256") => {
+        // A P-256 key with its curve in another case is for this algorithm
+        // too, and `verify` can't read it.
+        "EC" if key
+            .curve
+            .as_deref()
+            .is_some_and(|curve| curve.eq_ignore_ascii_case("P-256")) =>
+        {
             Some(ALGORITHM_ECDSA_P256_SHA256.to_owned())
         }
         "OKP" | "EC" => key.curve.as_deref().map(str::to_lowercase),
