@@ -260,6 +260,13 @@ fn decode_data_uri(value: &str) -> Option<Vec<u8>> {
     if !starts_with_ignore_case(metadata, DIRECTORY_MEDIA_TYPE) {
         return None;
     }
+    // The media type ends there, or its parameters follow.
+    if !matches!(
+        metadata.as_bytes().get(DIRECTORY_MEDIA_TYPE.len()),
+        None | Some(b';')
+    ) {
+        return None;
+    }
     if is_base64 {
         codec::decode_standard(payload)
     } else {
@@ -464,6 +471,24 @@ mod tests {
             ] {
                 assert!(read(address).is_none(), "{address}");
             }
+        }
+    }
+
+    /// The media type of an inline directory ends where its name does, or is
+    /// followed by parameters.
+    #[test]
+    fn an_inline_directory_states_exactly_the_directory_media_type() {
+        for (after, read) in [
+            ("", true),
+            (";charset=utf-8", true),
+            ("x", false),
+            (" ", false),
+            (" ;charset=utf-8", false),
+            ("/x", false),
+        ] {
+            let header = format!("a=\"data:{DIRECTORY_MEDIA_TYPE}{after},%7B%7D\"");
+            let agents = parse_signature_agents(&header, true);
+            assert_eq!(agents.is_some(), read, "{header}");
         }
     }
 }
