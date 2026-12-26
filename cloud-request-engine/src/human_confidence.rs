@@ -183,8 +183,12 @@ pub(crate) fn errors_name_human_confidence(errors: &[String]) -> bool {
 }
 
 /// The two Properties for a flow data that carries a sealed result in
-/// [`SEALED_RESULT_EVIDENCE`], or `None` where it carries none, because then
-/// nothing here changes what the Pipeline gives.
+/// [`SEALED_RESULT_EVIDENCE`], or whose Cloud Request Engine took one from the
+/// web request, or `None` where there is neither, because then nothing here
+/// changes what the Pipeline gives. The engine takes values from the web
+/// request only where it was built without the list of accepted evidence keys
+/// and has fetched the list since. While it has no list, only the evidence is
+/// read.
 ///
 /// The cloud request engine redeems the sealed result in the flow data's
 /// one json call, so every read gives the same Properties and makes no
