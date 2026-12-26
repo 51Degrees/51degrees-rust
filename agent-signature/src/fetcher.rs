@@ -46,7 +46,7 @@ use crate::signature_base::{
 use crate::signature_input::{tagged_member, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, BareItem, Item, Member};
 use crate::verify::{resolve_algorithm, verify};
-use crate::Clock;
+use crate::{Clock, Timer};
 
 /// The status a directory, card or registry response must have.
 const STATUS_OK: u16 = 200;
@@ -105,6 +105,7 @@ impl DirectoryEntry {
 pub(crate) struct Fetcher {
     client: Arc<dyn HttpClient>,
     clock: Clock,
+    timer: Timer,
     user_agent: String,
     max_response_bytes: usize,
     /// The addresses whose failure was written as a warning.
@@ -122,6 +123,7 @@ impl Fetcher {
         Fetcher {
             client,
             clock,
+            timer: Arc::new(Instant::now),
             user_agent: format!(
                 "51Degrees-Pipeline-AgentSignature/{}",
                 env!("CARGO_PKG_VERSION")
@@ -132,12 +134,19 @@ impl Fetcher {
         }
     }
 
+    /// The fetcher with its warnings timed with `timer`.
+    pub(crate) fn with_timer(mut self, timer: Timer) -> Self {
+        self.timer = timer;
+        self
+    }
+
     /// The same fetcher for the check at start up, which logs its own result,
     /// so a failure is not logged here and its address can still be warned of.
     pub(crate) fn for_reachability_check(&self) -> Self {
         Fetcher {
             client: Arc::clone(&self.client),
             clock: Arc::clone(&self.clock),
+            timer: Arc::clone(&self.timer),
             user_agent: self.user_agent.clone(),
             max_response_bytes: self.max_response_bytes,
             failures_logged: Mutex::default(),
@@ -374,7 +383,7 @@ impl Fetcher {
     /// asked of is not remembered.
     fn failure_level(&self, url: &str, failure: &HttpFailure) -> log::Level {
         let level = failure.level();
-        if level == log::Level::Warn && !remember_once(&self.failures_logged, url, (self.clock)()) {
+        if level == log::Level::Warn && !remember_once(&self.failures_logged, url, (self.timer)()) {
             return log::Level::Debug;
         }
         level

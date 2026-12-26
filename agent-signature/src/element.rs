@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use fiftyone_pipeline_core::constants::{
     EVIDENCE_HTTP_HEADER_PREFIX, EVIDENCE_PROTOCOL_KEY, EVIDENCE_QUERY_PREFIX,
     EVIDENCE_REQUEST_METHOD_KEY, EVIDENCE_REQUEST_PATH_KEY, EVIDENCE_REQUEST_QUERY_KEY,
@@ -75,7 +75,7 @@ pub(crate) const MAXIMUM_LOGGED_KEYS: usize = 1000;
 /// How long the key ids and addresses warned of are remembered, in minutes.
 /// Those of one warning are all forgotten together, so a fault that lasts is
 /// warned of again, and so is one that comes after the limit was reached.
-pub(crate) const WARNINGS_RESET_MINUTES: i64 = 60;
+pub(crate) const WARNINGS_RESET_MINUTES: u64 = 60;
 
 /// The precedence the element gives the evidence it accepts.
 const EVIDENCE_ORDER: i32 = 100;
@@ -739,7 +739,7 @@ impl AgentSignatureElement {
                 && remember_once(
                     &self.shared_secret_keys_logged,
                     key_id,
-                    (self.settings.clock)(),
+                    (self.settings.timer)(),
                 ) {
                 log::Level::Warn
             } else {
@@ -767,7 +767,7 @@ impl AgentSignatureElement {
             && remember_once(
                 &self.pending_directories_logged,
                 key_url,
-                (self.settings.clock)(),
+                (self.settings.timer)(),
             )
         {
             log::warn!(
@@ -1162,8 +1162,8 @@ fn accepted_evidence(trust_forwarded: bool) -> EvidenceKeyFilterWhitelist {
 /// forgotten.
 #[derive(Default)]
 pub(crate) struct LoggedKeys {
-    /// When they were last forgotten.
-    since: DateTime<Utc>,
+    /// When they were last forgotten, absent until the first is remembered.
+    since: Option<Instant>,
     /// Each as its SHA-256 digest, so a long one takes no more memory than a
     /// short one.
     pub(crate) digests: HashSet<Vec<u8>>,
@@ -1171,12 +1171,13 @@ pub(crate) struct LoggedKeys {
 
 /// Remember `key` in `logged`, returning true the first time since the keys
 /// were last forgotten, and false afterwards, or once as many are remembered
-/// as may be. They are forgotten every `WARNINGS_RESET_MINUTES`. A clock set
-/// back by as long forgets them too, so it never keeps them for longer.
-pub(crate) fn remember_once(logged: &Mutex<LoggedKeys>, key: &str, now: DateTime<Utc>) -> bool {
+/// as may be. They are forgotten every `WARNINGS_RESET_MINUTES`, measured on a
+/// clock that never goes back.
+pub(crate) fn remember_once(logged: &Mutex<LoggedKeys>, key: &str, now: Instant) -> bool {
     let mut logged = lock(logged);
-    if now.signed_duration_since(logged.since).abs() >= TimeDelta::minutes(WARNINGS_RESET_MINUTES) {
-        logged.since = now;
+    let since = *logged.since.get_or_insert(now);
+    if now.saturating_duration_since(since) >= Duration::from_secs(WARNINGS_RESET_MINUTES * 60) {
+        logged.since = Some(now);
         logged.digests.clear();
     }
     let digest = digest(&SHA256, key.as_bytes()).as_ref().to_vec();

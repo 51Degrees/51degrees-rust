@@ -185,6 +185,7 @@ mod structured_field;
 mod verify;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 
@@ -194,6 +195,10 @@ pub use element::AgentSignatureElement;
 #[cfg(feature = "reqwest-client")]
 pub use http::ReqwestClient;
 pub use http::{HttpClient, HttpRequest, HttpResponse};
+
+/// The clock that never goes back, which the warnings written once an hour are
+/// timed with, so setting the system's clock changes nothing for them.
+pub(crate) type Timer = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// The clock the element reads the time from.
 pub(crate) type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;

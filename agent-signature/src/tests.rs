@@ -24,7 +24,7 @@
 //! Appendix B, and the behaviour that depends on the clock.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -251,9 +251,17 @@ fn the_algorithm_is_settled_from_the_key_and_the_signature() {
     );
 }
 
-/// A directory served by the test and the clock the element reads.
+/// The clock that never goes back, `running` seconds after it was made.
+fn timer(running: &Arc<AtomicU64>) -> crate::Timer {
+    let started = Instant::now();
+    let running = Arc::clone(running);
+    Arc::new(move || started + Duration::from_secs(running.load(Ordering::SeqCst)))
+}
+
+/// A directory served by the test and the clocks the element reads.
 struct Harness {
     now: Arc<AtomicI64>,
+    running: Arc<AtomicU64>,
     fetches: Arc<AtomicUsize>,
     available: Arc<AtomicBool>,
     pipeline: Arc<Pipeline>,
@@ -294,7 +302,9 @@ impl Harness {
         let fetches = Arc::new(AtomicUsize::new(0));
         let available = Arc::new(AtomicBool::new(true));
         let clock = Arc::clone(&now);
+        let running = Arc::new(AtomicU64::new(0));
         let builder = AgentSignatureElement::builder()
+            .set_timer(timer(&running))
             .set_http_client(Arc::new(Directory {
                 fetches: Arc::clone(&fetches),
                 available: Arc::clone(&available),
@@ -310,6 +320,7 @@ impl Harness {
             .unwrap();
         Harness {
             now,
+            running,
             fetches,
             available,
             pipeline,
@@ -677,23 +688,34 @@ fn a_failed_fetch_is_a_warning_once_for_each_address_up_to_the_limit() {
     }
 }
 
-/// The addresses warned of are forgotten every hour. An address warned of
-/// before is then warned of again, and so is a new one after the limit was
-/// reached. An address that is not fetched is still a debug message.
+/// The addresses warned of are forgotten every hour, whatever the system's
+/// clock is set to meanwhile. An address warned of before is then warned of
+/// again, and so is a new one after the limit was reached. An address that is
+/// not fetched is still a debug message.
 #[test]
 fn the_addresses_warned_of_are_forgotten_every_hour() {
     let hour = WARNINGS_RESET_MINUTES * 60;
     assert_eq!(hour, 3600);
-    for (change, forgotten) in [(hour - 1, false), (hour, true), (-hour, true)] {
+    let day = 24 * 60 * 60;
+    for (set_by, passed, forgotten) in [
+        (0, hour - 1, false),
+        (0, hour, true),
+        (-day, hour - 1, false),
+        (-day, hour, true),
+        (day, hour - 1, false),
+    ] {
+        let case = format!("{passed}s later, with the clock set by {set_by}s");
         let now = Arc::new(AtomicI64::new(SIGNED_AT));
         let clock = Arc::clone(&now);
+        let running = Arc::new(AtomicU64::new(0));
         let fetcher = Fetcher::new(
             Arc::new(Failing),
             Arc::new(move || {
                 DateTime::<Utc>::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()
             }),
             1024,
-        );
+        )
+        .with_timer(timer(&running));
         let deadline = Instant::now() + Duration::from_secs(60);
         let level = |url: &str| {
             let messages = logged(|| {
@@ -707,15 +729,16 @@ fn the_addresses_warned_of_are_forgotten_every_hour() {
         }
         assert_eq!(level("https://a0.test/"), log::Level::Debug);
         assert_eq!(level("https://new.test/"), log::Level::Debug);
-        now.fetch_add(change, Ordering::SeqCst);
+        now.fetch_add(set_by, Ordering::SeqCst);
+        running.fetch_add(passed, Ordering::SeqCst);
         let expected = if forgotten {
             log::Level::Warn
         } else {
             log::Level::Debug
         };
         assert_eq!(level("https://refused.test/"), log::Level::Debug);
-        assert_eq!(level("https://a0.test/"), expected, "after {change}s");
-        assert_eq!(level("https://new.test/"), expected, "after {change}s");
+        assert_eq!(level("https://a0.test/"), expected, "{case}");
+        assert_eq!(level("https://new.test/"), expected, "{case}");
         assert_eq!(level("https://a0.test/"), log::Level::Debug);
     }
 }
@@ -892,7 +915,7 @@ fn the_reachability_check_uses_up_no_warning() {
 #[test]
 fn a_logged_address_is_remembered_as_its_digest() {
     let set = Mutex::<LoggedKeys>::default();
-    let now = Utc::now();
+    let now = Instant::now();
     let long = "a".repeat(100_000);
     assert!(remember_once(&set, &long, now));
     assert!(remember_once(&set, &format!("{long}b"), now));
@@ -1095,7 +1118,7 @@ fn levels_over_an_hour(harness: &Harness) -> Vec<log::Level> {
     [0, 0, hour - 1, 1]
         .into_iter()
         .map(|seconds| {
-            harness.advance(seconds);
+            harness.running.fetch_add(seconds, Ordering::SeqCst);
             let messages = logged(|| process_unsigned(&harness.pipeline, AGENT, "k"));
             assert_eq!(messages.len(), 1, "{messages:?}");
             messages[0].0

@@ -23,7 +23,7 @@
 //! The builder for the agent signature element.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use fiftyone_pipeline_core::{Error, Result};
@@ -37,7 +37,7 @@ use crate::constants::{
 use crate::element::AgentSignatureElement;
 use crate::fetcher::{is_https_without_user_info, Fetcher};
 use crate::http::HttpClient;
-use crate::Clock;
+use crate::{Clock, Timer};
 
 /// What a build with no client and no built-in one says, for a caller of
 /// the builder in code.
@@ -47,6 +47,7 @@ const NO_CLIENT: &str = "The agent signature element needs an HTTP client. Turn 
 /// The settings an element runs with, once the builder has checked them.
 pub(crate) struct Settings {
     pub(crate) clock: Clock,
+    pub(crate) timer: Timer,
     pub(crate) cache_size: usize,
     pub(crate) cache_lifetime: Duration,
     pub(crate) negative_cache_lifetime: Duration,
@@ -88,6 +89,7 @@ pub struct AgentSignatureElementBuilder {
     registries: Vec<String>,
     reachability_check_url: Option<String>,
     clock: Clock,
+    timer: Timer,
 }
 
 impl Default for AgentSignatureElementBuilder {
@@ -109,6 +111,7 @@ impl Default for AgentSignatureElementBuilder {
             registries: Vec::new(),
             reachability_check_url: None,
             clock: Arc::new(Utc::now),
+            timer: Arc::new(Instant::now),
         }
     }
 }
@@ -263,6 +266,13 @@ impl AgentSignatureElementBuilder {
         self
     }
 
+    /// The clock that never goes back, so the tests can move it.
+    #[cfg(test)]
+    pub(crate) fn set_timer(mut self, timer: Timer) -> Self {
+        self.timer = timer;
+        self
+    }
+
     /// The client given and what the build says without one, so the tests
     /// can see what a configuration starts from.
     #[cfg(test)]
@@ -313,13 +323,11 @@ impl AgentSignatureElementBuilder {
             Some(client) => client,
             None => default_client(self.no_client_message)?,
         };
-        let fetcher = Arc::new(Fetcher::new(
-            client,
-            Arc::clone(&self.clock),
-            self.max_response_bytes,
-        ));
+        let fetcher = Fetcher::new(client, Arc::clone(&self.clock), self.max_response_bytes);
+        let fetcher = Arc::new(fetcher.with_timer(Arc::clone(&self.timer)));
         let settings = Settings {
             clock: self.clock,
+            timer: self.timer,
             cache_size: self.cache_size,
             cache_lifetime: self.cache_lifetime,
             negative_cache_lifetime: self.negative_cache_lifetime,
