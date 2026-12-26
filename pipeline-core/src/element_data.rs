@@ -109,6 +109,14 @@ pub trait ElementData: Any + Send {
     /// order. The JSON builder writes the properties in this order.
     fn keys(&self) -> Vec<String>;
 
+    /// Set the property `name` to `value`, for a flow element that shares
+    /// this data, and return `true`, or return `false` where this data takes
+    /// no value set this way. A value set this way is the one
+    /// [`ElementData::get`] then gives. The default takes none.
+    fn set_value(&mut self, _name: &str, _value: PropertyValue) -> bool {
+        false
+    }
+
     /// Borrow this value as `&dyn Any` for downcasting to the concrete type.
     fn as_any(&self) -> &dyn Any;
 
@@ -261,6 +269,13 @@ impl MapElementData {
 }
 
 impl ElementData for MapElementData {
+    /// A value set by a flow element that shares this data is held as any
+    /// other, replacing one of the same name.
+    fn set_value(&mut self, name: &str, value: PropertyValue) -> bool {
+        self.insert(name, value);
+        true
+    }
+
     fn reset(&mut self) -> bool {
         self.values.clear();
         self.order.clear();

@@ -124,6 +124,11 @@ impl AgentSignatureElementBuilder {
     /// one decides whether it follows redirects, and a document that arrives
     /// from any address other than the one asked for is refused whichever
     /// they decide. The client the element makes for itself follows none.
+    ///
+    /// The element still refuses an address written as an IP address before
+    /// it calls the client. A client supplied here resolves names itself, so
+    /// it must apply the same rule to the addresses it connects to, as
+    /// `ReqwestClient` does, or send the fetches through a proxy that does.
     pub fn set_http_client(mut self, client: Arc<dyn HttpClient>) -> Self {
         self.http_client = Some(client);
         self
@@ -157,9 +162,10 @@ impl AgentSignatureElementBuilder {
         self
     }
 
-    /// How long a request waits for a key directory fetch before it reports
-    /// Timeout. Default 350 milliseconds. The fetch carries on after the
-    /// budget runs out, so a later request finds the result.
+    /// How long a request waits in all, across every key directory and
+    /// registry card it needs, before it reports Timeout for a directory
+    /// still being fetched. Default 350 milliseconds. The fetch carries on
+    /// after the budget runs out, so a later request finds the result.
     pub fn set_wait_budget(mut self, wait_budget: Duration) -> Self {
         self.wait_budget = wait_budget;
         self

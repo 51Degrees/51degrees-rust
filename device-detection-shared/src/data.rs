@@ -706,8 +706,11 @@ impl ProvidesValuesAsString for DeviceDataBase {
     /// The string the reader stores for the property, read each time. A
     /// property in the bag, or one the reader does not hold as a string such
     /// as a match metric, is looked up as the typed accessors look it up,
-    /// giving a string value as it is and no value for any other. A property
-    /// with no value has the message the typed accessors give.
+    /// giving a string value as it is, a Boolean as `True` or `False` as a
+    /// data file stores it, and no value for any other. So a value a flow
+    /// element that shares the device data sets, such as `IsCrawler`, is the
+    /// value this read gives too. A property with no value has the message
+    /// the typed accessors give.
     fn value_as_string(&self, name: &str) -> AspectPropertyValue<String> {
         let in_bag =
             self.base.values().get_value(name).is_some() || self.no_value_message(name).is_some();
@@ -724,11 +727,23 @@ impl ProvidesValuesAsString for DeviceDataBase {
             }
             None => self.lookup(name),
         };
-        Self::converted(lookup, |value| value.as_str().map(str::to_owned))
+        Self::converted(lookup, |value| match value {
+            PropertyValue::Bool(true) => Some("True".to_owned()),
+            PropertyValue::Bool(false) => Some("False".to_owned()),
+            value => value.as_str().map(str::to_owned),
+        })
     }
 }
 
 impl ElementData for DeviceDataBase {
+    /// A value set by a flow element that shares the device data, such as
+    /// `IsCrawler` from the agent signature element, goes into the bag,
+    /// which is read before the values held with no value and the reader.
+    fn set_value(&mut self, name: &str, value: PropertyValue) -> bool {
+        self.insert(name, value);
+        true
+    }
+
     fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
         match self.lookup(name) {
             Lookup::Found(value) => Ok(value),

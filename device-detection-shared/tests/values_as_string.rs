@@ -28,7 +28,7 @@
 //! describe.
 
 use fiftyone_device_detection_shared::{DeviceData, DeviceDataBase, DevicePropertyReader};
-use fiftyone_pipeline_core::PropertyValue;
+use fiftyone_pipeline_core::{ElementData, PropertyValue};
 
 /// The reason the reader gives for the property it holds with no value.
 const NO_PROFILE: &str = "No matching profiles could be found for the supplied evidence.";
@@ -120,6 +120,40 @@ fn the_stored_string_is_given_beside_the_parsed_value() {
     assert_eq!(
         stored.value_as_string("platformname").value().unwrap(),
         "Android"
+    );
+}
+
+#[test]
+fn a_value_set_by_a_sharing_element_is_the_stored_string_read() {
+    // The reader stores IsCrawler as "False", as a data file does for a
+    // desktop browser.
+    let reader = StoredReader {
+        names: vec!["iscrawler".to_owned()],
+        stored: vec![Some("False")],
+        holds_strings: true,
+    };
+    let mut device = DeviceDataBase::new().with_reader(reader);
+    assert_eq!(
+        device
+            .values_as_string()
+            .expect("strings are offered")
+            .value_as_string("IsCrawler")
+            .value()
+            .unwrap(),
+        "False"
+    );
+
+    // A flow element that shares the device data sets it, as the agent
+    // signature element does, and the string read gives the value set.
+    assert!(device.set_value("IsCrawler", PropertyValue::Bool(true)));
+    assert_eq!(
+        device
+            .values_as_string()
+            .expect("strings are offered")
+            .value_as_string("IsCrawler")
+            .value()
+            .unwrap(),
+        "True"
     );
 }
 

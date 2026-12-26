@@ -61,6 +61,9 @@ pub struct Pipeline {
     /// The data key of each element in `elements`, lowercased as flow data
     /// stores it.
     stored_data_keys: Vec<String>,
+    /// The data keys each element in `elements` shares with the element that
+    /// provides them, lowercased, which it may write while it processes.
+    stored_shared_keys: Vec<Vec<String>>,
     steps: Vec<Step>,
     /// The elements in the order [`Pipeline::flow_elements`] lists them.
     listed: Vec<Arc<dyn FlowElement>>,
@@ -157,6 +160,12 @@ impl Pipeline {
     /// lowercased as flow data stores it.
     pub(crate) fn stored_data_key(&self, index: usize) -> &str {
         &self.stored_data_keys[index]
+    }
+
+    /// The data keys the element at `index` shares, lowercased as flow data
+    /// stores them.
+    pub(crate) fn stored_shared_keys(&self, index: usize) -> &[String] {
+        &self.stored_shared_keys[index]
     }
 
     /// Create a new, unprocessed flow data bound to this pipeline, with no
@@ -547,7 +556,12 @@ impl PipelineBuilder {
     /// [`PipelineBuilder::add_parallel_elements`]), if an element that must run
     /// last, being the usage sharing element, is anywhere but last on its own
     /// (see [`FlowElement::must_run_last`]), or the first error an element
-    /// returns from `add_pipeline`.
+    /// returns from `add_pipeline`. It writes one warning for each element that
+    /// shares data an element running after it provides (see
+    /// [`FlowElement::shared_data_keys`]), because that element then replaces
+    /// the values set, and one for each such element in a parallel group,
+    /// because a member of a group writes only its own element data, so it
+    /// sets none there.
     pub fn build(self) -> Result<Arc<Pipeline>> {
         if self.elements.is_empty() {
             return Err(Error::configuration(
@@ -555,6 +569,7 @@ impl PipelineBuilder {
             ));
         }
         check_group_data_keys(&self.elements, &self.steps)?;
+        warn_of_shared_data_added_later(&self.elements, &self.steps);
 
         // Build the pipeline-wide evidence filter by ORing each element's
         // filter. Each element's filter is wrapped so the aggregator can query
@@ -584,9 +599,21 @@ impl PipelineBuilder {
             .iter()
             .map(|element| element.data_key().to_lowercase())
             .collect();
+        let stored_shared_keys = self
+            .elements
+            .iter()
+            .map(|element| {
+                element
+                    .shared_data_keys()
+                    .iter()
+                    .map(|key| key.to_lowercase())
+                    .collect()
+            })
+            .collect();
         let pipeline = Arc::new(Pipeline {
             elements: self.elements,
             stored_data_keys,
+            stored_shared_keys,
             steps: self.steps,
             listed,
             evidence_key_filter: aggregator,
@@ -640,6 +667,59 @@ fn check_group_data_keys(elements: &[Arc<dyn FlowElement>], steps: &[Step]) -> R
         }
     }
     Ok(())
+}
+
+/// Write one warning for each element that sets values in element data an
+/// element running after it provides, because that element then replaces the
+/// values set, and one for each such element that is a member of a parallel
+/// group, because a member writes only its own element data, so it sets
+/// none in data another element provides. The steps run in order and a
+/// group's elements run at its place, so the order is read from the steps,
+/// with or without a group. The pipeline is still built.
+fn warn_of_shared_data_added_later(elements: &[Arc<dyn FlowElement>], steps: &[Step]) {
+    // The step each element runs in, and whether that step is a group.
+    let mut step_of = vec![0; elements.len()];
+    let mut in_group = vec![false; elements.len()];
+    for (position, step) in steps.iter().enumerate() {
+        let (range, group) = match step {
+            Step::Element(index) => (*index..*index + 1, false),
+            Step::Group(range) => (range.clone(), true),
+        };
+        for index in range {
+            step_of[index] = position;
+            in_group[index] = group;
+        }
+    }
+    for (index, element) in elements.iter().enumerate() {
+        for key in element.shared_data_keys() {
+            let providers: Vec<usize> = elements
+                .iter()
+                .enumerate()
+                .filter(|(other, provider)| {
+                    *other != index && provider.data_key().eq_ignore_ascii_case(key)
+                })
+                .map(|(other, _)| step_of[other])
+                .collect();
+            if providers.iter().any(|step| *step > step_of[index]) {
+                log::warn!(
+                    "The element with the data key '{}' sets values in the '{key}' \
+                     element data, but the element that provides that data comes \
+                     after it and replaces them. Add it after the element with the \
+                     data key '{key}'.",
+                    element.data_key()
+                );
+            } else if in_group[index] && !providers.is_empty() {
+                log::warn!(
+                    "The element with the data key '{}' sets values in the '{key}' \
+                     element data, but it is a member of a parallel group, and a \
+                     member writes only its own element data, so it sets none there. \
+                     Add it after the element with the data key '{key}', outside \
+                     any parallel group.",
+                    element.data_key()
+                );
+            }
+        }
+    }
 }
 
 /// Refuse a pipeline that puts an element that must run last, being the usage

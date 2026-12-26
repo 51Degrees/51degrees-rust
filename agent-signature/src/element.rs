@@ -22,6 +22,9 @@
 
 //! The agent signature element.
 
+#[cfg(test)]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,16 +53,17 @@ use crate::messages::*;
 use crate::pending::{lock, Pending};
 use crate::signature_agent::{parse_signature_agents, SignatureAgentEntry};
 use crate::signature_base::{
-    ascii_bytes, build_authority, build_signature_base, ComponentResolver,
+    ascii_bytes, build_authority, build_signature_base, repeats_an_identifier, BaseFailure,
+    ComponentResolver,
 };
-use crate::signature_input::SignatureCandidate;
-use crate::structured_field::{parse_dictionary, serialize_member, Item};
+use crate::signature_input::{carries_web_bot_auth, SignatureCandidate};
+use crate::structured_field::{parse_dictionary, serialize_member, BareItem, Dictionary, Item};
 use crate::verify::{resolve_algorithm, verify};
 
 /// The number of signatures carrying the Web Bot Auth tag one request has
 /// checked. The protocol draft's reverse proxy case sends two, so three
-/// leaves room for a longer chain whilst holding the worst case, being one
-/// directory wait for each signature, to a few wait budgets.
+/// leaves room for a longer chain. However many are checked, the request
+/// waits for one wait budget in all.
 const MAXIMUM_SIGNATURES_CHECKED: usize = 3;
 
 /// The number of key ids and directories remembered for the warnings written
@@ -192,7 +196,8 @@ impl AgentSignatureElement {
         self.settings.negative_cache_lifetime
     }
 
-    /// How long a request waits for a key directory fetch.
+    /// How long a request waits in all, across every key directory and
+    /// registry card it needs.
     pub fn wait_budget(&self) -> Duration {
         self.settings.wait_budget
     }
@@ -248,7 +253,6 @@ impl AgentSignatureElement {
         let times = CacheTimes {
             lifetime: to_time_delta(settings.cache_lifetime),
             negative_lifetime: to_time_delta(settings.negative_cache_lifetime),
-            wait_budget: settings.wait_budget,
             fetch_timeout: settings.fetch_timeout,
         };
         let cache = DirectoryCache::new(
@@ -336,17 +340,19 @@ impl AgentSignatureElement {
     /// The values for a request. Nearly every request has no signature at
     /// all, so that case is answered before anything is parsed or allocated,
     /// from values shared by every such request.
-    fn values_for(&self, evidence: &Evidence) -> Arc<AgentSignatureValues> {
+    ///
+    /// Beside the values it says whether the request carries a Web Bot Auth
+    /// signature, which makes it a crawler's, verified or not.
+    fn values_for(&self, evidence: &Evidence) -> (Arc<AgentSignatureValues>, bool) {
         let source = self.find_source(evidence);
         let signature = evidence.get(source.signature);
         let input = evidence.get(source.input);
         if signature.is_none() && input.is_none() {
-            return Arc::clone(&self.absent);
+            return (Arc::clone(&self.absent), false);
         }
-        Arc::new(
-            self.evaluate(evidence, source, signature, input)
-                .into_values(),
-        )
+        let outcome = self.evaluate(evidence, source, signature, input);
+        let web_bot_auth = outcome.web_bot_auth;
+        (Arc::new(outcome.into_values()), web_bot_auth)
     }
 
     /// The source a request's signature arrived under. Evidence under the
@@ -373,16 +379,43 @@ impl AgentSignatureElement {
         signature: Option<&str>,
         input: Option<&str>,
     ) -> Outcome {
-        let mut outcome = Outcome::new(NO_VALUE_DETAIL_NOT_SENT);
-        let candidates = match (signature, input) {
-            (Some(signature), Some(input)) => parse_dictionary(input)
-                .zip(parse_dictionary(signature))
-                .and_then(|(input, signature)| SignatureCandidate::build_all(&input, &signature)),
+        let outcome = Outcome::new(NO_VALUE_DETAIL_NOT_SENT);
+        let headers = match (signature, input) {
+            (Some(signature), Some(input)) => {
+                parse_dictionary(input).zip(parse_dictionary(signature))
+            }
             _ => None,
         };
+        // A request carries a Web Bot Auth signature when one tagged pair is
+        // there, whatever the outcome of checking it and whatever other
+        // members the two headers hold, as the protocol draft's section 5.2
+        // has the tag mark one.
+        let web_bot_auth = headers
+            .as_ref()
+            .is_some_and(|(input, signature)| carries_web_bot_auth(input, signature));
+        let candidates = headers
+            .as_ref()
+            .and_then(|(input, signature)| SignatureCandidate::build_all(input, signature));
         let Some(candidates) = candidates else {
-            return outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
+            let mut result =
+                outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
+            result.web_bot_auth = web_bot_auth;
+            return result;
         };
+        let mut result = self.evaluate_signatures(evidence, source, &candidates, outcome);
+        result.web_bot_auth = web_bot_auth;
+        result
+    }
+
+    /// Check the request's signatures, once the two headers have been read
+    /// into them.
+    fn evaluate_signatures(
+        &self,
+        evidence: &Evidence,
+        source: &Source,
+        candidates: &[SignatureCandidate],
+        mut outcome: Outcome,
+    ) -> Outcome {
         let mut agents = None;
         if let Some(header) = evidence.get(source.agent) {
             let Some(parsed) =
@@ -399,6 +432,11 @@ impl AgentSignatureElement {
         // and where none does the first tagged signature's outcome is
         // reported. The number checked is bounded, because each can cost a
         // directory wait and the header is written by the sender.
+        // The request waits for one wait budget in all, across every
+        // signature, directory and card, counted from here.
+        let wait_end = Instant::now()
+            .checked_add(self.settings.wait_budget)
+            .unwrap_or_else(Instant::now);
         let mut first_tagged = None;
         let tagged = candidates
             .iter()
@@ -407,17 +445,23 @@ impl AgentSignatureElement {
         for candidate in tagged {
             let mut attempt = Outcome::new(NO_VALUE_DETAIL_NOT_SENT);
             attempt.agent = outcome.agent.clone();
-            let result =
-                self.evaluate_candidate(evidence, source, candidate, agents.as_deref(), attempt);
+            let result = self.evaluate_candidate(
+                evidence,
+                source,
+                candidate,
+                agents.as_deref(),
+                attempt,
+                wait_end,
+            );
             if result.status == STATUS_VERIFIED {
-                return result;
+                return self.with_registry_card(result, wait_end);
             }
             if first_tagged.is_none() {
                 first_tagged = Some(result);
             }
         }
         match first_tagged {
-            Some(result) => result,
+            Some(result) => self.with_registry_card(result, wait_end),
             None => outcome.fail(
                 STATUS_INVALID,
                 REASON_TAG_MISMATCH,
@@ -435,10 +479,17 @@ impl AgentSignatureElement {
         candidate: &SignatureCandidate,
         agents: Option<&[SignatureAgentEntry]>,
         mut outcome: Outcome,
+        wait_end: Instant,
     ) -> Outcome {
         outcome.key_id = candidate.key_id.clone();
         outcome.nonce = candidate.nonce.clone();
         outcome.algorithm = candidate.algorithm.clone();
+        // A list of covered components that names one identifier twice
+        // breaks RFC 9421 section 2.1, so it is refused before anything else
+        // about the signature is read.
+        if repeats_an_identifier(&candidate.covered_components) {
+            return outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
+        }
         // A time outside the range the element can hold is not a time at
         // all. Carrying it forward as the nearest time that can be held
         // would make a created far in the future read as one long ago, which
@@ -509,19 +560,32 @@ impl AgentSignatureElement {
             evidence,
             source,
             filter: &self.filter,
+            dictionaries: RefCell::new(HashMap::new()),
+            #[cfg(test)]
+            readings: Cell::new(0),
         };
-        let Some(base) = build_signature_base(
+        let base = match build_signature_base(
             &candidate.covered_components,
             &candidate.signature_params,
             &resolver,
-        ) else {
-            return outcome.fail(
-                STATUS_UNVERIFIED,
-                REASON_COMPONENT_UNAVAILABLE,
-                NO_VALUE_DETAIL_NOT_SENT,
-            );
+        ) {
+            Ok(base) => base,
+            Err(BaseFailure::Unavailable) => {
+                return outcome.fail(
+                    STATUS_UNVERIFIED,
+                    REASON_COMPONENT_UNAVAILABLE,
+                    NO_VALUE_DETAIL_NOT_SENT,
+                )
+            }
+            Err(BaseFailure::TooLarge) => {
+                return outcome.fail(
+                    STATUS_UNVERIFIED,
+                    REASON_BASE_TOO_LARGE,
+                    NO_VALUE_DETAIL_NOT_SENT,
+                )
+            }
         };
-        let entry = match self.cache.lookup(agent) {
+        let entry = match self.cache.lookup(agent, wait_end) {
             Lookup::Pending => {
                 self.log_directory_pending(agent.key_url.as_deref().unwrap_or_default());
                 return outcome.fail(
@@ -545,14 +609,7 @@ impl AgentSignatureElement {
         outcome.purpose = directory.purpose.clone();
         match &entry.card {
             Some(card) => apply_card(&mut outcome, card),
-            None => {
-                if let Some(cards) = self.registry_cards() {
-                    let card = agent.key_url.as_ref().and_then(|url| cards.get(url));
-                    if let Some(card) = card {
-                        apply_card(&mut outcome, card);
-                    }
-                }
-            }
+            None => outcome.card_key_url = agent.key_url.clone(),
         }
         let Some(key) = directory.find_key(key_id) else {
             return outcome.fail(STATUS_INVALID, REASON_UNKNOWN_KEY, NO_VALUE_DETAIL_NOT_SENT);
@@ -610,12 +667,29 @@ impl AgentSignatureElement {
         None
     }
 
+    /// Fill the card properties of the outcome the request reports from the
+    /// configured registries, once every signature's directory has been
+    /// waited for. It waits only for what is left of the wait budget, and
+    /// where that runs out the card properties have no value. A card never
+    /// changes the outcome's status.
+    fn with_registry_card(&self, mut outcome: Outcome, wait_end: Instant) -> Outcome {
+        let Some(key_url) = outcome.card_key_url.take() else {
+            return outcome;
+        };
+        if let Some(cards) = self.registry_cards(wait_end) {
+            if let Some(card) = cards.get(&key_url) {
+                apply_card(&mut outcome, card);
+            }
+        }
+        outcome
+    }
+
     /// The cards from the configured registries. The registries are read
     /// once, on a thread of its own, the first time a request needs them. A
-    /// request that arrives before the read finishes waits for it for at most
-    /// the wait budget and then gets no card, because a card never changes
-    /// whether a signature is valid.
-    fn registry_cards(&self) -> Option<CardsByKeyUrl> {
+    /// request that arrives before the read finishes waits for it until
+    /// `wait_end`, the end of its wait budget, and then gets no card, because
+    /// a card never changes whether a signature is valid.
+    fn registry_cards(&self, wait_end: Instant) -> Option<CardsByKeyUrl> {
         if self.settings.registries.is_empty() {
             return None;
         }
@@ -646,7 +720,7 @@ impl AgentSignatureElement {
             }
             pending
         });
-        pending.wait(self.settings.wait_budget)
+        pending.wait(wait_end.saturating_duration_since(Instant::now()))
     }
 
     /// A shared secret arriving from an agent points at a misconfigured
@@ -701,15 +775,35 @@ impl Drop for AgentSignatureElement {
 
 impl FlowElement for AgentSignatureElement {
     fn process(&self, data: &mut FlowData) -> Result<()> {
-        let values = self.values_for(data.evidence());
+        let (values, web_bot_auth) = self.values_for(data.evidence());
         let element_data =
             data.get_or_add(Self::KEY, || AgentSignatureData::new(Arc::clone(&values)))?;
         *element_data = AgentSignatureData::new(values);
+        // A request that carries a Web Bot Auth signature is a crawler's,
+        // whatever device detection found from its user agent, so Human
+        // Confidence after this element gives it Low. Where no device data
+        // was added before this element, nothing is set. A member of a
+        // parallel group writes only its own element data, so there the
+        // value is not set either, and the request still gets this
+        // element's own properties. Neither error set_value gives, being
+        // that the data was added before this element's group or that this
+        // element doesn't share it, leaves the element, and each is written
+        // at debug level. The build has already written one warning for an
+        // element in a group with device detection in the pipeline.
+        if web_bot_auth {
+            if let Err(error) = data.set_value(DEVICE_DATA_KEY, DEVICE_IS_CRAWLER, true) {
+                log::debug!("IsCrawler was not set in the device data: {error}");
+            }
+        }
         Ok(())
     }
 
     fn data_key(&self) -> &str {
         DEFAULT_ELEMENT_DATA_KEY
+    }
+
+    fn shared_data_keys(&self) -> &[&str] {
+        &[DEVICE_DATA_KEY]
     }
 
     fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
@@ -737,8 +831,13 @@ struct Outcome {
     product_token: Option<String>,
     card_url: Option<String>,
     directory_was_read: bool,
+    /// The key address whose card the registries may give, looked for once
+    /// the request's outcome is decided.
+    card_key_url: Option<String>,
     /// The message a detail property carries when it has no value.
     missing: &'static str,
+    /// Whether the request carries a Web Bot Auth signature, verified or not.
+    web_bot_auth: bool,
 }
 
 impl Outcome {
@@ -757,7 +856,9 @@ impl Outcome {
             product_token: None,
             card_url: None,
             directory_was_read: false,
+            card_key_url: None,
             missing,
+            web_bot_auth: false,
         }
     }
 
@@ -884,14 +985,18 @@ fn find_agent<'a>(
         .covered_components
         .iter()
         .find(|component| component.as_string() == Some(EVIDENCE_SIGNATURE_AGENT_NAME))?;
-    match component.string_parameter("key") {
+    // RFC 9421 section 2.1.2 has the key parameter name the member "as a
+    // String value", so a key of any other type names no member.
+    // See <https://www.rfc-editor.org/rfc/rfc9421#section-2.1.2>
+    match component.parameter("key") {
         // The whole header is covered, so it has to name one agent for there
         // to be no doubt which one signed.
         None => match agents {
             [only] => Some(only),
             _ => None,
         },
-        Some(label) => agents.iter().find(|agent| agent.label == label),
+        Some(BareItem::String(label)) => agents.iter().find(|agent| agent.label == *label),
+        Some(_) => None,
     }
 }
 
@@ -902,6 +1007,12 @@ struct EvidenceResolver<'a> {
     evidence: &'a Evidence,
     source: &'a Source,
     filter: &'a EvidenceKeyFilterWhitelist,
+    /// Each covered header read as a dictionary, by name, so a header is
+    /// read once however many components name its members.
+    dictionaries: RefCell<HashMap<String, Option<Dictionary>>>,
+    /// How many headers were read as a dictionary, counted for the test.
+    #[cfg(test)]
+    readings: Cell<usize>,
 }
 
 impl EvidenceResolver<'_> {
@@ -992,11 +1103,19 @@ impl ComponentResolver for EvidenceResolver<'_> {
             return self.derived(name);
         }
         let header = self.covered_header(name)?;
-        if let Some(label) = component.string_parameter("key") {
+        if component.parameter("key").is_some() {
+            // A key that isn't a String names no member, as RFC 9421 section
+            // 2.1.2 has the key be "a String value".
+            let label = component.string_only_parameter("key")?;
             // RFC 9421 section 2.1.2 puts the strict serialisation of the
             // member value on the line, not the text the sender wrote.
-            let dictionary = parse_dictionary(header)?;
-            return dictionary.get(label).map(serialize_member);
+            let mut dictionaries = self.dictionaries.borrow_mut();
+            let dictionary = dictionaries.entry(name.to_owned()).or_insert_with(|| {
+                #[cfg(test)]
+                self.readings.set(self.readings.get() + 1);
+                parse_dictionary(header)
+            });
+            return dictionary.as_ref()?.get(label).map(serialize_member);
         }
         // The strict and byte sequence forms need the header written again,
         // which this element does not do.
@@ -1051,4 +1170,52 @@ fn to_time_delta(duration: Duration) -> chrono::TimeDelta {
 fn deadline_after(timeout: Duration) -> Instant {
     let now = Instant::now();
     now.checked_add(timeout).unwrap_or(now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::structured_field::Member;
+
+    /// Each covered header is read as a dictionary once, however many
+    /// components name its members, and each member is still the one named.
+    #[test]
+    fn a_header_named_by_several_key_components_is_read_once() {
+        let evidence = Evidence::builder()
+            .add(
+                "header.signature-agent",
+                "a=\"https://a.example\", b=\"https://b.example\", c=\"https://c.example\"",
+            )
+            .build();
+        let filter = accepted_evidence(false);
+        let resolver = EvidenceResolver {
+            evidence: &evidence,
+            source: &HEADER_SOURCE,
+            filter: &filter,
+            dictionaries: RefCell::new(HashMap::new()),
+            readings: Cell::new(0),
+        };
+        let input = parse_dictionary(
+            "sig=(\"signature-agent\";key=\"a\" \"signature-agent\";key=\"b\" \
+             \"signature-agent\";key=\"c\" \"signature-agent\";key=\"d\")",
+        )
+        .unwrap();
+        let Some(Member::InnerList(components, _)) = input.get("sig") else {
+            panic!("no inner list");
+        };
+        let values: Vec<Option<String>> = components
+            .iter()
+            .map(|component| resolver.resolve("signature-agent", component))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                Some("\"https://a.example\"".to_owned()),
+                Some("\"https://b.example\"".to_owned()),
+                Some("\"https://c.example\"".to_owned()),
+                None,
+            ]
+        );
+        assert_eq!(resolver.readings.get(), 1);
+    }
 }

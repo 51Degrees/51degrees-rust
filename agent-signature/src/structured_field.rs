@@ -28,6 +28,9 @@
 //! Every character the standard allows is ASCII, so the parser works on bytes
 //! and refuses any other byte.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use crate::codec;
 
 /// A value with no parameters.
@@ -73,6 +76,11 @@ impl Item {
         string_parameter(&self.parameters, name)
     }
 
+    /// The named parameter where it is a String.
+    pub(crate) fn string_only_parameter(&self, name: &str) -> Option<&str> {
+        string_only_parameter(&self.parameters, name)
+    }
+
     /// The value as text, where it is a string.
     pub(crate) fn as_string(&self) -> Option<&str> {
         match &self.value {
@@ -89,10 +97,19 @@ pub(crate) enum Member {
     InnerList(Vec<Item>, Parameters),
 }
 
-/// A dictionary, with its members in the order they were written.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// A dictionary, with its members in the order they were written, and an
+/// index from each key to its position, so a member is found in one lookup
+/// and reading a header takes time in proportion to its length.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Dictionary {
     members: Vec<(String, Member)>,
+    index: HashMap<String, usize>,
+}
+
+impl PartialEq for Dictionary {
+    fn eq(&self, other: &Self) -> bool {
+        self.members == other.members
+    }
 }
 
 impl Dictionary {
@@ -103,18 +120,33 @@ impl Dictionary {
 
     /// The member with the given key.
     pub(crate) fn get(&self, key: &str) -> Option<&Member> {
-        self.members
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, member)| member)
+        self.index
+            .get(key)
+            .map(|&position| &self.members[position].1)
     }
 
     /// Add a member. RFC 8941 section 4.2.2 step 5 overwrites a repeated key
     /// in its original position.
     fn add(&mut self, key: String, member: Member) {
-        match self.members.iter_mut().find(|(name, _)| *name == key) {
-            Some(existing) => existing.1 = member,
-            None => self.members.push((key, member)),
+        add_in_order(&mut self.members, &mut self.index, key, member);
+    }
+}
+
+/// Add a value to `entries`, or where the key is already there, give that
+/// entry the value and leave it in its place. `index` holds the position of
+/// each key, so the key is found in one lookup and not by a search through
+/// the entries before it.
+fn add_in_order<K: Clone + Eq + Hash, V>(
+    entries: &mut Vec<(K, V)>,
+    index: &mut HashMap<K, usize>,
+    key: K,
+    value: V,
+) {
+    match index.get(&key) {
+        Some(&position) => entries[position].1 = value,
+        None => {
+            index.insert(key.clone(), entries.len());
+            entries.push((key, value));
         }
     }
 }
@@ -131,6 +163,18 @@ pub(crate) fn parameter<'a>(parameters: &'a [Parameter], name: &str) -> Option<&
 pub(crate) fn string_parameter<'a>(parameters: &'a [Parameter], name: &str) -> Option<&'a str> {
     match parameter(parameters, name)? {
         BareItem::String(text) | BareItem::Token(text) => Some(text),
+        _ => None,
+    }
+}
+
+/// The named parameter where it is a String, and `None` where it is absent
+/// or of any other type.
+pub(crate) fn string_only_parameter<'a>(
+    parameters: &'a [Parameter],
+    name: &str,
+) -> Option<&'a str> {
+    match parameter(parameters, name)? {
+        BareItem::String(text) => Some(text),
         _ => None,
     }
 }
@@ -362,6 +406,9 @@ impl<'a> Parser<'a> {
 
     fn parameters(&mut self) -> Option<Parameters> {
         let mut parameters: Parameters = Vec::new();
+        // Where each name was first written, so a repeated parameter is found
+        // in one lookup.
+        let mut positions: HashMap<String, usize> = HashMap::new();
         while self.peek() == Some(b';') {
             self.position += 1;
             self.skip_spaces();
@@ -373,10 +420,7 @@ impl<'a> Parser<'a> {
             }
             // RFC 8941 section 4.2.3.2 step 7 overwrites a repeated parameter
             // in its original position, so the last one written wins.
-            match parameters.iter_mut().find(|(key, _)| *key == name) {
-                Some(existing) => existing.1 = value,
-                None => parameters.push((name, value)),
-            }
+            add_in_order(&mut parameters, &mut positions, name, value);
         }
         Some(parameters)
     }
@@ -581,6 +625,58 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::hash::Hasher;
+
+    thread_local! {
+        /// How many times this thread compared two `Counted` keys.
+        static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A key that counts how often it is compared with another.
+    #[derive(Clone)]
+    struct Counted(usize);
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARISONS.with(|count| count.set(count.get() + 1));
+            self.0 == other.0
+        }
+    }
+
+    impl Eq for Counted {}
+
+    impl Hash for Counted {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
+    /// The members of a dictionary and the parameters of an item are added
+    /// in time in proportion to their number. Adding 4,000 different keys
+    /// and then each of them again compares keys fewer than 16,000 times,
+    /// where a search through the keys already added compares millions.
+    #[test]
+    fn adding_a_key_does_not_search_the_keys_before_it() {
+        const KEYS: usize = 4_000;
+        let mut entries = Vec::new();
+        let mut index = HashMap::new();
+        for value in [1, 2] {
+            for key in 0..KEYS {
+                add_in_order(&mut entries, &mut index, Counted(key), value);
+            }
+        }
+        let comparisons = COMPARISONS.with(Cell::get);
+        assert_eq!(entries.len(), KEYS);
+        assert!(entries
+            .iter()
+            .enumerate()
+            .all(|(position, (key, value))| key.0 == position && *value == 2));
+        assert!(
+            comparisons < 4 * KEYS,
+            "{comparisons} comparisons for {KEYS} keys"
+        );
+    }
 
     #[test]
     fn a_signature_input_reads_and_writes_back_strictly() {

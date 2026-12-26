@@ -52,6 +52,22 @@
 //! Absent, which is never evidence against the request. The element never
 //! fails a request, whatever the headers hold.
 //!
+//! ## A signed request is a crawler's
+//!
+//! A request that carries a Web Bot Auth signature is a crawler's, whether or
+//! not the signature verifies. The element shares device detection's element
+//! data, under the key `device`, and where device detection ran before it,
+//! sets `IsCrawler` True for such a request, whatever device detection found
+//! from the user agent, so Human Confidence after it gives Low. A request
+//! carries a Web Bot Auth signature when it has both the `Signature` and
+//! `Signature-Input` headers and at least one of its signatures is tagged
+//! `web-bot-auth`, as section 5.2 of
+//! [the protocol draft](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/)
+//! says, whatever its status. A `Signature-Agent` header alone, one of the
+//! two headers alone, or a signature with another tag leaves `IsCrawler` as
+//! device detection found it. Where no device detection ran before the
+//! element, it sets nothing.
+//!
 //! ## The evidence
 //!
 //! The element accepts eight evidence keys, being `header.signature`,
@@ -149,6 +165,7 @@
 #![doc(test(attr(deny(warnings))))]
 #![warn(missing_docs)]
 
+mod address;
 mod builder;
 mod cache;
 mod codec;

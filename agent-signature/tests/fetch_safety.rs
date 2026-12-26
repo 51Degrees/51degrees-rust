@@ -76,6 +76,26 @@ fn an_address_written_as_a_private_ip_address_is_never_fetched() {
             ";type=jwks_uri",
             "https://169.254.169.254/latest/meta-data/keys",
         ),
+        (
+            "https://198.18.0.1",
+            "",
+            "https://198.18.0.1/.well-known/http-message-signatures-directory",
+        ),
+        (
+            "https://[2001:db8::1]",
+            "",
+            "https://[2001:db8::1]/.well-known/http-message-signatures-directory",
+        ),
+        (
+            "https://224.0.0.1",
+            "",
+            "https://224.0.0.1/.well-known/http-message-signatures-directory",
+        ),
+        (
+            "https://[64:ff9b::7f00:1]",
+            "",
+            "https://[64:ff9b::7f00:1]/.well-known/http-message-signatures-directory",
+        ),
     ] {
         let harness = Harness::new(
             FakeClient::default().with(key_url, FakeResponse::directory(test_key_directory(None))),
@@ -279,6 +299,85 @@ fn a_directory_response_whose_signature_does_not_check_out_is_unavailable() {
         outcome(&harness.process_signed(&Signer::default().sign(), &[])),
         directory_unavailable()
     );
+}
+
+/// RFC 9421 section 2.3 defines the tag as a String. A directory response
+/// whose tag is written as a Token is signed under another tag, so it is
+/// accepted as an unsigned response is, even where its signature doesn't
+/// check out. The same response with the tag as a String is unavailable, as
+/// the test above shows.
+#[test]
+fn a_directory_tag_written_as_a_token_is_another_tag() {
+    let mut response = signed_directory_response(str::to_owned, |signature| {
+        corrupt(Signed {
+            signature: signature.to_owned(),
+            signature_input: String::new(),
+            signature_agent: None,
+        })
+        .signature
+    });
+    for (name, value) in &mut response.headers {
+        if name.eq_ignore_ascii_case("signature-input") {
+            let changed = value.replace(
+                "tag=\"http-message-signatures-directory\"",
+                "tag=http-message-signatures-directory",
+            );
+            assert_ne!(&changed, value);
+            *value = changed;
+        }
+    }
+    let harness = Harness::new(
+        FakeClient::default().with(DIRECTORY_URL, response),
+        |builder| builder,
+    );
+    assert_eq!(
+        outcome(&harness.process_signed(&Signer::default().sign(), &[])),
+        (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+    );
+}
+
+/// A directory response with no readable Signature-Input carries no
+/// directory signature, so it is accepted and its keys are used. Where a
+/// readable Signature-Input has a member under the directory tag, a Signature
+/// header that is missing or can't be read is a signature that can't be
+/// checked, so the directory is unavailable.
+#[test]
+fn a_directory_response_follows_the_signature_header_rules() {
+    let complete = signed_directory_response(str::to_owned, str::to_owned);
+    let changes: [(&str, Option<&str>, bool); 4] = [
+        ("signature", None, false),
+        ("signature-input", None, true),
+        ("signature", Some("("), false),
+        ("signature-input", Some("sig1=?1, ("), true),
+    ];
+    for (name, value, used) in changes {
+        let mut response = complete.clone();
+        response.headers = response
+            .headers
+            .into_iter()
+            .filter_map(|(header, text)| {
+                if header.eq_ignore_ascii_case(name) {
+                    value.map(|value| (header, value.to_owned()))
+                } else {
+                    Some((header, text))
+                }
+            })
+            .collect();
+        let harness = Harness::new(
+            FakeClient::default().with(DIRECTORY_URL, response),
+            |builder| builder,
+        );
+        let expected = if used {
+            (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+        } else {
+            directory_unavailable()
+        };
+        assert_eq!(
+            outcome(&harness.process_signed(&Signer::default().sign(), &[])),
+            expected,
+            "{name} {value:?}"
+        );
+    }
 }
 
 /// A request signed under the label given.
@@ -532,4 +631,143 @@ fn no_more_key_directory_fetches_run_at_once_than_the_limit() {
         );
         thread::sleep(WAIT_BUDGET);
     }
+}
+
+/// A request waits for one wait budget in all, across its signatures, their
+/// directories and the registry cards. The first of three signatures names an
+/// agent whose directory is read and whose card waits on a slow registry, and
+/// the other two name agents whose directories are slow.
+#[test]
+fn a_request_waits_one_budget_across_its_signatures() {
+    let registry = "https://registry.test/cards";
+    let slow = |response: FakeResponse| FakeResponse {
+        delay: Duration::from_secs(4),
+        ..response
+    };
+    let mut client = FakeClient::default().with(
+        registry,
+        slow(FakeResponse {
+            content_type: Some(REGISTRY_MEDIA_TYPE.to_owned()),
+            ..FakeResponse::directory("https://agent1.test/card\n".to_owned())
+        }),
+    );
+    let mut signatures = Vec::new();
+    for i in 1..=3 {
+        let origin = format!("https://agent{i}.test");
+        let directory = FakeResponse::directory(test_key_directory(None));
+        let url = format!("{origin}{DIRECTORY_PATH}");
+        client = client.with(&url, if i == 1 { directory } else { slow(directory) });
+        signatures.push(
+            Signer {
+                label: format!("sig{i}"),
+                agent: Some(origin),
+                agent_label: Some(format!("agent{i}")),
+                key_id: if i == 1 {
+                    Some("a-key-the-directory-lacks".to_owned())
+                } else {
+                    Signer::default().key_id
+                },
+                ..Signer::default()
+            }
+            .sign(),
+        );
+    }
+    let agents: Vec<String> = signatures
+        .iter()
+        .filter_map(|signed| signed.signature_agent.clone())
+        .collect();
+    let signed = Signed {
+        signature_agent: Some(agents.join(", ")),
+        ..merge(&signatures)
+    };
+    let harness = Harness::new(client, |builder| {
+        builder
+            .set_wait_budget(Duration::from_millis(300))
+            .set_registry(registry)
+    });
+    let started = Instant::now();
+    let data = harness.process_signed(&signed, &[]);
+    let took = started.elapsed();
+    assert_eq!(
+        outcome(&data),
+        (STATUS_INVALID.to_owned(), REASON_UNKNOWN_KEY.to_owned())
+    );
+    assert!(
+        took < Duration::from_millis(500),
+        "the request took {took:?} with a 300 ms wait budget"
+    );
+}
+
+/// A registry still being read changes no signature's status. Every
+/// signature's directory is waited for before the card, which gets only what
+/// is left of the wait budget. The first agent's directory lacks its key, and
+/// the second's answers after 100 ms.
+#[test]
+fn a_registry_still_being_read_changes_no_signature_status() {
+    let registry = "https://registry.test/cards";
+    let mut client = FakeClient::default().with(
+        registry,
+        FakeResponse {
+            delay: Duration::from_secs(4),
+            content_type: Some(REGISTRY_MEDIA_TYPE.to_owned()),
+            ..FakeResponse::directory("https://agent1.test/card\n".to_owned())
+        },
+    );
+    let mut signatures = Vec::new();
+    for i in 1..=2 {
+        let origin = format!("https://agent{i}.test");
+        let directory = FakeResponse::directory(test_key_directory(None));
+        let url = format!("{origin}{DIRECTORY_PATH}");
+        let directory = if i == 1 {
+            directory
+        } else {
+            FakeResponse {
+                delay: Duration::from_millis(100),
+                ..directory
+            }
+        };
+        client = client.with(&url, directory);
+        signatures.push(
+            Signer {
+                label: format!("sig{i}"),
+                agent: Some(origin),
+                agent_label: Some(format!("agent{i}")),
+                key_id: if i == 1 {
+                    Some("a-key-the-directory-lacks".to_owned())
+                } else {
+                    Signer::default().key_id
+                },
+                ..Signer::default()
+            }
+            .sign(),
+        );
+    }
+    let agents: Vec<String> = signatures
+        .iter()
+        .filter_map(|signed| signed.signature_agent.clone())
+        .collect();
+    let signed = Signed {
+        signature_agent: Some(agents.join(", ")),
+        ..merge(&signatures)
+    };
+    let harness = Harness::new(client, |builder| {
+        builder
+            .set_wait_budget(Duration::from_millis(600))
+            .set_registry(registry)
+    });
+    let started = Instant::now();
+    let data = harness.process_signed(&signed, &[]);
+    let took = started.elapsed();
+    assert_eq!(
+        outcome(&data),
+        (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+    );
+    assert!(
+        text_or_reason(data.agent_signature_name()).is_err(),
+        "the card name has a value though the registry wasn't read"
+    );
+    assert!(
+        took < Duration::from_millis(800),
+        "the request took {took:?} with a 600 ms wait budget"
+    );
 }

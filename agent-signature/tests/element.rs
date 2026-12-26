@@ -396,6 +396,155 @@ fn another_tag_is_a_tag_mismatch() {
     assert_eq!(harness.client.total(), 0);
 }
 
+/// RFC 9421 section 2.1 has each component identifier occur only once, so a
+/// signature that covers `@authority` twice is Invalid with the reason
+/// Malformed. It is refused before its times or its agent are read, so a
+/// missing key id doesn't change the reason, and nothing is fetched.
+#[test]
+fn a_repeated_component_identifier_is_malformed() {
+    let harness = Harness::with_test_key();
+    for signer in [
+        Signer {
+            extra: vec![("\"@authority\"".to_owned(), "example.com".to_owned())],
+            ..Signer::default()
+        },
+        Signer {
+            extra: vec![("\"@authority\"".to_owned(), "example.com".to_owned())],
+            key_id: None,
+            ..Signer::default()
+        },
+    ] {
+        assert_eq!(
+            outcome(&harness.process_signed(&signer.sign(), &[])),
+            (STATUS_INVALID.to_owned(), REASON_MALFORMED.to_owned())
+        );
+    }
+    assert_eq!(harness.client.total(), 0);
+}
+
+/// A signer that also covers the host header `count` times, as the distinct
+/// identifiers `"host";x=1` to `"host";x=count`.
+fn many_hosts_signer(count: usize) -> Signer {
+    Signer {
+        extra: (1..=count)
+            .map(|index| (format!("\"host\";x={index}"), "example.com".to_owned()))
+            .collect(),
+        ..Signer::default()
+    }
+}
+
+/// A signature whose covered components are all distinct but whose base
+/// would hold more than 64 KB is Unverified with the reason BaseTooLarge,
+/// and nothing is fetched for it. One with a base under the limit is checked
+/// as before.
+#[test]
+fn a_signature_base_over_64_kb_is_base_too_large() {
+    let harness = Harness::with_test_key();
+    let over = many_hosts_signer(3000).sign();
+    assert_eq!(
+        outcome(&harness.process_signed(&over, &[])),
+        (
+            STATUS_UNVERIFIED.to_owned(),
+            REASON_BASE_TOO_LARGE.to_owned()
+        )
+    );
+    assert_eq!(harness.client.total(), 0);
+    let under = many_hosts_signer(100).sign();
+    assert_eq!(
+        outcome(&harness.process_signed(&under, &[])),
+        (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+    );
+}
+
+/// A key written as a Token on a covered `signature` or `signature-input`
+/// component names no member, so the component can't be rebuilt. The same
+/// key as a String is rebuilt, and the base then differs from the one signed.
+#[test]
+fn a_key_written_as_a_token_on_another_header_is_component_unavailable() {
+    let harness = Harness::with_test_key();
+    for header in ["signature", "signature-input"] {
+        for (key, expected) in [
+            ("key=sig1", component_unavailable()),
+            (
+                "key=\"sig1\"",
+                (
+                    STATUS_INVALID.to_owned(),
+                    REASON_SIGNATURE_MISMATCH.to_owned(),
+                ),
+            ),
+        ] {
+            let signed = Signer {
+                extra: vec![(format!("\"{header}\";{key}"), "x".to_owned())],
+                ..Signer::default()
+            }
+            .sign();
+            assert_eq!(
+                outcome(&harness.process_signed(&signed, &[])),
+                expected,
+                "{header};{key}"
+            );
+        }
+    }
+}
+
+/// RFC 9421 section 2.3 defines the tag as a String, so `tag=web-bot-auth`
+/// written as a Token is another tag, and the signature is a TagMismatch
+/// with nothing fetched.
+#[test]
+fn a_tag_written_as_a_token_is_a_tag_mismatch() {
+    let harness = Harness::with_test_key();
+    let signed = Signer {
+        tag_as_token: true,
+        ..Signer::default()
+    }
+    .sign();
+    assert!(signed.signature_input.contains(";tag=web-bot-auth"));
+    assert_eq!(
+        outcome(&harness.process_signed(&signed, &[])),
+        (STATUS_INVALID.to_owned(), REASON_TAG_MISMATCH.to_owned())
+    );
+    assert_eq!(harness.client.total(), 0);
+}
+
+/// RFC 9421 section 2.3 gives keyid, alg and nonce each "a String value",
+/// and section 2.1.2 has a component's key name the member "as a String
+/// value". So a keyid written as a Token is missing, an alg or a nonce
+/// written as a Token isn't read, and a key written as a Token names no
+/// Signature-Agent member.
+#[test]
+fn signature_parameters_and_a_key_are_read_only_as_strings() {
+    let harness = Harness::with_test_key();
+    let token = |names: &[&'static str]| {
+        Signer {
+            nonce: Some("n0nce".to_owned()),
+            as_tokens: names.to_vec(),
+            ..Signer::default()
+        }
+        .sign()
+    };
+    let keyid = token(&["keyid"]);
+    assert!(keyid.signature_input.contains(";keyid=poqk"));
+    assert_eq!(
+        outcome(&harness.process_signed(&keyid, &[])),
+        (
+            STATUS_INVALID.to_owned(),
+            REASON_MISSING_PARAMETER.to_owned()
+        )
+    );
+    let nonce_and_alg = harness.process_signed(&token(&["alg", "nonce"]), &[]);
+    assert_eq!(
+        outcome(&nonce_and_alg),
+        (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+    );
+    assert!(text_or_reason(nonce_and_alg.agent_signature_nonce()).is_err());
+    let key = token(&["key"]);
+    assert!(key.signature_input.contains("key=agent1"));
+    assert_eq!(
+        outcome(&harness.process_signed(&key, &[])),
+        (STATUS_UNVERIFIED.to_owned(), REASON_NO_AGENT.to_owned())
+    );
+}
+
 #[test]
 fn a_missing_key_id_is_a_missing_parameter() {
     let harness = Harness::with_test_key();
@@ -648,6 +797,54 @@ fn a_shared_secret_key_is_an_unsupported_algorithm() {
         text_or_reason(data.agent_signature_algorithm()),
         Ok(ALGORITHM_HMAC_SHA256.to_owned())
     );
+}
+
+/// The exponent of an RSA key decides whether the key is used. The exponents
+/// 3 and 65537 verify the signature made with their key. An exponent over 31
+/// bits, and 65537 written with a leading zero byte, are not used, so the
+/// signature made with the key reads Invalid SignatureMismatch.
+#[test]
+fn an_rsa_key_is_used_only_with_an_exponent_in_range() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/rsapss_request.json"))
+            .expect("the RSA vectors should be JSON");
+    let verified = (STATUS_VERIFIED, REASON_VERIFIED);
+    let mismatch = (STATUS_INVALID, REASON_SIGNATURE_MISMATCH);
+    for (exponent, written, expected) in [
+        (3_u64, None, verified),
+        (65_537, None, verified),
+        (65_537, Some("AAEAAQ"), mismatch),
+        (4_294_967_297, None, mismatch),
+    ] {
+        let vector = vectors
+            .as_array()
+            .and_then(|all| all.iter().find(|one| one["exponent"] == exponent))
+            .expect("the RSA vector should be there");
+        let text = |name: &str| vector[name].as_str().expect("a string");
+        let directory = format!(
+            "{{\"keys\":[{{\"kty\":\"RSA\",\"kid\":\"rsa-key\",\"n\":\"{}\",\"e\":\"{}\"}}]}}",
+            text("n"),
+            written.unwrap_or(text("e"))
+        );
+        let harness = Harness::new(
+            FakeClient::default().with(DIRECTORY_URL, FakeResponse::directory(directory)),
+            |builder| builder,
+        );
+        let signed = Signed {
+            signature: format!("sig1=:{}:", text("signature")),
+            ..Signer {
+                key_id: Some("rsa-key".to_owned()),
+                algorithm: Some(ALGORITHM_RSA_PSS_SHA512.to_owned()),
+                ..Signer::default()
+            }
+            .sign()
+        };
+        assert_eq!(
+            outcome(&harness.process_signed(&signed, &[])),
+            (expected.0.to_owned(), expected.1.to_owned()),
+            "the exponent {exponent}, written {written:?}"
+        );
+    }
 }
 
 #[test]
