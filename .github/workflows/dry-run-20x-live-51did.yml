@@ -1,0 +1,145 @@
+# Temporary. Runs the live 51Did tests, the Human Confidence demo's live tests
+# and one caching test 20 times in a row at rc, on the images where each
+# failed. Only CI has the keys. It changes no product or test code. It runs on
+# a push to this branch, because a workflow_dispatch workflow has to be on the
+# default branch to be dispatched. Read the result, then delete the branch.
+# Nothing merges.
+#
+# Each test stops at its first run that isn't clean, and the others still run.
+# A live test passes when a key is missing and it checked nothing, so a run
+# counts only when its output shows that the cloud was asked.
+
+name: Dry run 20x live 51Did (temporary)
+
+on:
+  push:
+    branches: [ci/dry-run-20x-live-51did]
+
+permissions:
+  contents: read
+
+env:
+  RUSTFLAGS: -D warnings
+  _51DEGREES_WARNINGS_AS_ERRORS: 'true'
+  CARGO_TERM_COLOR: never
+
+jobs:
+  live-20x:
+    name: Live tests 20x (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      # One at a time, so the staging cloud is asked by one job at once.
+      max-parallel: 1
+      matrix:
+        include:
+          - { os: ubuntu-22.04, tests: did }
+          - { os: ubuntu-24.04, tests: did }
+          - { os: windows-latest, tests: did demo }
+          - { os: macos-latest, tests: did caching }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      TESTS: ${{ matrix.tests }}
+      RUNS: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          submodules: recursive
+          # ci/test-examples-against-source.ps1 reads the release tags.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Copy the OWID source into the crate
+        shell: pwsh
+        run: ./ci/copy-owid-source.ps1
+      - name: Build
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test -p fodid --test cloud_51did --no-run
+          cargo test -p fodid-client --test live_cloud --no-run
+          if ($env:TESTS -match 'caching') {
+            cargo test -p fiftyone-caching --features disk --test disk --no-run
+          }
+      - name: Run each test 20 times in a row
+        shell: pwsh
+        env:
+          _51DEGREES_RESOURCE_KEY_51DID: ${{ secrets._51DEGREES_RESOURCE_KEY_51DID }}
+          _51DEGREES_RESOURCE_KEY_BESPOKE: ${{ secrets._51DEGREES_RESOURCE_KEY_BESPOKE }}
+          _51DEGREES_RESOURCE_KEY_BASIC: ${{ secrets._51DEGREES_RESOURCE_KEY_BASIC }}
+          _51DEGREES_LICENSE_KEY_51DID: ${{ secrets._51DEGREES_LICENSE_KEY_51DID }}
+          RESOURCE_KEY_BESPOKE_STAGING: ${{ secrets.RESOURCE_KEY_BESPOKE_STAGING }}
+          # The staging cloud, which the daily workflows ask as well.
+          _51DEGREES_CLOUD_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
+          CLOUD_STAGING_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
+        run: |
+          $names = '_51DEGREES_RESOURCE_KEY_51DID', '_51DEGREES_RESOURCE_KEY_BESPOKE',
+            '_51DEGREES_RESOURCE_KEY_BASIC', '_51DEGREES_LICENSE_KEY_51DID',
+            'RESOURCE_KEY_BESPOKE_STAGING', 'CLOUD_STAGING_ENDPOINT'
+          $missing = @($names | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+          foreach ($name in $missing) { Write-Host "::error::$name is empty or missing." }
+          if ($missing) { exit 1 }
+          Write-Host "51degrees-rust $(git rev-parse HEAD), $(rustc --version)"
+
+          $runs = [int]$env:RUNS
+          # Runs one test 20 times. Shows is a line that must be printed
+          # exactly Times times, which proves the cloud was asked.
+          function Invoke-Twenty([string]$Test, [string]$Shows, [int]$Times, [scriptblock]$Command) {
+            $passed = 0
+            foreach ($run in 1..$runs) {
+              $output = @(& $Command 2>&1 | ForEach-Object { "$_" })
+              $code = $LASTEXITCODE
+              $shown = @($output -match $Shows).Count
+              $ok = @($output -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;').Count -eq 1
+              $nothing = @($output -match 'NOTHING CHECKED|skipping: |redemption is skipped|carries no 51Did product').Count
+              if ($code -ne 0 -or -not $ok -or $shown -ne $Times -or $nothing) {
+                Write-Host "::error::$Test run $run of ${runs}: exit $code, passed $ok, $shown of $Times '$Shows' lines, $nothing lines saying nothing was checked."
+                Write-Host "::group::$Test run $run, last 100 lines"
+                $output | Select-Object -Last 100 | ForEach-Object { Write-Host $_ }
+                Write-Host '::endgroup::'
+                break
+              }
+              $passed++
+            }
+            Write-Host "PASSED $passed of $runs in a row: $Test"
+            if ($passed -ne $runs) { $state.clean = $false }
+          }
+
+          $state = @{ clean = $true }
+          # Three resource keys, then the license key alone.
+          Invoke-Twenty 'each_usage_gets_a_51did' 'Usages with _51DEGREES_' 4 {
+            cargo test -p fodid --test cloud_51did -- --exact each_usage_gets_a_51did --ignored --nocapture }
+          Invoke-Twenty 'creates_verifies_and_redeems_a_51did_against_the_live_cloud' 'created \w+ at id\.usage=' 3 {
+            cargo test -p fodid-client --test live_cloud -- --exact creates_verifies_and_redeems_a_51did_against_the_live_cloud --ignored --nocapture }
+          if ($env:TESTS -match 'caching') {
+            # No cloud. The whole file runs, because the fault needed another
+            # of its tests to run at the same time.
+            $passed = 0
+            foreach ($run in 1..$runs) {
+              $output = @(cargo test -p fiftyone-caching --features disk --test disk 2>&1 | ForEach-Object { "$_" })
+              if ($LASTEXITCODE -ne 0 -or -not ($output -match '^test a_store_opens_a_folder_only_its_owner_can_write_to \.\.\. ok$')) {
+                Write-Host "::error::the disk tests, run $run of ${runs}, weren't clean."
+                $output | Select-Object -Last 100 | ForEach-Object { Write-Host $_ }
+                $state.clean = $false
+                break
+              }
+              $passed++
+            }
+            Write-Host "PASSED $passed of $runs in a row: a_store_opens_a_folder_only_its_owner_can_write_to"
+          }
+          if ($env:TESTS -match 'demo') {
+            # The script moves the examples to this tree's crates while its
+            # command runs, so all 20 runs go inside it.
+            ./ci/test-examples-against-source.ps1 -Command {
+              # A failed run is counted here rather than stopping the script.
+              $PSNativeCommandUseErrorActionPreference = $false
+              $ErrorActionPreference = 'Continue'
+              cargo test --config source.toml -p human-confidence-examples --test live_cloud --no-run
+              foreach ($test in 'the_bespoke_key_gets_a_sealed_result', 'the_demos_passive_call_shows_a_sealed_result_as_no_level') {
+                Invoke-Twenty $test "^test $test " 1 {
+                  cargo test --config source.toml -p human-confidence-examples --test live_cloud -- --exact $test --ignored --nocapture }
+              }
+              $global:LASTEXITCODE = 0
+            }
+          }
+          if (-not $state.clean) { exit 1 }
