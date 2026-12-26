@@ -56,15 +56,13 @@ pub(crate) trait ComponentResolver {
 /// than once, which RFC 9421 section 2.1 forbids, saying "each component
 /// identifier MUST occur only once". Identifiers are compared in their strict
 /// serialization, so two spellings of one identifier are the same identifier,
-/// and identifiers whose parameters differ are not. A component that is not a
-/// string is not an identifier, so it is left for `build_signature_base` to
-/// refuse.
+/// and identifiers whose parameters differ are not. One that is not a string
+/// is compared in the same way.
 /// See <https://www.rfc-editor.org/rfc/rfc9421#section-2.1>
 pub(crate) fn repeats_an_identifier(components: &[Item]) -> bool {
     let mut seen = HashSet::new();
     components
         .iter()
-        .filter(|component| component.as_string().is_some())
         .any(|component| !seen.insert(serialize_item(component)))
 }
 
@@ -232,13 +230,16 @@ mod tests {
             r#"("@authority" "@authority")"#,
             r#"("content-type" "@method" "content-type")"#,
             r#"("@query-param";name="a" "@query-param";name="a")"#,
+            r#"("@method" 1 1)"#,
+            r#"(a "a" a)"#,
         ] {
             assert!(repeats_an_identifier(&components(list)), "{list}");
         }
         for list in [
             r#"("@authority" "@method")"#,
             r#"("@query-param";name="a" "@query-param";name="b")"#,
-            r#"("@method" 1 1)"#,
+            r#"("@method" 1 2)"#,
+            r#"(a "a")"#,
         ] {
             assert!(!repeats_an_identifier(&components(list)), "{list}");
         }
