@@ -22,7 +22,9 @@
 
 //! The agent signature element.
 
-use std::cell::{Cell, RefCell};
+#[cfg(test)]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -559,6 +561,7 @@ impl AgentSignatureElement {
             source,
             filter: &self.filter,
             dictionaries: RefCell::new(HashMap::new()),
+            #[cfg(test)]
             readings: Cell::new(0),
         };
         let base = match build_signature_base(
@@ -1007,7 +1010,8 @@ struct EvidenceResolver<'a> {
     /// Each covered header read as a dictionary, by name, so a header is
     /// read once however many components name its members.
     dictionaries: RefCell<HashMap<String, Option<Dictionary>>>,
-    /// How many headers were read as a dictionary.
+    /// How many headers were read as a dictionary, counted for the test.
+    #[cfg(test)]
     readings: Cell<usize>,
 }
 
@@ -1107,6 +1111,7 @@ impl ComponentResolver for EvidenceResolver<'_> {
             // member value on the line, not the text the sender wrote.
             let mut dictionaries = self.dictionaries.borrow_mut();
             let dictionary = dictionaries.entry(name.to_owned()).or_insert_with(|| {
+                #[cfg(test)]
                 self.readings.set(self.readings.get() + 1);
                 parse_dictionary(header)
             });
