@@ -36,7 +36,7 @@ use crate::constants::{
     AGENT_TYPE_CIMD, AGENT_TYPE_JWKS_URI, DIRECTORY_MEDIA_TYPE, JSON_MEDIA_TYPE,
     REGISTRY_MEDIA_TYPE, TAG_DIRECTORY,
 };
-use crate::http::{HttpClient, HttpRequest, HttpResponse, LOOKUP_NOT_STARTED};
+use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
 use crate::signature_base::{
     ascii_bytes, build_authority, build_signature_base, BaseFailure, ComponentResolver,
@@ -157,26 +157,26 @@ impl Fetcher {
     /// Fetch an agent card, or `None` where it cannot be read.
     pub(crate) fn fetch_card(&self, url: &str, deadline: Instant) -> Option<AgentCard> {
         self.read_card(url, deadline)
-            .map_err(|reason| log_card_failure(url, &reason))
+            .map_err(|failure| log_card_failure(url, &failure.reason))
             .ok()
     }
 
     /// Fetch an agent card, or give the reason it cannot be read.
-    fn read_card(&self, url: &str, deadline: Instant) -> Result<AgentCard, String> {
+    fn read_card(&self, url: &str, deadline: Instant) -> Result<AgentCard, HttpFailure> {
         let response = self.send(url, JSON_MEDIA_TYPE, deadline)?;
         if response.status != STATUS_OK {
-            return Err(format!("the response status was {}", response.status));
+            return Err(format!("the response status was {}", response.status).into());
         }
         // The registry draft says a card is returned directly with a 200, so
         // a card reached through a redirect is not the card asked for.
         if was_redirected(&response, url) {
-            return Err("the request was redirected".to_owned());
+            return Err("the request was redirected".into());
         }
         let Some(body) = self.read_body(&response) else {
-            return Err("the card was too long to read".to_owned());
+            return Err("the card was too long to read".into());
         };
         AgentCard::parse_text(&String::from_utf8_lossy(body), url)
-            .ok_or_else(|| "the card could not be read".to_owned())
+            .ok_or_else(|| "the card could not be read".into())
     }
 
     /// Fetch a registry of agent cards and return the card addresses it
@@ -184,8 +184,8 @@ impl Fetcher {
     pub(crate) fn fetch_registry(&self, url: &str, deadline: Instant) -> Vec<String> {
         let response = match self.send(url, REGISTRY_MEDIA_TYPE, deadline) {
             Ok(response) => response,
-            Err(reason) => {
-                log_registry_failure(url, &reason);
+            Err(failure) => {
+                log_registry_failure(url, &failure.reason);
                 return Vec::new();
             }
         };
@@ -205,9 +205,10 @@ impl Fetcher {
     fn fetch_card_and_keys(&self, url: &str, deadline: Instant) -> DirectoryEntry {
         let card = match self.read_card(url, deadline) {
             Ok(card) => card,
-            Err(reason) => {
-                log_card_failure(url, &reason);
-                return self.failed(url, format!("the agent card could not be read: {reason}"));
+            Err(mut failure) => {
+                log_card_failure(url, &failure.reason);
+                failure.reason = format!("the agent card could not be read: {}", failure.reason);
+                return self.failed(url, failure);
             }
         };
         if let Some(jwks) = card.jwks.clone() {
@@ -236,7 +237,7 @@ impl Fetcher {
     ) -> DirectoryEntry {
         let response = match self.send(url, DIRECTORY_MEDIA_TYPE, deadline) {
             Ok(response) => response,
-            Err(reason) => return self.failed(url, reason),
+            Err(failure) => return self.failed(url, failure),
         };
         if response.status != STATUS_OK {
             return self.failed(url, format!("the response status was {}", response.status));
@@ -269,12 +270,17 @@ impl Fetcher {
         DirectoryEntry::succeeded(directory, card, (self.clock)(), max_age(&response))
     }
 
-    fn send(&self, url: &str, accept: &str, deadline: Instant) -> Result<HttpResponse, String> {
+    fn send(
+        &self,
+        url: &str,
+        accept: &str,
+        deadline: Instant,
+    ) -> Result<HttpResponse, HttpFailure> {
         let timeout = deadline.saturating_duration_since(Instant::now());
         if timeout.is_zero() {
-            return Err("the fetch timed out".to_owned());
+            return Err("the fetch timed out".into());
         }
-        self.client.get(&HttpRequest {
+        self.client.get_or_failure(&HttpRequest {
             url,
             accept,
             user_agent: &self.user_agent,
@@ -302,13 +308,16 @@ impl Fetcher {
     /// negative cache lifetime. One whose host name lookup could not start is
     /// dated the earliest time there is, as the cache dates a fetch that
     /// could not start, so the next request tries again.
-    fn failed(&self, url: &str, reason: impl Into<String>) -> DirectoryEntry {
-        let reason = reason.into();
+    fn failed(&self, url: &str, failure: impl Into<HttpFailure>) -> DirectoryEntry {
+        let HttpFailure {
+            reason,
+            not_started,
+        } = failure.into();
         log::warn!(
             "The key directory at '{url}' could not be read because {reason}. The request \
              reports the Unverified status, which is not evidence against the agent."
         );
-        let fetched_at = if reason.contains(LOOKUP_NOT_STARTED) {
+        let fetched_at = if not_started {
             DateTime::<Utc>::MIN_UTC
         } else {
             (self.clock)()

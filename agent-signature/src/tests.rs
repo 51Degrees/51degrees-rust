@@ -37,7 +37,7 @@ use serde_json::Value;
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
 use crate::fetcher::Fetcher;
-use crate::http::{HttpClient, HttpRequest, HttpResponse, LOOKUP_NOT_STARTED};
+use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::KeyDirectory;
 use crate::signature_agent::SignatureAgentEntry;
 use crate::signature_base::{build_signature_base, ComponentResolver};
@@ -429,33 +429,55 @@ fn held_keys_stop_answering_at_exactly_two_lifetimes() {
     }
 }
 
-/// A client that fails every request with one reason and counts them.
-struct Failing {
-    reason: String,
+/// A client that gives every request one answer and counts them.
+struct Answering {
+    answer: Result<HttpResponse, HttpFailure>,
     calls: AtomicUsize,
 }
 
-impl HttpClient for Failing {
-    fn get(&self, _: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+impl HttpClient for Answering {
+    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        self.get_or_failure(request)
+            .map_err(|failure| failure.reason)
+    }
+
+    fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Err(self.reason.clone())
+        self.answer.clone().map(|response| HttpResponse {
+            url: request.url.to_owned(),
+            ..response
+        })
     }
 }
 
 /// A fetch whose host name lookup could not start isn't remembered, for a
 /// directory or an agent card, so the next request tries again. Any other
-/// failure is remembered.
+/// failure is remembered, even one that holds the same words, in the reason
+/// a client gives or in the content type of a response.
 #[test]
 fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
-    let refused = format!("error sending request: {LOOKUP_NOT_STARTED}: 256 were running");
-    for (agent_type, reason, calls) in [
-        (AGENT_TYPE_DIRECTORY, refused.as_str(), 2),
-        (AGENT_TYPE_CIMD, refused.as_str(), 2),
-        (AGENT_TYPE_DIRECTORY, "the directory is down", 1),
-        (AGENT_TYPE_CIMD, "the card is down", 1),
+    let words = "the host name lookup could not start";
+    let failed = |not_started| {
+        Err(HttpFailure {
+            reason: words.to_owned(),
+            not_started,
+        })
+    };
+    let answered = Ok(HttpResponse {
+        status: 200,
+        headers: vec![("Content-Type".to_owned(), words.to_owned())],
+        ..HttpResponse::default()
+    });
+    for (agent_type, answer, calls) in [
+        (AGENT_TYPE_DIRECTORY, failed(true), 2),
+        (AGENT_TYPE_CIMD, failed(true), 2),
+        (AGENT_TYPE_DIRECTORY, failed(false), 1),
+        (AGENT_TYPE_CIMD, failed(false), 1),
+        (AGENT_TYPE_DIRECTORY, answered, 1),
     ] {
-        let client = Arc::new(Failing {
-            reason: reason.to_owned(),
+        let case = format!("{agent_type}, {answer:?}");
+        let client = Arc::new(Answering {
+            answer,
             calls: AtomicUsize::new(0),
         });
         let clock: crate::Clock =
@@ -478,15 +500,11 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
             let Lookup::Resolved(entry) =
                 cache.lookup(&agent, Instant::now() + Duration::from_secs(30))
             else {
-                panic!("{agent_type}, {reason}: the fetch should have finished");
+                panic!("{case}: the fetch should have finished");
             };
-            assert!(!entry.is_success(), "{agent_type}, {reason}");
+            assert!(!entry.is_success(), "{case}");
         }
-        assert_eq!(
-            client.calls.load(Ordering::SeqCst),
-            calls,
-            "{agent_type}, {reason}"
-        );
+        assert_eq!(client.calls.load(Ordering::SeqCst), calls, "{case}");
     }
 }
 

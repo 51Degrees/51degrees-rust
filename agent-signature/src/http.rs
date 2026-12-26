@@ -89,10 +89,31 @@ impl HttpResponse {
     }
 }
 
-/// The start of the reason a fetch fails with where the built-in client
-/// could not start its host name lookup. Such a fetch says nothing of the
-/// address, so its failure isn't remembered.
-pub(crate) const LOOKUP_NOT_STARTED: &str = "the host name lookup could not start";
+/// Why a request got no response. Its module is private, so only this crate
+/// can say that a fetch was not started.
+#[derive(Debug, Clone)]
+pub struct HttpFailure {
+    /// The readable reason.
+    pub reason: String,
+    /// Whether the client could not start the host name lookup, so nothing
+    /// was asked of the address and its failure isn't remembered.
+    pub not_started: bool,
+}
+
+impl From<String> for HttpFailure {
+    fn from(reason: String) -> Self {
+        HttpFailure {
+            reason,
+            not_started: false,
+        }
+    }
+}
+
+impl From<&str> for HttpFailure {
+    fn from(reason: &str) -> Self {
+        reason.to_owned().into()
+    }
+}
 
 /// Sends the GET requests the element makes.
 ///
@@ -103,6 +124,13 @@ pub trait HttpClient: Send + Sync {
     /// whatever its status. Return `Err` with a readable reason only where
     /// no response was received, such as a connection failure or a timeout.
     fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String>;
+
+    /// Send `request` as [`HttpClient::get`] does, and say whether a failed
+    /// fetch was not started, which the built-in client knows.
+    #[doc(hidden)]
+    fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
+        self.get(request).map_err(HttpFailure::from)
+    }
 }
 
 #[cfg(feature = "reqwest-client")]
@@ -123,7 +151,7 @@ mod reqwest_client {
 
     use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-    use super::{HttpClient, HttpRequest, HttpResponse, LOOKUP_NOT_STARTED};
+    use super::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
     use crate::address::{is_refused, REFUSED_ADDRESS};
     use crate::constants::MAXIMUM_LOOKUPS_RUNNING;
     use crate::pending::{lock, Place};
@@ -183,6 +211,33 @@ mod reqwest_client {
         text
     }
 
+    type BoxedError = Box<dyn std::error::Error + Send + Sync>;
+
+    /// The error of a host name lookup that could not start, which holds the
+    /// reason.
+    #[derive(Debug)]
+    struct LookupNotStarted(String);
+
+    impl std::fmt::Display for LookupNotStarted {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "the host name lookup could not start: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for LookupNotStarted {}
+
+    /// Whether the error, or one under it, is a lookup that could not start.
+    fn is_not_started(error: &reqwest::Error) -> bool {
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            if cause.is::<LookupNotStarted>() {
+                return true;
+            }
+            source = cause.source();
+        }
+        false
+    }
+
     /// The system's own lookup of a host name.
     fn system_lookup(host: &str) -> std::io::Result<Vec<IpAddr>> {
         Ok((host, 0)
@@ -211,9 +266,7 @@ mod reqwest_client {
                 name.as_str().to_owned(),
             );
             Box::pin(async move {
-                let addresses = checked.await.map_err(
-                    |reason| -> Box<dyn std::error::Error + Send + Sync> { reason.into() },
-                )?;
+                let addresses = checked.await?;
                 let addrs: Addrs = Box::new(
                     addresses
                         .into_iter()
@@ -225,7 +278,7 @@ mod reqwest_client {
     }
 
     /// What a lookup on its own thread has found, and the task waiting on it.
-    type LookupState = (Option<Result<Vec<IpAddr>, String>>, Option<Waker>);
+    type LookupState = (Option<Result<Vec<IpAddr>, BoxedError>>, Option<Waker>);
 
     /// The checked addresses of a host, looked up on a thread of its own and
     /// given to the task that waits on them.
@@ -239,24 +292,24 @@ mod reqwest_client {
         fn start(lookup: Arc<Lookup>, running: &Arc<AtomicUsize>, host: String) -> Self {
             let state: Arc<Mutex<LookupState>> = Arc::new(Mutex::new((None, None)));
             let Some(place) = Place::claim(running, MAXIMUM_LOOKUPS_RUNNING) else {
-                lock(&state).0 = Some(Err(format!(
-                    "{LOOKUP_NOT_STARTED}: {MAXIMUM_LOOKUPS_RUNNING} lookups were already running"
-                )));
+                let reason = format!("{MAXIMUM_LOOKUPS_RUNNING} lookups were already running");
+                lock(&state).0 = Some(Err(LookupNotStarted(reason).into()));
                 return CheckedLookup { state };
             };
             let lookup_thread = LookupThread {
                 state: Arc::clone(&state),
-                found: Err("the host name lookup did not complete".to_owned()),
+                found: Err("the host name lookup did not complete".into()),
                 _place: place,
             };
             let spawned = std::thread::Builder::new()
                 .name("fiftyone-agent-signature-lookup".to_owned())
                 .spawn(move || {
                     let mut lookup_thread = lookup_thread;
-                    lookup_thread.found = checked_addresses(&*lookup, &host);
+                    lookup_thread.found =
+                        checked_addresses(&*lookup, &host).map_err(BoxedError::from);
                 });
             if let Err(error) = spawned {
-                lock(&state).0 = Some(Err(format!("{LOOKUP_NOT_STARTED}: {error}")));
+                lock(&state).0 = Some(Err(LookupNotStarted(error.to_string()).into()));
             }
             CheckedLookup { state }
         }
@@ -268,7 +321,7 @@ mod reqwest_client {
     struct LookupThread {
         state: Arc<Mutex<LookupState>>,
         /// What the lookup found, being an error until it returns.
-        found: Result<Vec<IpAddr>, String>,
+        found: Result<Vec<IpAddr>, BoxedError>,
         _place: Place,
     }
 
@@ -287,7 +340,7 @@ mod reqwest_client {
     }
 
     impl Future for CheckedLookup {
-        type Output = Result<Vec<IpAddr>, String>;
+        type Output = Result<Vec<IpAddr>, BoxedError>;
 
         fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
             let mut state = lock(&self.state);
@@ -325,6 +378,11 @@ mod reqwest_client {
 
     impl HttpClient for ReqwestClient {
         fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+            self.get_or_failure(request)
+                .map_err(|failure| failure.reason)
+        }
+
+        fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
             let response = self
                 .client
                 .get(request.url)
@@ -332,7 +390,10 @@ mod reqwest_client {
                 .header(reqwest::header::USER_AGENT, request.user_agent)
                 .timeout(request.timeout)
                 .send()
-                .map_err(|error| describe(&error))?;
+                .map_err(|error| HttpFailure {
+                    reason: describe(&error),
+                    not_started: is_not_started(&error),
+                })?;
             let status = response.status().as_u16();
             let url = response.url().to_string();
             let headers = response
@@ -553,10 +614,10 @@ mod tests {
         (client, started, open)
     }
 
-    /// The reason a fetch from the host fails with.
-    fn failure(client: &ReqwestClient, host: &str, timeout: Duration) -> String {
+    /// Why a fetch from the host fails.
+    fn failure(client: &ReqwestClient, host: &str, timeout: Duration) -> HttpFailure {
         client
-            .get(&HttpRequest {
+            .get_or_failure(&HttpRequest {
                 url: &format!("http://{host}:9/keys"),
                 accept: "application/json",
                 user_agent: "test",
@@ -593,19 +654,24 @@ mod tests {
             }
         }
         for _ in 0..10 {
-            let reason = failure(&client, "beyond.example", Duration::from_secs(30));
-            assert!(reason.contains(LOOKUP_NOT_STARTED), "{reason}");
+            let refused = failure(&client, "beyond.example", Duration::from_secs(30));
+            assert!(refused.not_started, "{refused:?}");
+            assert!(
+                refused.reason.contains("256 lookups were already running"),
+                "{refused:?}"
+            );
         }
         assert_eq!(started.load(Ordering::SeqCst), MAXIMUM_LOOKUPS_RUNNING);
 
         open.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let reason = failure(&client, "after.example", Duration::from_secs(30));
-            if reason.contains("the address may not be fetched") {
+            let failed = failure(&client, "after.example", Duration::from_secs(30));
+            if failed.reason.contains("the address may not be fetched") {
+                assert!(!failed.not_started, "{failed:?}");
                 break;
             }
-            assert!(Instant::now() < deadline, "{reason}");
+            assert!(Instant::now() < deadline, "{failed:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -616,10 +682,12 @@ mod tests {
     fn a_lookup_that_panics_fails_its_fetch() {
         let lookup: Arc<Lookup> = Arc::new(|_: &str| panic!("the lookup panicked, as intended"));
         let client = ReqwestClient::with_lookup(lookup).unwrap();
-        let reason = failure(&client, "agent.example", Duration::from_secs(10));
+        let failed = failure(&client, "agent.example", Duration::from_secs(10));
         assert!(
-            reason.contains("the host name lookup did not complete"),
-            "{reason}"
+            failed
+                .reason
+                .contains("the host name lookup did not complete"),
+            "{failed:?}"
         );
     }
 }
