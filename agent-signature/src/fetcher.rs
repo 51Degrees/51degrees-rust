@@ -156,7 +156,10 @@ impl Fetcher {
     /// gives a failed entry for anything that goes wrong.
     pub(crate) fn fetch(&self, url: &str, agent_type: &str, deadline: Instant) -> DirectoryEntry {
         if !is_safe_url(url) {
-            return self.failed(url, "the address may not be fetched");
+            return self.failed(
+                url,
+                HttpFailure::not_tried("the address may not be fetched"),
+            );
         }
         if agent_type == AGENT_TYPE_CIMD {
             return self.fetch_card_and_keys(url, deadline);
@@ -172,7 +175,10 @@ impl Fetcher {
                 self.report_millisecond_times(url, &directory);
                 DirectoryEntry::succeeded(directory, None, (self.clock)(), None)
             }
-            None => self.failed(url, "the directory could not be read"),
+            None => self.failed(
+                url,
+                HttpFailure::not_tried("the directory could not be read"),
+            ),
         }
     }
 
@@ -251,7 +257,7 @@ impl Fetcher {
         if !is_safe_url(&jwks_uri) {
             return self.failed(
                 url,
-                "the agent card names an address that may not be fetched",
+                HttpFailure::not_tried("the agent card names an address that may not be fetched"),
             );
         }
         self.fetch_directory(&jwks_uri, AGENT_TYPE_JWKS_URI, Some(card), deadline)
@@ -351,6 +357,7 @@ impl Fetcher {
         let HttpFailure {
             reason,
             not_started,
+            ..
         } = failure;
         let fetched_at = if not_started {
             DateTime::<Utc>::MIN_UTC
@@ -360,9 +367,10 @@ impl Fetcher {
         DirectoryEntry::failed(fetched_at, reason)
     }
 
-    /// The level a failure is logged at. The first for each address is a
-    /// warning, for as many addresses as are remembered, and every other is
-    /// debug, so the number of warnings is bounded.
+    /// The level a failure is logged at. The first failure of a fetch that was
+    /// tried is a warning for each address, for as many addresses as are
+    /// remembered, and every other is debug, so the number of warnings is
+    /// bounded. An address nothing was asked of is not remembered.
     fn failure_level(&self, url: &str, failure: &HttpFailure) -> log::Level {
         let level = failure.level();
         if level == log::Level::Warn && !remember_once(&self.failures_logged, url) {

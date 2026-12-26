@@ -525,6 +525,7 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
         Err(HttpFailure {
             reason: words.to_owned(),
             not_started,
+            not_tried: false,
         })
     };
     let answered = Ok(HttpResponse {
@@ -631,6 +632,7 @@ fn a_fetch_whose_lookup_could_not_start_is_logged_at_debug_level() {
             let fetcher = answering_fetcher(Err(HttpFailure {
                 reason: "failed".to_owned(),
                 not_started,
+                not_tried: false,
             }));
             let deadline = Instant::now() + Duration::from_secs(30);
             let messages = logged(|| {
@@ -709,6 +711,82 @@ fn an_address_is_escaped_where_it_is_logged() {
     let expected = r"'https://10.0.0.1/x\x27 could not be read. FAKE\x0a\\' could not";
     assert_eq!(messages.len(), 1, "{messages:?}");
     assert!(messages[0].1.contains(expected), "{messages:?}");
+}
+
+/// A client that fails every request, and says of a host named `refused` that
+/// its address may not be fetched and of one named `busy` that its lookup
+/// could not start.
+struct Failing;
+
+impl HttpClient for Failing {
+    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        self.get_or_failure(request)
+            .map_err(|failure| failure.reason)
+    }
+
+    fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
+        Err(HttpFailure {
+            reason: "failed".to_owned(),
+            not_started: request.url.contains("//busy"),
+            not_tried: request.url.contains("//refused"),
+        })
+    }
+}
+
+/// An address nothing is asked of is logged at debug level and takes none of
+/// the places, so after more of them than there are places a fetch that is
+/// tried and fails is still a warning.
+#[test]
+fn an_address_that_is_not_fetched_takes_no_warning() {
+    for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, AGENT_TYPE_CIMD] {
+        let fetcher = Fetcher::new(Arc::new(Failing), Arc::new(Utc::now), 1024);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let addresses: [fn(usize) -> String; 5] = [
+            |i| format!("https://10.0.{}.{}/", i / 256, i % 256),
+            |i| format!("http://a{i}.test/"),
+            |i| format!("https://user@a{i}.test/"),
+            |i| format!("https://refused{i}.test/"),
+            |i| format!("https://busy{i}.test/"),
+        ];
+        for address in addresses {
+            let messages = logged(|| {
+                for i in 0..MAXIMUM_LOGGED_KEYS + 1 {
+                    fetcher.fetch(&address(i), agent_type, deadline);
+                }
+            });
+            assert_eq!(messages.len(), MAXIMUM_LOGGED_KEYS + 1);
+            for (level, message) in messages {
+                assert_eq!(level, log::Level::Debug, "{message}");
+            }
+        }
+        let tried = logged(|| {
+            fetcher.fetch("https://down.test/", agent_type, deadline);
+        });
+        assert_eq!(tried.len(), 1, "{tried:?}");
+        assert_eq!(tried[0].0, log::Level::Warn, "{tried:?}");
+    }
+}
+
+/// An inline directory that can't be read, and an agent card that names keys
+/// at an address that may not be fetched, are logged at debug level.
+#[test]
+fn keys_that_are_not_fetched_give_no_warning() {
+    let url = "https://card.test/";
+    let fetcher = answering_fetcher(Ok(HttpResponse {
+        status: 200,
+        url: url.to_owned(),
+        headers: vec![("Content-Type".to_owned(), JSON_MEDIA_TYPE.to_owned())],
+        body: br#"{"client_id":"https://card.test/","jwks_uri":"https://10.0.0.1/keys"}"#.to_vec(),
+    }));
+    let messages = logged(|| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        fetcher.read_inline("data:,x", b"x");
+        fetcher.fetch(url, AGENT_TYPE_CIMD, deadline);
+    });
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    for (level, message) in messages {
+        assert_eq!(level, log::Level::Debug, "{message}");
+    }
 }
 
 /// The check at start up logs its own result and nothing else, and a request
@@ -973,6 +1051,7 @@ fn a_registry_or_card_whose_lookup_could_not_start_is_not_read_again() {
                 vec![HttpFailure {
                     reason: "refused".to_owned(),
                     not_started: true,
+                    not_tried: false,
                 }],
             )])),
             calls: Mutex::new(HashMap::new()),

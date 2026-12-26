@@ -156,6 +156,11 @@ so it must apply the same rule when it connects, or send the fetches through a
 proxy that does. A document that arrives from any address other than the one
 asked for is refused.
 
+A warning is logged once for each address whose fetch was tried and failed, for
+up to 1,000 addresses. An address the element does not fetch is logged at debug
+level, except that a name a client of your own refuses is logged as a warning,
+because the element cannot tell why that client failed.
+
 Where registries of agent cards are configured, each must be HTTPS with no
 user information, and they are read once for the life of the element. A
 registry or card that cannot be fetched at that read, for any reason, is not

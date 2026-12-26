@@ -100,14 +100,25 @@ pub struct HttpFailure {
     /// Whether the client could not start the host name lookup, so nothing
     /// was asked of the address and its failure isn't remembered.
     pub not_started: bool,
+    /// Whether the address is one the element doesn't fetch, or holds its
+    /// keys itself, so nothing was asked of it.
+    pub not_tried: bool,
 }
 
 impl HttpFailure {
-    /// The level the failure is logged at. One that was not started can come
-    /// with every request while the limit is reached, so it is debug, as a
-    /// fetch refused at its own limit is.
+    /// The failure of an address nothing was asked of.
+    pub(crate) fn not_tried(reason: &str) -> Self {
+        HttpFailure {
+            not_tried: true,
+            ..reason.into()
+        }
+    }
+
+    /// The level the failure is logged at. Only a fetch that was tried is a
+    /// warning. One that was not can come with every request, so it is debug,
+    /// as a fetch refused at its own limit is.
     pub(crate) fn level(&self) -> log::Level {
-        if self.not_started {
+        if self.not_started || self.not_tried {
             log::Level::Debug
         } else {
             log::Level::Warn
@@ -120,6 +131,7 @@ impl From<String> for HttpFailure {
         HttpFailure {
             reason,
             not_started: false,
+            not_tried: false,
         }
     }
 }
@@ -255,11 +267,23 @@ mod reqwest_client {
 
     impl std::error::Error for LookupNotStarted {}
 
-    /// Whether the error, or one under it, is a lookup that could not start.
-    fn is_not_started(error: &reqwest::Error) -> bool {
+    /// The error of a host name with no address that may be fetched.
+    #[derive(Debug)]
+    struct AddressRefused;
+
+    impl std::fmt::Display for AddressRefused {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(REFUSED_ADDRESS)
+        }
+    }
+
+    impl std::error::Error for AddressRefused {}
+
+    /// Whether an error under this one is an `E`.
+    fn is_caused_by<E: std::error::Error + 'static>(error: &reqwest::Error) -> bool {
         let mut source = std::error::Error::source(error);
         while let Some(cause) = source {
-            if cause.is::<LookupNotStarted>() {
+            if cause.is::<E>() {
                 return true;
             }
             source = cause.source();
@@ -347,7 +371,7 @@ mod reqwest_client {
             };
             let started = start_thread(Box::new(move || {
                 let mut lookup_thread = lookup_thread;
-                lookup_thread.found = checked_addresses(&*lookup, &host).map_err(BoxedError::from);
+                lookup_thread.found = checked_addresses(&*lookup, &host);
             }));
             if let Err(error) = started {
                 // The guard went with the work and gave the place back. This
@@ -402,10 +426,13 @@ mod reqwest_client {
     /// hosts file, is checked and connected to as the IPv4 address. Gives
     /// the refused address reason where none passes, and a reason of its own
     /// where the lookup finds no address at all.
-    pub(crate) fn checked_addresses(lookup: &Lookup, host: &str) -> Result<Vec<IpAddr>, String> {
-        let found = lookup(host).map_err(|error| error.to_string())?;
+    pub(crate) fn checked_addresses(
+        lookup: &Lookup,
+        host: &str,
+    ) -> Result<Vec<IpAddr>, BoxedError> {
+        let found = lookup(host)?;
         if found.is_empty() {
-            return Err("the host name has no address".to_owned());
+            return Err("the host name has no address".into());
         }
         let passed: Vec<IpAddr> = found
             .into_iter()
@@ -413,7 +440,7 @@ mod reqwest_client {
             .filter(|address| !is_refused(*address))
             .collect();
         if passed.is_empty() {
-            Err(REFUSED_ADDRESS.to_owned())
+            Err(AddressRefused.into())
         } else {
             Ok(passed)
         }
@@ -435,7 +462,8 @@ mod reqwest_client {
                 .send()
                 .map_err(|error| HttpFailure {
                     reason: describe(&error),
-                    not_started: is_not_started(&error),
+                    not_started: is_caused_by::<LookupNotStarted>(&error),
+                    not_tried: is_caused_by::<AddressRefused>(&error),
                 })?;
             let status = response.status().as_u16();
             let url = response.url().to_string();
@@ -484,6 +512,11 @@ mod tests {
             .collect()
     }
 
+    /// The checked addresses, or the reason there is none.
+    fn checked(lookup: &Lookup, host: &str) -> Result<Vec<IpAddr>, String> {
+        checked_addresses(lookup, host).map_err(|error| error.to_string())
+    }
+
     fn fixed(list: &'static [&'static str]) -> impl Fn(&str) -> std::io::Result<Vec<IpAddr>> {
         move |_| Ok(addresses(list))
     }
@@ -501,7 +534,7 @@ mod tests {
         ] {
             let lookup = move |_: &str| Ok(addresses(list));
             assert_eq!(
-                checked_addresses(&lookup, "agent.example"),
+                checked(&lookup, "agent.example"),
                 Err("the address may not be fetched".to_owned()),
                 "{list:?}"
             );
@@ -513,12 +546,12 @@ mod tests {
     #[test]
     fn a_name_with_no_address_gives_its_own_reason() {
         assert_eq!(
-            checked_addresses(&fixed(&[]), "agent.example"),
+            checked(&fixed(&[]), "agent.example"),
             Err("the host name has no address".to_owned())
         );
         let failing = |_: &str| Err(std::io::Error::other("the lookup failed"));
         assert_eq!(
-            checked_addresses(&failing, "agent.example"),
+            checked(&failing, "agent.example"),
             Err("the lookup failed".to_owned())
         );
     }
@@ -528,14 +561,14 @@ mod tests {
     #[test]
     fn only_the_addresses_that_pass_are_given() {
         assert_eq!(
-            checked_addresses(
+            checked(
                 &fixed(&["127.0.0.1", "8.8.8.8", "10.0.0.1", "1.1.1.1"]),
                 "agent.example"
             ),
             Ok(addresses(&["8.8.8.8", "1.1.1.1"]))
         );
         assert_eq!(
-            checked_addresses(&fixed(&["::ffff:8.8.8.8"]), "agent.example"),
+            checked(&fixed(&["::ffff:8.8.8.8"]), "agent.example"),
             Ok(addresses(&["8.8.8.8"]))
         );
     }
@@ -585,6 +618,18 @@ mod tests {
         assert_eq!(direct.map(|response| response.status), Ok(200));
         answered.join().unwrap();
         assert_eq!(lookups.load(Ordering::SeqCst), 1);
+    }
+
+    /// The built-in client says a name was not tried where none of its
+    /// addresses may be fetched, and only then.
+    #[test]
+    fn a_name_with_only_refused_addresses_is_not_tried() {
+        for (list, not_tried) in [(&["10.0.0.1"] as &[&str], true), (&[], false)] {
+            let client = ReqwestClient::with_lookup(Arc::new(fixed(list))).unwrap();
+            let failed = failure(&client, "agent.example", Duration::from_secs(5));
+            assert_eq!(failed.not_tried, not_tried, "{failed:?}");
+            assert!(!failed.not_started, "{failed:?}");
+        }
     }
 
     /// A header sent twice keeps both lines where one isn't ASCII, as one
