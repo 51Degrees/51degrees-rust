@@ -76,15 +76,28 @@ Describe 'Start-ToFiles' {
 
     It 'gives the process of the program, so that stopping it stops the program' {
         $program = New-Program 'waits' 'ping -n 60 127.0.0.1 >nul' 'echo $$; exec sleep 60'
+        Remove-Item $Out -ErrorAction SilentlyContinue
 
         $process = Start-ToFiles -FilePath $program -Output $Out -Errors $Err
-        Start-Sleep -Milliseconds 500
-        $process.HasExited | Should -BeFalse
         if (-not $IsWindows) {
+            # The program prints its own process ID when it has started.
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            while (-not (Get-Content $Out -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 100
+            }
             [int](Get-Content $Out) | Should -Be $process.Id
         }
+        $process.HasExited | Should -BeFalse
         $process.Kill($true)
         $process.WaitForExit(30000) | Should -BeTrue
+    }
+
+    It 'gives an exit code and the reason when the program is not there' -Skip:$IsWindows {
+        $process = Start-ToFiles -FilePath (Join-Path $Root 'missing') -Output $Out -Errors $Err
+        $process.WaitForExit(30000) | Should -BeTrue
+
+        $process.ExitCode | Should -Be 127
+        Get-Content -Raw $Err | Should -Match 'missing'
     }
 
     # The caller runs in its own PowerShell here, because a late write used to

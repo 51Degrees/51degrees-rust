@@ -139,8 +139,9 @@ foreach ($browser in $browsers) {
         $ready = $false
         while (-not $ready) {
             if ($process.HasExited) {
+                $reason = (Get-Content "$logs.err.txt" -TotalCount 5 -ErrorAction SilentlyContinue) -join " "
                 throw "The $($browser.Name) driver exited with code " +
-                    "$($process.ExitCode) before it was ready."
+                    "$($process.ExitCode) before it was ready. $reason"
             }
             if ([DateTime]::UtcNow -gt $deadline) {
                 throw "The $($browser.Name) driver was not ready within " +

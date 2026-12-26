@@ -10,7 +10,11 @@
 # ended, as a browser's own processes can, that copy fails on a closed file
 # and ends PowerShell. There a shell points the output at the files and then
 # becomes the program, so nothing is copied and the process is the program's
-# own.
+# own. A program that cannot be started there exits with code 126 or 127, with
+# the reason in the error file, where Start-Process on Windows throws.
+#
+# Give full paths, as a relative one is taken from the working directory on
+# Linux and macOS. On Windows an argument with a space in it is split.
 function Start-ToFiles {
     param(
         [Parameter(Mandatory)][string]$FilePath,
