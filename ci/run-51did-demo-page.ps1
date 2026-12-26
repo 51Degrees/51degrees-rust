@@ -26,6 +26,7 @@ param(
     [int]$Port = 5100
 )
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "start-to-files.ps1")
 
 $ResourceKeyName = "_51DEGREES_RESOURCE_KEY_51DID"
 $LicenseKeyName = "_51DEGREES_LICENSE_KEY_51DID"
@@ -66,9 +67,9 @@ $stdout = Join-Path $logs "demo.out.txt"
 $stderr = Join-Path $logs "demo.err.txt"
 $url = "http://127.0.0.1:$Port"
 
-$demo = Start-Process -FilePath $Exe -PassThru -NoNewWindow `
+$demo = Start-ToFiles -FilePath $Exe `
     -Environment (Get-DemoEnvironment $resourceKey $licenseKey $Port) `
-    -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    -Output $stdout -Errors $stderr
 try {
     $deadline = [DateTime]::UtcNow.AddMinutes(2)
     while ($true) {
