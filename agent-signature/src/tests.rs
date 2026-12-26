@@ -872,25 +872,46 @@ fn keys_that_are_not_fetched_give_no_warning() {
     }
 }
 
-/// A card a registry lists is read once, so its failure is a warning whatever
-/// the cause, and it takes none of the places the other addresses have.
+/// A card a registry lists is warned of once an hour where its fetch was
+/// tried, up to a limit of its own, so neither it nor the same card named by a
+/// request uses up the other's warning.
 #[test]
-fn a_registry_card_that_cannot_be_read_is_always_a_warning() {
-    let fetcher = Fetcher::new(Arc::new(Failing), Arc::new(Utc::now), 1024);
+fn a_registry_card_is_warned_of_up_to_a_limit_of_its_own() {
+    use log::Level::{Debug, Warn};
+    let running = Arc::new(AtomicU64::new(0));
+    let fetcher =
+        Fetcher::new(Arc::new(Failing), Arc::new(Utc::now), 1024).with_timer(timer(&running));
     let deadline = Instant::now() + Duration::from_secs(60);
-    let messages = logged(|| {
-        for i in 0..MAXIMUM_LOGGED_KEYS {
-            fetcher.fetch_card(&format!("https://down{i}.test/"), deadline);
-        }
-        for host in ["down0", "refused", "busy"] {
-            fetcher.fetch_card(&format!("https://{host}.test/"), deadline);
-        }
-        fetcher.fetch("https://down.test/", AGENT_TYPE_DIRECTORY, deadline);
-    });
-    assert_eq!(messages.len(), MAXIMUM_LOGGED_KEYS + 4);
-    for (level, message) in messages {
-        assert_eq!(level, log::Level::Warn, "{message}");
+    let level = |run: &dyn Fn()| {
+        let messages = logged(run);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        messages[0].0
+    };
+    let listed = |url: &str| {
+        level(&|| {
+            fetcher.fetch_card(url, deadline);
+        })
+    };
+    let named = |url: &str| {
+        level(&|| {
+            fetcher.fetch(url, AGENT_TYPE_CIMD, deadline);
+        })
+    };
+    for i in 0..MAXIMUM_LOGGED_KEYS {
+        assert_eq!(listed(&format!("https://refused{i}.test/")), Debug);
+        assert_eq!(listed(&format!("https://busy{i}.test/")), Debug);
     }
+    for i in 0..MAXIMUM_LOGGED_KEYS {
+        assert_eq!(listed(&format!("https://a{i}.test/")), Warn);
+    }
+    assert_eq!(listed("https://a0.test/"), Debug);
+    assert_eq!(listed("https://b.test/"), Debug);
+    assert_eq!(named("https://a0.test/"), Warn);
+    assert_eq!(named("https://b.test/"), Warn);
+    running.fetch_add(WARNINGS_RESET_MINUTES * 60, Ordering::SeqCst);
+    assert_eq!(named("https://a0.test/"), Warn);
+    assert_eq!(listed("https://a0.test/"), Warn);
+    assert_eq!(listed("https://a0.test/"), Debug);
 }
 
 /// The check at start up logs its own result and nothing else, and a request

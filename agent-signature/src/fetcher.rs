@@ -111,6 +111,8 @@ pub(crate) struct Fetcher {
     /// The documents whose failure was written as a warning, each as its
     /// `document_key`.
     failures_logged: Mutex<LoggedKeys>,
+    /// The same for the agent cards that registries list.
+    card_failures_logged: Mutex<LoggedKeys>,
     /// Whether a directory that could not be read is logged here.
     logs_failures: bool,
 }
@@ -131,6 +133,7 @@ impl Fetcher {
             ),
             max_response_bytes,
             failures_logged: Mutex::default(),
+            card_failures_logged: Mutex::default(),
             logs_failures: true,
         }
     }
@@ -151,6 +154,7 @@ impl Fetcher {
             user_agent: self.user_agent.clone(),
             max_response_bytes: self.max_response_bytes,
             failures_logged: Mutex::default(),
+            card_failures_logged: Mutex::default(),
             logs_failures: false,
         }
     }
@@ -194,12 +198,13 @@ impl Fetcher {
     }
 
     /// Fetch an agent card a registry lists, or `None` where it cannot be
-    /// read. Each is read once for the life of the element, so a failure is
-    /// always a warning, and it takes no place among the addresses warned of.
+    /// read. Its failure is logged as any other, but counted apart, so it
+    /// never stands for that of the same card named by a request.
     pub(crate) fn fetch_card(&self, url: &str, deadline: Instant) -> Option<AgentCard> {
         self.read_card(url, deadline)
             .map_err(|failure| {
-                log::warn!(
+                log::log!(
+                    self.failure_level(&self.card_failures_logged, url, AGENT_TYPE_CIMD, &failure),
                     "The agent card at '{}' could not be read because {}. The signature status \
                      is unaffected.",
                     loggable(url),
@@ -370,7 +375,7 @@ impl Fetcher {
         let failure = failure.into();
         if self.logs_failures {
             log::log!(
-                self.failure_level(url, agent_type, &failure),
+                self.failure_level(&self.failures_logged, url, agent_type, &failure),
                 "The key directory at '{}' could not be read because {}. The request reports \
                  the Unverified status, which is not evidence against the agent.",
                 loggable(url),
@@ -391,15 +396,20 @@ impl Fetcher {
     }
 
     /// The level a failure is logged at. The first failure of a fetch that was
-    /// tried is a warning for each address and type, for as many as are
-    /// remembered, and every other is debug, so the number of warnings in each
+    /// tried is a warning for each address and type, for as many as `logged`
+    /// remembers, and every other is debug, so the number of warnings in each
     /// `WARNINGS_RESET_MINUTES` is bounded. An address nothing was
     /// asked of is not remembered.
-    fn failure_level(&self, url: &str, agent_type: &str, failure: &HttpFailure) -> log::Level {
+    fn failure_level(
+        &self,
+        logged: &Mutex<LoggedKeys>,
+        url: &str,
+        agent_type: &str,
+        failure: &HttpFailure,
+    ) -> log::Level {
         let level = failure.level();
         let key = document_key(url, agent_type);
-        if level == log::Level::Warn && !remember_once(&self.failures_logged, &key, (self.timer)())
-        {
+        if level == log::Level::Warn && !remember_once(logged, &key, (self.timer)()) {
             return log::Level::Debug;
         }
         level

@@ -176,10 +176,11 @@ fetch was tried and failed, for up to 1,000 of them an hour. An address the
 element does not fetch is logged at debug level, except that a name a client of
 your own refuses is logged as a warning, because the element cannot tell why
 that client failed. A client that never returns is not stopped, and each hour's
-first Timeout for that directory is logged as a warning. A card listed in a
-registry is read once, so its failure is always a warning. The warning of a
-shared secret, once an hour for each key id, and the one of a first Timeout,
-once an hour for each directory, have the same limit.
+first Timeout for that directory is logged as a warning. The cards that
+registries list are held to the same rule and limit, counted apart from the
+cards that requests name. The warning of a shared secret, once an hour for each
+key id, and the one of a first Timeout, once an hour for each directory, have
+the same limit.
 
 Where registries of agent cards are configured, each must be HTTPS with no
 user information, and they are read once for the life of the element. A
