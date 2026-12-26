@@ -27,7 +27,7 @@
 
 use fiftyone_agent_signature_test_helpers as common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use fiftyone_agent_signature::constants::*;
@@ -531,10 +531,47 @@ fn a_pipeline_with_no_device_detection_still_runs_the_element() {
     );
 }
 
+/// Keeps the messages written about the device data while the tests run.
+struct Recorder;
+
+fn messages() -> &'static Mutex<Vec<(log::Level, String)>> {
+    static MESSAGES: OnceLock<Mutex<Vec<(log::Level, String)>>> = OnceLock::new();
+    MESSAGES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+impl log::Log for Recorder {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        messages()
+            .lock()
+            .unwrap()
+            .push((record.level(), record.args().to_string()));
+    }
+
+    fn flush(&self) {}
+}
+
+/// The number of messages written so far at `level` that hold `text`.
+fn written(level: log::Level, text: &str) -> usize {
+    messages()
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, message)| *at == level && message.contains(text))
+        .count()
+}
+
 /// A signed request through each layout that puts the element or device
 /// detection in a parallel group. Processing gives no error, the element
 /// still gives its own properties, and IsCrawler is true only where device
-/// detection's data was added before the element and outside its group.
+/// detection's data was added before the element and the element is in no
+/// group. The build warns of every other layout, and processing writes the
+/// one debug message, where the data was added before the element's group.
+/// No other test here builds a pipeline with a group, so none writes these
+/// messages.
 #[test]
 fn a_signed_request_in_each_group_layout_gives_no_error() {
     fn device() -> Arc<dyn FlowElement> {
@@ -558,6 +595,9 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
                 .expect("the element"),
         )
     }
+    static RECORDER: Recorder = Recorder;
+    let _ = log::set_logger(&RECORDER);
+    log::set_max_level(log::LevelFilter::Debug);
     let layouts: [(&str, Arc<Pipeline>, bool); 5] = [
         (
             "device detection, then the element in a group",
@@ -604,6 +644,16 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
             true,
         ),
     ];
+    assert_eq!(
+        written(log::Level::Warn, "member of a parallel group"),
+        2,
+        "the first two layouts"
+    );
+    assert_eq!(
+        written(log::Level::Warn, "comes after it"),
+        2,
+        "the next two layouts"
+    );
     let evidence = signed(&Signer::default().sign(), &REQUEST_LINE);
     for (layout, pipeline, set) in layouts {
         let mut builder = Evidence::builder().add("header.user-agent", DESKTOP_CHROME);
@@ -625,6 +675,12 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
                 .expect("IsCrawler has a value"),
             PropertyValue::Bool(set),
             "{layout}: IsCrawler"
+        );
+        // The first layout writes the message, and no later one adds to it.
+        assert_eq!(
+            written(log::Level::Debug, "IsCrawler was not set"),
+            1,
+            "{layout}: the debug messages so far"
         );
     }
 }

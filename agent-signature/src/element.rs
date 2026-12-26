@@ -782,7 +782,11 @@ impl FlowElement for AgentSignatureElement {
         // was added before this element, nothing is set. A member of a
         // parallel group writes only its own element data, so there the
         // value is not set either, and the request still gets this
-        // element's own properties.
+        // element's own properties. Neither error set_value gives, being
+        // that the data was added before this element's group or that this
+        // element doesn't share it, leaves the element, and each is written
+        // at debug level. The build has already written one warning for an
+        // element in a group with device detection in the pipeline.
         if web_bot_auth {
             if let Err(error) = data.set_value(DEVICE_DATA_KEY, DEVICE_IS_CRAWLER, true) {
                 log::debug!("IsCrawler was not set in the device data: {error}");
