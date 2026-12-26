@@ -26,7 +26,7 @@
 use fiftyone_device_detection_sys as sys;
 use fiftyone_pipeline_core::Result;
 
-use super::{metadata_read_failed, Manager};
+use super::{metadata_read_failed, HeldDataSet, Manager};
 
 /// One profile a data file holds, which is one set of values for the
 /// properties of one component, such as a single crawler or a single model of
@@ -50,37 +50,42 @@ impl Manager {
     /// A profile that cannot be read is an error rather than left out, as the
     /// C++ code the other SDKs call raises one.
     pub fn data_file_profiles(&self) -> Result<Vec<DataFileProfile>> {
-        // Safety: the manager is initialized for the lifetime of `self`.
-        let count = unsafe { sys::fiftyoneDegreesShimHashGetProfileCount(self.as_ptr()) };
+        let Some(data_set) = HeldDataSet::of(self) else {
+            return Ok(Vec::new());
+        };
+        // Safety: the data set is held until `data_set` drops.
+        let count = unsafe { sys::fiftyoneDegreesHashGetProfileCount(data_set.0) };
         let mut profiles = Vec::with_capacity(count as usize);
         for index in 0..count {
-            let profile = self
-                .read_profile(index)
+            let profile = read_profile(&data_set, index)
                 .ok_or_else(|| metadata_read_failed(&format!("profile {index}")))?;
             profiles.push(profile);
         }
         Ok(profiles)
     }
+}
 
-    /// The profile at `index` among the data file's profiles, or [`None`]
-    /// when the index is out of range or the profile cannot be read.
-    fn read_profile(&self, index: u32) -> Option<DataFileProfile> {
-        let mut profile_id = 0u32;
-        let mut component_id = 0u8;
-        // Safety: both output pointers are writable locals.
-        let read = unsafe {
-            sys::fiftyoneDegreesShimHashGetProfile(
-                self.as_ptr(),
-                index,
-                &mut profile_id,
-                &mut component_id,
-            )
-        };
-        (read != 0).then_some(DataFileProfile {
-            profile_id,
-            component_id,
-        })
-    }
+/// The profile at `index` among the profiles of `data_set`, or [`None`] when
+/// the index is out of range or the profile cannot be read.
+fn read_profile(data_set: &HeldDataSet, index: u32) -> Option<DataFileProfile> {
+    let mut profile_id = 0u32;
+    let mut component_id = 0u8;
+    let mut exception = sys::Exception::cleared();
+    // Safety: the data set is held by the caller, and both output pointers
+    // and the exception are writable locals.
+    let read = unsafe {
+        sys::fiftyoneDegreesHashGetProfile(
+            data_set.0,
+            index,
+            &mut profile_id,
+            &mut component_id,
+            &mut exception,
+        )
+    };
+    (read && exception.is_okay()).then_some(DataFileProfile {
+        profile_id,
+        component_id,
+    })
 }
 
 #[cfg(test)]
@@ -157,19 +162,20 @@ mod tests {
     }
 
     #[test]
-    fn the_shim_reads_no_profile_past_the_end() {
+    fn no_profile_is_read_past_the_end() {
         let Some(path) = data_file() else {
-            eprintln!("no Hash data file found; skipping the profile shim");
+            eprintln!("no Hash data file found; skipping the profiles past the end");
             return;
         };
         for performance in METADATA_PROFILES {
             let name = performance.as_str();
             let manager = Manager::open(&path, performance).expect("data file loads");
-            // Safety: the manager is initialized for the lifetime of `manager`.
-            let count = unsafe { sys::fiftyoneDegreesShimHashGetProfileCount(manager.as_ptr()) };
-            assert!(manager.read_profile(count - 1).is_some(), "{name}");
+            let data_set = HeldDataSet::of(&manager).expect("the manager holds a data set");
+            // Safety: the data set is held until `data_set` drops.
+            let count = unsafe { sys::fiftyoneDegreesHashGetProfileCount(data_set.0) };
+            assert!(read_profile(&data_set, count - 1).is_some(), "{name}");
             for index in [count, u32::MAX] {
-                assert_eq!(manager.read_profile(index), None, "{name} {index}");
+                assert_eq!(read_profile(&data_set, index), None, "{name} {index}");
             }
         }
     }
