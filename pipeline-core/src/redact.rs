@@ -167,13 +167,27 @@ pub const HIDDEN: &str = "(hidden)";
 /// This is for a value no part of which may reach a message, being a License
 /// Key, a sealed Human Confidence result or its transaction, as
 /// [What a package never exposes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes)
-/// asks: "in whole or in part". Each secret is found as it is and in its
-/// percent-encoded form, the longest first, so a short one that is part of a
-/// longer one can't break it up before it's found. A secret that is only
-/// whitespace is ignored.
+/// asks: "in whole or in part". Each secret is found as [`leave_out`] finds it.
 ///
 /// The text comes back borrowed when there was nothing to hide or mask.
 pub fn hide_with<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, str> {
+    let mut current = leave_out(text, secrets);
+    if let Some(replaced) = redact_by_shape(&current) {
+        current = Cow::Owned(replaced);
+    }
+    current
+}
+
+/// Leave `secrets` out of `text` whole, writing [`HIDDEN`] in place of each,
+/// and leave everything else as it is.
+///
+/// Each secret is found as it is and in its percent-encoded form, in any
+/// letter case, the longest first, so a short one that is part of a longer one
+/// can't break it up before it's found. A secret that is only whitespace is
+/// ignored.
+///
+/// The text comes back borrowed when there was nothing to leave out.
+pub fn leave_out<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, str> {
     let mut current: Cow<'a, str> = Cow::Borrowed(text);
     let mut known: Vec<&str> = secrets
         .iter()
@@ -183,16 +197,25 @@ pub fn hide_with<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, str
     known.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
     for secret in known {
         for form in [secret.to_owned(), percent_encode(secret)] {
-            if current.contains(form.as_str()) {
-                current = Cow::Owned(current.replace(form.as_str(), HIDDEN));
+            // Changing the case of ASCII alone keeps every byte in its place,
+            // so a position in one text is the same position in the other.
+            let lower = current.to_ascii_lowercase();
+            let mut kept = String::new();
+            let mut from = 0;
+            for (at, found) in lower.match_indices(&form.to_ascii_lowercase()) {
+                kept.push_str(&current[from..at]);
+                kept.push_str(HIDDEN);
+                from = at + found.len();
+            }
+            if from > 0 {
+                kept.push_str(&current[from..]);
+                current = Cow::Owned(kept);
             }
         }
     }
-    if let Some(replaced) = redact_by_shape(&current) {
-        current = Cow::Owned(replaced);
-    }
     current
 }
+
 /// Mask every occurrence of `needle`, or return `None` when the needle is not
 /// there, so the caller can keep a borrowed value.
 fn mask_all(haystack: &str, needle: &str) -> Option<String> {
@@ -540,6 +563,15 @@ mod tests {
         );
         assert_eq!(out, "refused '(hidden)' and '(hidden)'");
         assert!(!out.contains("tial") && !out.contains("alue"));
+    }
+
+    #[test]
+    fn hide_with_finds_a_value_in_any_letter_case() {
+        let out = hide_with(
+            "É refused 'PLAIN-old-credential' and 'A%2fb%2Bc-Value', é",
+            &["plain-old-credential", "a/b+c-value"],
+        );
+        assert_eq!(out, "É refused '(hidden)' and '(hidden)', é");
     }
 
     #[test]
