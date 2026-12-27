@@ -27,11 +27,15 @@
 
 use std::collections::HashMap;
 use std::error::Error;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use fiftyone_pipeline_core::{
+    EvidenceKeyFilter, FlowData, FlowElement, Pipeline, PropertyMetaData, Result as CoreResult,
+};
 use fiftyone_pipeline_engines_fiftyone::{
-    ShareUsageConfig, UsageBatch, UsageRecord, UsageSink, UsageWriteError, UsageWriter,
+    ShareUsageConfig, ShareUsageElement, UsageBatch, UsageRecord, UsageSink, UsageWriteError,
+    UsageWriter,
 };
 
 /// More entries than any corpus holds, so every record waits in the queue
@@ -81,6 +85,49 @@ pub fn config() -> ShareUsageConfig {
         .included_query_string_parameters(Some([INCLUDED_QUERY_PARAMETER]))
         .ignore_flow_data_evidence_filter([(IGNORED_KEY, IGNORED_VALUE)])
         .build()
+}
+
+/// The second usage sharing element, which runs just before the last one. Both
+/// are elements of the pipeline, because each record names every element.
+pub struct CustomUsageSharing(ShareUsageElement);
+
+impl CustomUsageSharing {
+    /// Usage sharing with the settings of [`config`] into `capture`.
+    pub fn new(capture: Arc<CustomUsageCapture>) -> Self {
+        Self(ShareUsageElement::with_sink(config(), capture))
+    }
+}
+
+impl FlowElement for CustomUsageSharing {
+    fn process(&self, data: &mut FlowData) -> CoreResult<()> {
+        self.0.process(data)
+    }
+
+    fn data_key(&self) -> &str {
+        self.0.data_key()
+    }
+
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        self.0.evidence_key_filter()
+    }
+
+    fn properties(&self) -> &[PropertyMetaData] {
+        self.0.properties()
+    }
+
+    fn is_concurrent(&self) -> bool {
+        self.0.is_concurrent()
+    }
+
+    /// Only one element can be last. The one after this is usage sharing too,
+    /// which changes nothing in the flow data, so this shares all the same.
+    fn must_run_last(&self) -> bool {
+        false
+    }
+
+    fn add_pipeline(&self, pipeline: &Arc<Pipeline>) -> CoreResult<()> {
+        self.0.add_pipeline(pipeline)
+    }
 }
 
 /// Keeps each document usage sharing delivers.

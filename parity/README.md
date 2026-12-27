@@ -35,22 +35,24 @@ of the four group pipelines, `group`, `group-unsuppressed`, `in-sequence` and
 `in-sequence-unsuppressed`.
 
 1. The Sequence element.
-2. Usage sharing, twice, with the same settings on both sides. The first
-   element writes the record the built-in transport sends, and its documents
-   go to a handler in .NET and to a sink in the crates, inside the program,
-   so nothing is sent anywhere. The second writes an element before and after
-   each record and its own product and Flow Element names, through a
-   `ShareUsageBase` subclass in .NET and a sink in the crates
+2. On-premise Device Detection, HighPerformance profile.
+3. On-premise IP Intelligence, LowMemory profile.
+4. The JSON builder.
+5. The JavaScript builder, with minification off, because the two languages
+   use different minifiers.
+6. Usage sharing, twice, with the same settings on both sides, after every
+   other element. Only one element can be last in a pipeline of the crates, so
+   their program puts the other in an element of its own that may run before
+   it. The last element writes the record the built-in transport sends, and
+   its documents go to a handler in .NET and to a sink in the crates, inside
+   the program, so nothing is sent anywhere. The one before it writes an
+   element before and after each record and its own product and Flow Element
+   names, through a `ShareUsageBase` subclass in .NET and a sink in the crates
    ([#232](https://github.com/51Degrees/51degrees-rust/issues/232)). Both
    share every request, with a share percentage of 1 and a repeat evidence
    interval of 0, leave out the `Referer` header, share the `utm_source`
    query parameter beside those starting `51D_`, and share no request whose
    `header.x-health-check` is `true`.
-3. On-premise Device Detection, HighPerformance profile.
-4. On-premise IP Intelligence, LowMemory profile.
-5. The JSON builder.
-6. The JavaScript builder, with minification off, because the two languages
-   use different minifiers.
 
 The values pipeline has the Sequence element, the values element, the JSON
 builder and the JavaScript builder. The values element is part of each
@@ -207,11 +209,11 @@ The usage records are compared as text once the text of `DateSent`,
 `Version`, `Language`, `LanguageVersion`, `Platform` and each `FlowElement`
 is left out on both sides, because those hold the time the record was
 written or name the runtime. Only the values before the evidence entries are
-left out, and the second element's records keep their `FlowElement` names,
-which both sides must write the same. `ServerIP` is compared, because both
-programs run on the same machine and work it out from the machine's own
-name. The report shows how many characters come before the first that
-differs, then the text from shortly before it.
+left out, and the records of the element before the last one keep their
+`FlowElement` names, which both sides must write the same. `ServerIP` is
+compared, because both programs run on the same machine and work it out from
+the machine's own name. The report shows how many characters come
+before the first that differs, then the text from shortly before it.
 
 Each CDATA section is read as the same text with `&`, `<` and `>` written as
 entities before the records are compared. .NET writes each evidence value in
