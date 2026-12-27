@@ -357,8 +357,7 @@ async fn a_signed_request_over_http2_gives_the_same_answer_as_the_web_crate() {
 }
 
 /// A target in absolute form gives `@authority` and `@target-uri` its own
-/// authority, whatever the Host header says, and a Host that differs is not
-/// refused (RFC 9421 section 2.2.3 and RFC 9112 section 3.2.2).
+/// authority (RFC 9421 section 2.2.3 and RFC 9112 section 3.2.2).
 #[tokio::test(flavor = "multi_thread")]
 async fn an_absolute_target_gives_the_authority_whatever_the_host_header_says() {
     let web = web_pipeline();
