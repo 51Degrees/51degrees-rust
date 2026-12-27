@@ -116,7 +116,9 @@
 //!   9110 section 13.1.2 requires. Both come from [`serve_if_none_match`]
 //!   before processing, so the request is not processed, as the web
 //!   integration specification requires, and the answer is the same while
-//!   processing is failing.
+//!   processing is failing. There is no such answer while an element does not
+//!   know the evidence keys it accepts, or where the evidence lacks an
+//!   accepted value of the request.
 //!
 //! ## A worked, framework-free example
 //!

@@ -196,7 +196,9 @@ fn prefixed(prefix: &str, field: &str) -> String {
 /// evidence contains exactly the keys some element in the pipeline can use and
 /// nothing more. Every key, whether or not the filter includes it, is also in
 /// the web request the evidence carries as `server.http-request`, read with
-/// [`Evidence::http_request`].
+/// [`Evidence::http_request`]. With a filter that leaves out a key the pipeline
+/// accepts, [`crate::serve_javascript`] and [`crate::serve_json`] let no
+/// response to a request with that key be cached.
 ///
 /// # Ordering and conflicts
 ///

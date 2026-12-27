@@ -326,11 +326,17 @@ impl EndpointOptions {
 /// [RFC 9110 section 13.1.2](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.2)
 /// requires. With [`EndpointOptions::without_extra_headers`] either carries
 /// no headers.
+///
+/// Evidence from [`crate::build_evidence`] carries the web request, which is
+/// what it is compared with. Evidence built by hand has no web request in it,
+/// so it counts as holding every value.
 pub fn serve_if_none_match(
     flow_data: &FlowData,
     request: &dyn RequestData,
     options: &EndpointOptions,
 ) -> Option<WebResponse> {
+    // A request with no If-None-Match needs none of the work below.
+    request.if_none_match()?;
     if !holds_every_accepted_value(flow_data) {
         return None;
     }
@@ -397,6 +403,9 @@ fn matched_response(
 /// headers and the method. A web integration calls [`serve_if_none_match`]
 /// before processing, so a request whose `If-None-Match` matches is not
 /// processed. One that reaches this function anyway gets the same answer.
+///
+/// Evidence built by hand, rather than with [`crate::build_evidence`], has no
+/// web request in it, so it counts as holding every value of the request.
 pub fn serve_javascript(
     flow_data: &FlowData,
     request: &dyn RequestData,
@@ -424,7 +433,8 @@ pub fn serve_javascript(
 /// described in the module documentation. As with the JavaScript endpoint, a
 /// web integration calls [`serve_if_none_match`] before processing, and a
 /// request whose `If-None-Match` matches that reaches this function anyway
-/// gets the same answer.
+/// gets the same answer. Evidence built by hand counts as holding every value
+/// of the request here too.
 pub fn serve_json(
     flow_data: &FlowData,
     request: &dyn RequestData,
@@ -563,7 +573,7 @@ fn build_response(
 /// holds every value of the web request that one accepts. An element can learn
 /// its accepted keys while it processes a request, after the evidence was
 /// collected, as the cloud request engine does after a transient discovery
-/// failure.
+/// failure. Evidence with no web request in it counts as holding every value.
 fn holds_every_accepted_value(flow_data: &FlowData) -> bool {
     let elements = flow_data.pipeline().flow_elements();
     if !elements
