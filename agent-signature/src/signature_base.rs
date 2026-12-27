@@ -136,10 +136,11 @@ pub(crate) fn trim_white_space(value: &str) -> &str {
 }
 
 /// The `@authority` value RFC 9421 section 2.2.3 describes: the host
-/// lowercased, with the port removed where it is the default one for the
-/// scheme. A host in square brackets keeps them, and only a port after the
-/// closing bracket is removed. A host with no name before its first colon
-/// gives no authority.
+/// lowercased, with the port removed where it is empty or the default one for
+/// the scheme, as RFC 3986 section 6.2.3 and RFC 9110 section 4.2.3 write it.
+/// A host in square brackets keeps them, and only a port after the closing
+/// bracket is removed. A host with no name before its first colon gives no
+/// authority.
 pub(crate) fn build_authority(host: &str, scheme: Option<&str>) -> Option<String> {
     let authority = trim_white_space(host).to_ascii_lowercase();
     if authority.is_empty() || authority.starts_with(':') {
@@ -155,7 +156,9 @@ pub(crate) fn build_authority(host: &str, scheme: Option<&str>) -> Option<String
         .find(':')
         .map(|index| index + search_from);
     match separator {
-        Some(index) if authority[index..] == *default_port => Some(authority[..index].to_owned()),
+        Some(index) if [":", default_port].contains(&&authority[index..]) => {
+            Some(authority[..index].to_owned())
+        }
         _ => Some(authority),
     }
 }
@@ -332,6 +335,27 @@ mod tests {
             Some("[2001:db8::1]")
         );
         assert_eq!(build_authority("", None), None);
+    }
+
+    /// RFC 3986 section 6.2.3 has an empty port be left out with its colon.
+    #[test]
+    fn an_empty_port_is_removed_from_the_authority() {
+        for scheme in [None, Some("http"), Some("https")] {
+            for (host, expected) in [
+                ("Example.COM:", Some("example.com")),
+                ("[::1]:", Some("[::1]")),
+                ("[::1]", Some("[::1]")),
+                ("example.com:8080", Some("example.com:8080")),
+                (":", None),
+                (":443", None),
+            ] {
+                assert_eq!(
+                    build_authority(host, scheme).as_deref(),
+                    expected,
+                    "{host} {scheme:?}"
+                );
+            }
+        }
     }
 
     /// RFC 9421 section 2.5 has the base be ASCII, so a component whose value

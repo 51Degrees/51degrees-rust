@@ -1158,13 +1158,15 @@ fn a_host_of_only_white_space_gives_no_authority() {
 
 /// A Host header that starts with a colon names no host, so neither
 /// `@authority` nor `@target-uri` can be rebuilt from it. Each request is
-/// signed over the header as sent, and without its default port.
+/// signed over the header as sent, and without an empty or default port.
 #[test]
 fn a_host_that_starts_with_a_colon_gives_no_authority() {
     let verified = || (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned());
     let target = |host: &str| format!("https://{host}/articles/rust");
     for (host, signed_host, expected) in [
         ("example.com:443", "example.com", verified()),
+        ("example.com:", "example.com", verified()),
+        ("[::1]:", "[::1]", verified()),
         ("[::1]:443", "[::1]", verified()),
         (":443", "", component_unavailable()),
         (":", ":", component_unavailable()),
