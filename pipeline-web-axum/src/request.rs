@@ -200,13 +200,15 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
         // header, and an absolute form target carries the authority too. A
         // server reads the authority from there and ignores Host, so it is
         // given in Host's place, first, as RFC 9110 section 7.2 places Host. A
-        // target with a scheme and no authority gives no host.
+        // target with a scheme and no authority gives no host, and the user
+        // part of an authority is no part of the host.
         let no_host = self.target_has_no_authority();
-        let authority = self
-            .uri
-            .authority()
-            .filter(|_| !no_host)
-            .map(|authority| authority.as_str());
+        let authority = self.uri.authority().filter(|_| !no_host).map(|authority| {
+            let authority = authority.as_str();
+            authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host)
+        });
         let mut headers = Vec::with_capacity(self.headers.len() + 1);
         if let Some(authority) = authority {
             headers.push((HEADER_HOST.to_owned(), authority.to_owned()));
@@ -498,6 +500,29 @@ mod tests {
                 AxumRequestData::new(&headers, &uri).headers(),
                 vec![("host".to_owned(), "example.com:8080".to_owned())],
                 "{host}"
+            );
+        }
+    }
+
+    /// The user part of an authority is no part of the host and port (RFC 3986
+    /// section 3.2), so the host is given without it.
+    #[test]
+    fn the_user_part_of_the_target_is_not_given() {
+        let headers = HeaderMap::new();
+        for (target, host) in [
+            ("http://user@example.com/page", "example.com"),
+            ("http://user:pw@example.com:8080/page", "example.com:8080"),
+            ("https://user:pw@example.com:/", "example.com:"),
+            ("https://user:pw@[::1]:8443/", "[::1]:8443"),
+            ("https://@example.com/", "example.com"),
+            // An at sign in the path is no part of the authority.
+            ("https://example.com/@name", "example.com"),
+        ] {
+            let uri: Uri = target.parse().unwrap();
+            assert_eq!(
+                AxumRequestData::new(&headers, &uri).headers(),
+                [("host".to_owned(), host.to_owned())],
+                "{target}"
             );
         }
     }
