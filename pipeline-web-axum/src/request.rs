@@ -80,6 +80,8 @@ const HEADER_FORWARDED: &str = "forwarded";
 const HEADER_COOKIE: &str = "cookie";
 /// The `Host` request header.
 const HEADER_HOST: &str = "host";
+/// The schemes whose addresses always name a host, each with its colon.
+const SCHEMES_WITH_A_HOST: [&str; 2] = ["http:", "https:"];
 /// The request target of an `OPTIONS` request for the whole server.
 const ASTERISK_FORM: &str = "*";
 
@@ -170,6 +172,26 @@ impl<'a> AxumRequestData<'a> {
     fn header_str(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
+
+    /// Whether the target is an http or https address with no authority, such
+    /// as `http:` or `http:a`, which the http crate reads as an authority. Only
+    /// CONNECT has a target that is one (RFC 9112 section 3.2.3), so with no
+    /// method attached the two can't be told apart, and the crate's reading
+    /// stands.
+    fn target_has_no_authority(&self) -> bool {
+        let Some(authority) = self.uri.authority() else {
+            return false;
+        };
+        let authority = authority.as_str().to_ascii_lowercase();
+        self.uri.scheme().is_none()
+            && self
+                .method
+                .as_ref()
+                .is_some_and(|method| *method != Method::CONNECT)
+            && SCHEMES_WITH_A_HOST
+                .iter()
+                .any(|scheme| authority.starts_with(scheme))
+    }
 }
 
 impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
@@ -177,8 +199,14 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
         // Over HTTP/2 hyper puts the :authority into the URI and adds no Host
         // header, and an absolute form target carries the authority too. A
         // server reads the authority from there and ignores Host, so it is
-        // given in Host's place, first, as RFC 9110 section 7.2 places Host.
-        let authority = self.uri.authority().map(|authority| authority.as_str());
+        // given in Host's place, first, as RFC 9110 section 7.2 places Host. A
+        // target with a scheme and no authority gives no host.
+        let no_host = self.target_has_no_authority();
+        let authority = self
+            .uri
+            .authority()
+            .filter(|_| !no_host)
+            .map(|authority| authority.as_str());
         let mut headers = Vec::with_capacity(self.headers.len() + 1);
         if let Some(authority) = authority {
             headers.push((HEADER_HOST.to_owned(), authority.to_owned()));
@@ -186,7 +214,9 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
         headers.extend(
             self.headers
                 .iter()
-                .filter(|(name, _)| authority.is_none() || name.as_str() != HEADER_HOST)
+                .filter(|(name, _)| {
+                    (authority.is_none() && !no_host) || name.as_str() != HEADER_HOST
+                })
                 .filter_map(|(name, value)| {
                     value
                         .to_str()
@@ -468,6 +498,51 @@ mod tests {
                 AxumRequestData::new(&headers, &uri).headers(),
                 vec![("host".to_owned(), "example.com:8080".to_owned())],
                 "{host}"
+            );
+        }
+    }
+
+    /// The http crate reads each of these targets as an authority. Only
+    /// CONNECT has a target that is one (RFC 9112 section 3.2.3).
+    #[test]
+    fn a_target_with_a_scheme_and_no_authority_gives_no_host() {
+        let accept = ("accept".to_owned(), "*/*".to_owned());
+        let headers = headers_with(&[("host", "example.com"), ("accept", "*/*")]);
+        let given = |target: &str, method: Option<Method>| {
+            let uri: Uri = target.parse().unwrap();
+            let mut request = AxumRequestData::new(&headers, &uri);
+            if let Some(method) = method {
+                request = request.with_method(method);
+            }
+            request.headers()
+        };
+        for target in ["http:", "http:a", "https:", "HTTPS:a", "http:80"] {
+            assert_eq!(
+                given(target, Some(Method::GET)),
+                vec![accept.clone()],
+                "{target}"
+            );
+        }
+
+        // Each of these names a host, so the target gives it.
+        for (target, method, host) in [
+            ("example.com:80", Some(Method::CONNECT), "example.com:80"),
+            ("http:80", Some(Method::CONNECT), "http:80"),
+            ("http:80", None, "http:80"),
+            ("example.com:80", Some(Method::GET), "example.com:80"),
+            ("httpbin.test:80", Some(Method::GET), "httpbin.test:80"),
+            ("http://http:80/page", Some(Method::GET), "http:80"),
+            (
+                "https://example.com:8443/",
+                Some(Method::GET),
+                "example.com:8443",
+            ),
+        ] {
+            let expected = [("host".to_owned(), host.to_owned()), accept.clone()];
+            assert_eq!(
+                given(target, method.clone()),
+                expected,
+                "{target} {method:?}"
             );
         }
     }
