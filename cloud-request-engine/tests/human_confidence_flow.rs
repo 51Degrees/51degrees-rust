@@ -109,10 +109,17 @@ impl FlowElement for Other {
 
 fn state() -> CloudEngineState {
     CloudEngineState {
-        evidence_keys: vec![EvidenceKeyEntry {
-            key: "header.user-agent".to_owned(),
+        evidence_keys: [
+            "header.user-agent",
+            SEALED_RESULT_EVIDENCE,
+            "query.transaction",
+        ]
+        .into_iter()
+        .map(|key| EvidenceKeyEntry {
+            key: key.to_owned(),
             order: 0,
-        }],
+        })
+        .collect(),
         accessible_properties: LicensedProducts::default(),
     }
 }
@@ -322,6 +329,57 @@ fn a_sealed_result_under_any_other_key_is_not_sent_nor_is_a_transaction() {
         for name in ["humanconfidence", "transaction", "challenge"] {
             assert!(field(request, name).is_empty(), "{other}: {request:?}");
         }
+    }
+}
+
+#[test]
+fn a_sealed_result_no_element_accepts_is_left_out_and_its_transaction_kept() {
+    let cloud = Cloud::answering(200, &derived("\"High\""));
+    let transactions = Arc::new(HumanConfidenceTransactions::default());
+    let mut listing_none = state();
+    listing_none.evidence_keys.truncate(1);
+    let engine = |state: CloudEngineState| {
+        Arc::new(
+            builder(&cloud)
+                .set_state(state)
+                .license_key(LICENSE_KEY)
+                .human_confidence_transactions(transactions.clone())
+                .build()
+                .unwrap(),
+        )
+    };
+    let refusing = engine(listing_none);
+    let (id, transaction) = page(&refusing);
+    let data = redeem(&refusing, &id, &[("header.transaction", "from-a-header")]);
+    assert_not_redeemed(&data, "not accepted", NOTHING_REDEEMS);
+    for name in ["humanconfidence", "transaction", "challenge"] {
+        assert!(field(&cloud.requests()[0], name).is_empty(), "{name}");
+    }
+
+    redeem(&engine(state()), &id, &[]);
+    assert_eq!(field(&cloud.requests()[1], "transaction"), [transaction]);
+}
+
+/// The reason is the same where the request is not answered, being one that
+/// failed and then one a recovery period held back.
+#[test]
+fn a_sealed_result_no_element_accepts_gives_the_same_reason_unanswered() {
+    let cloud = Cloud::failing();
+    let mut listing_none = state();
+    listing_none.evidence_keys.truncate(1);
+    let engine = Arc::new(
+        builder(&cloud)
+            .set_state(listing_none)
+            .license_key(LICENSE_KEY)
+            .failures_to_enter_recovery(1)
+            .build()
+            .unwrap(),
+    );
+    for case in ["a failed request", "a recovery period"] {
+        let (id, _) = page(&engine);
+        let data = redeem(&engine, &id, &[]);
+        assert_not_redeemed(&data, case, NOTHING_REDEEMS);
+        assert_eq!(cloud.requests().len(), 1, "{case}");
     }
 }
 
@@ -857,6 +915,28 @@ fn an_asynchronous_client_processed_without_fetch_is_a_failed_request() {
     assert_not_redeemed(&data, "processed without fetch", REQUEST_FAILED);
 }
 
+/// The reason is also the same where the call is never made.
+#[test]
+fn a_sealed_result_no_element_accepts_gives_the_same_reason_without_fetch() {
+    let cloud = Cloud::answering(200, &derived("\"Low\""));
+    let mut listing_none = state();
+    listing_none.evidence_keys.truncate(1);
+    let engine = Arc::new(
+        CloudRequestEngine::builder()
+            .resource_key(RESOURCE_KEY)
+            .license_key(LICENSE_KEY)
+            .endpoint(ENDPOINT)
+            .async_http_client(Arc::new(AsyncCloud(cloud.clone())))
+            .set_state(listing_none)
+            .build()
+            .unwrap(),
+    );
+    let (id, _) = page(&engine);
+    let data = redeem(&engine, &id, &[]);
+    assert!(cloud.requests().is_empty(), "no request was made");
+    assert_not_redeemed(&data, "processed without fetch", NOTHING_REDEEMS);
+}
+
 #[test]
 fn the_license_key_is_never_taken_from_evidence() {
     let cloud = Cloud::answering(200, &derived("\"High\""));
@@ -1198,7 +1278,7 @@ fn a_conflict_warning_holds_no_part_of_a_sealed_result_or_a_transaction() {
             ("header.humanconfidence", "from-a-header"),
             ("cookie.humanconfidence", "from-a-cookie"),
             ("header.e", "first"),
-            ("cookie.e", "second"),
+            ("server.e", "second"),
             ("query.transaction", FORGED),
             ("header.transaction", "from-a-header"),
             ("cookie.transaction", "from-a-cookie"),

@@ -78,10 +78,13 @@ fn state(derived: Option<&[&str]>) -> CloudEngineState {
             .to_owned(),
     };
     CloudEngineState {
-        evidence_keys: vec![EvidenceKeyEntry {
-            key: "header.user-agent".to_owned(),
-            order: 0,
-        }],
+        evidence_keys: ["header.user-agent", SEALED_RESULT_EVIDENCE]
+            .into_iter()
+            .map(|key| EvidenceKeyEntry {
+                key: key.to_owned(),
+                order: 0,
+            })
+            .collect(),
         accessible_properties: LicensedProducts::parse(&products).unwrap(),
     }
 }

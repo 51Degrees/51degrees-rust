@@ -229,12 +229,12 @@ fn a_resource_key_given_as_evidence_is_masked_in_a_conflict_warning() {
     let _serial = start();
     process(
         FakeCloud {
-            evidence_keys: r#"["header.source","cookie.source","query.resource"]"#,
+            evidence_keys: r#"["header.source","server.source","query.resource"]"#,
             data: (200, r#"{"device":{"ismobile":true}}"#.to_owned()),
         },
         &[
             ("header.source", "first"),
-            ("cookie.source", "second"),
+            ("server.source", "second"),
             ("query.resource", RESOURCE_EVIDENCE),
         ],
     );
@@ -258,12 +258,12 @@ fn a_licence_key_given_as_evidence_is_left_out_whole_in_a_conflict_warning() {
     let _serial = start();
     process(
         FakeCloud {
-            evidence_keys: r#"["header.ence","cookie.ence","query.licence"]"#,
+            evidence_keys: r#"["header.ence","server.ence","query.licence"]"#,
             data: (200, r#"{"device":{"ismobile":true}}"#.to_owned()),
         },
         &[
             ("header.ence", "first"),
-            ("cookie.ence", "second"),
+            ("server.ence", "second"),
             ("query.licence", LICENCE_EVIDENCE),
         ],
     );

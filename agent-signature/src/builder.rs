@@ -213,8 +213,9 @@ impl AgentSignatureElementBuilder {
     /// request that was signed. Default false. Turning it on adds to the
     /// evidence the element accepts the eight names it reads, under
     /// `query.`, such as `query.signature` and `query.request-path`, and no
-    /// other `query.` key. A request holding `query.signature` or
-    /// `query.signature-input` is then read wholly from the `query.` keys.
+    /// other `query.` key. The `query.` keys are then read where
+    /// `query.signature` or `query.signature-input` holds something, and the
+    /// request's own headers where both are blank or missing.
     /// Only a service that knows it receives evidence forwarded by a
     /// caller's own pipeline may turn this on, because forwarded evidence
     /// and a typed query string cannot be told apart once they have arrived.
@@ -256,7 +257,7 @@ impl AgentSignatureElementBuilder {
         self
     }
 
-    /// The clock the element reads the time from, so the tests can move it.
+    /// The system's clock, so the tests can move it.
     #[cfg(test)]
     pub(crate) fn set_clock(
         mut self,
@@ -323,7 +324,7 @@ impl AgentSignatureElementBuilder {
             Some(client) => client,
             None => default_client(self.no_client_message)?,
         };
-        let fetcher = Fetcher::new(client, Arc::clone(&self.clock), self.max_response_bytes);
+        let fetcher = Fetcher::new(client, self.max_response_bytes);
         let fetcher = Arc::new(fetcher.with_timer(Arc::clone(&self.timer)));
         let settings = Settings {
             clock: self.clock,

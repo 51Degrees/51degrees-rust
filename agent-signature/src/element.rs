@@ -264,12 +264,7 @@ impl AgentSignatureElement {
             negative_lifetime: to_time_delta(settings.negative_cache_lifetime),
             fetch_timeout: settings.fetch_timeout,
         };
-        let cache = DirectoryCache::new(
-            Arc::clone(&fetcher),
-            Arc::clone(&settings.clock),
-            settings.cache_size,
-            times,
-        );
+        let cache = DirectoryCache::new(Arc::clone(&fetcher), settings.cache_size, times);
         let properties = PROPERTY_NAMES
             .iter()
             .map(|name| {
@@ -355,8 +350,8 @@ impl AgentSignatureElement {
     /// signature, which makes it a crawler's, verified or not.
     fn values_for(&self, evidence: &Evidence) -> (Arc<AgentSignatureValues>, bool) {
         let source = self.find_source(evidence);
-        let signature = evidence.get(source.signature);
-        let input = evidence.get(source.input);
+        let signature = signature_header(evidence, source.signature);
+        let input = signature_header(evidence, source.input);
         if signature.is_none() && input.is_none() {
             return (Arc::clone(&self.absent), false);
         }
@@ -373,8 +368,8 @@ impl AgentSignatureElement {
     /// checked in place of the request that arrived.
     fn find_source(&self, evidence: &Evidence) -> &'static Source {
         if self.settings.trust_forwarded_evidence
-            && (evidence.contains_key(QUERY_SOURCE.signature)
-                || evidence.contains_key(QUERY_SOURCE.input))
+            && (signature_header(evidence, QUERY_SOURCE.signature).is_some()
+                || signature_header(evidence, QUERY_SOURCE.input).is_some())
         {
             &QUERY_SOURCE
         } else {
@@ -427,7 +422,7 @@ impl AgentSignatureElement {
         mut outcome: Outcome,
     ) -> Outcome {
         let mut agents = None;
-        if let Some(header) = evidence.get(source.agent) {
+        if let Some(header) = signature_header(evidence, source.agent) {
             let Some(parsed) =
                 parse_signature_agents(header, self.settings.allow_legacy_signature_agent)
             else {
@@ -1007,6 +1002,16 @@ fn covers_the_request(candidate: &SignatureCandidate) -> bool {
         .covered_components
         .iter()
         .any(|component| matches!(component.as_string(), Some("@authority" | "@target-uri")))
+}
+
+/// One of the three signature headers. RFC 9651 section 3.2 sends no field
+/// at all for an empty Dictionary, so a header with nothing in it but spaces
+/// and tabs is read as if it weren't sent.
+/// See <https://www.rfc-editor.org/rfc/rfc9651#section-3.2>
+fn signature_header<'a>(evidence: &'a Evidence, key: &str) -> Option<&'a str> {
+    evidence
+        .get(key)
+        .filter(|value| !trim_white_space(value).is_empty())
 }
 
 /// The `Signature-Agent` member the signature covers. A member the signature
