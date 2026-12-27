@@ -27,7 +27,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::TimeDelta;
 use ring::digest;
 use url::{Host, Url};
 
@@ -46,7 +46,7 @@ use crate::signature_base::{
 use crate::signature_input::{tagged_member, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, BareItem, Item, Member};
 use crate::verify::{resolve_algorithm, verify};
-use crate::{Clock, Timer};
+use crate::Timer;
 
 /// The status a directory, card or registry response must have.
 const STATUS_OK: u16 = 200;
@@ -61,8 +61,10 @@ pub(crate) struct DirectoryEntry {
     pub(crate) directory: Option<KeyDirectory>,
     /// The agent card the keys came from, for a member of type `cimd`.
     pub(crate) card: Option<AgentCard>,
-    /// When the fetch finished, which the cache ages the entry from.
-    pub(crate) fetched_at: DateTime<Utc>,
+    /// When the fetch finished, on the fetcher's timer, which the cache ages
+    /// the entry from. Absent where the fetch could not start, and the entry
+    /// is then old at once.
+    pub(crate) fetched_at: Option<Instant>,
     /// Why the fetch failed.
     pub(crate) failure_reason: Option<String>,
     /// The `max-age` the response carried.
@@ -73,19 +75,21 @@ impl DirectoryEntry {
     pub(crate) fn succeeded(
         directory: KeyDirectory,
         card: Option<AgentCard>,
-        fetched_at: DateTime<Utc>,
+        fetched_at: Instant,
         max_age: Option<TimeDelta>,
     ) -> Self {
         DirectoryEntry {
             directory: Some(directory),
             card,
-            fetched_at,
+            fetched_at: Some(fetched_at),
             failure_reason: None,
             max_age,
         }
     }
 
-    pub(crate) fn failed(fetched_at: DateTime<Utc>, reason: impl Into<String>) -> Self {
+    /// A fetch that failed at `fetched_at`, or could not start where there is
+    /// none.
+    pub(crate) fn failed(fetched_at: Option<Instant>, reason: impl Into<String>) -> Self {
         DirectoryEntry {
             directory: None,
             card: None,
@@ -99,12 +103,19 @@ impl DirectoryEntry {
     pub(crate) fn is_success(&self) -> bool {
         self.directory.is_some()
     }
+
+    /// Whether the entry is younger than `limit` at `now`.
+    pub(crate) fn is_younger_than(&self, limit: TimeDelta, now: Instant) -> bool {
+        self.fetched_at.is_some_and(|fetched_at| {
+            let age = now.saturating_duration_since(fetched_at);
+            TimeDelta::from_std(age).is_ok_and(|age| age < limit)
+        })
+    }
 }
 
 /// Fetches and reads the documents an agent publishes.
 pub(crate) struct Fetcher {
     client: Arc<dyn HttpClient>,
-    clock: Clock,
     timer: Timer,
     user_agent: String,
     max_response_bytes: usize,
@@ -118,14 +129,9 @@ pub(crate) struct Fetcher {
 }
 
 impl Fetcher {
-    pub(crate) fn new(
-        client: Arc<dyn HttpClient>,
-        clock: Clock,
-        max_response_bytes: usize,
-    ) -> Self {
+    pub(crate) fn new(client: Arc<dyn HttpClient>, max_response_bytes: usize) -> Self {
         Fetcher {
             client,
-            clock,
             timer: Arc::new(Instant::now),
             user_agent: format!(
                 "51Degrees-Pipeline-AgentSignature/{}",
@@ -138,10 +144,16 @@ impl Fetcher {
         }
     }
 
-    /// The fetcher with its warnings timed with `timer`.
+    /// The fetcher with what it fetches dated, and its warnings timed, with
+    /// `timer`.
     pub(crate) fn with_timer(mut self, timer: Timer) -> Self {
         self.timer = timer;
         self
+    }
+
+    /// The time now, on the clock the entries are dated with.
+    pub(crate) fn now(&self) -> Instant {
+        (self.timer)()
     }
 
     /// The same fetcher for the check at start up, which logs its own result,
@@ -149,7 +161,6 @@ impl Fetcher {
     pub(crate) fn for_reachability_check(&self) -> Self {
         Fetcher {
             client: Arc::clone(&self.client),
-            clock: Arc::clone(&self.clock),
             timer: Arc::clone(&self.timer),
             user_agent: self.user_agent.clone(),
             max_response_bytes: self.max_response_bytes,
@@ -187,7 +198,7 @@ impl Fetcher {
         match KeyDirectory::parse_text(&json) {
             Some(directory) => {
                 self.report_millisecond_times(url, &directory);
-                DirectoryEntry::succeeded(directory, None, (self.clock)(), None)
+                DirectoryEntry::succeeded(directory, None, self.now(), None)
             }
             None => self.failed(
                 url,
@@ -264,7 +275,7 @@ impl Fetcher {
             }
         };
         if let Some(jwks) = card.jwks.clone() {
-            return DirectoryEntry::succeeded(jwks, Some(card), (self.clock)(), None);
+            return DirectoryEntry::succeeded(jwks, Some(card), self.now(), None);
         }
         let Some(jwks_uri) = card.jwks_uri.clone().filter(|uri| !uri.is_empty()) else {
             return self.failed(url, AGENT_TYPE_CIMD, "the agent card names no keys");
@@ -325,7 +336,7 @@ impl Fetcher {
         if let Err(reason) = verify_response_signature(url, &response, body, &directory) {
             return self.failed(url, agent_type, reason);
         }
-        DirectoryEntry::succeeded(directory, card, (self.clock)(), max_age(&response))
+        DirectoryEntry::succeeded(directory, card, self.now(), max_age(&response))
     }
 
     fn send(
@@ -387,11 +398,7 @@ impl Fetcher {
             not_started,
             ..
         } = failure;
-        let fetched_at = if not_started {
-            DateTime::<Utc>::MIN_UTC
-        } else {
-            (self.clock)()
-        };
+        let fetched_at = (!not_started).then(|| self.now());
         DirectoryEntry::failed(fetched_at, reason)
     }
 

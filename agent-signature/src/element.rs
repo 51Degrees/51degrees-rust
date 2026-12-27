@@ -264,12 +264,7 @@ impl AgentSignatureElement {
             negative_lifetime: to_time_delta(settings.negative_cache_lifetime),
             fetch_timeout: settings.fetch_timeout,
         };
-        let cache = DirectoryCache::new(
-            Arc::clone(&fetcher),
-            Arc::clone(&settings.clock),
-            settings.cache_size,
-            times,
-        );
+        let cache = DirectoryCache::new(Arc::clone(&fetcher), settings.cache_size, times);
         let properties = PROPERTY_NAMES
             .iter()
             .map(|name| {
