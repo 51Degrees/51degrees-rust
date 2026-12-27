@@ -50,8 +50,10 @@
 //!   (JSON).
 //! - `Content-Length`: the UTF-8 byte length of the body.
 //! - `Cache-Control`: `private, max-age=1800` when the flow data recorded no
-//!   processing errors and the builder's data was there, with the `max-age`
-//!   [`EndpointOptions::with_max_age_seconds`] gives in place of 1800, otherwise
+//!   processing errors, the builder's data was there, every element knows the
+//!   evidence keys it accepts, and the evidence holds every value of the
+//!   request whose key one accepts. [`EndpointOptions::with_max_age_seconds`]
+//!   gives another `max-age` in place of 1800. Otherwise it is
 //!   `private, no-cache`. That response carries no `ETag`, so a browser that
 //!   kept it fetches it again in full rather than having it confirmed by a
 //!   `304`.
@@ -84,6 +86,9 @@
 //! before the pipeline processes it, and the `304` is the same while
 //! processing is failing, so a browser keeps a good response and its
 //! `max-age` through an outage. Nothing below is logged or built for a `304`.
+//! There is no `304` while an element does not know the evidence keys it
+//! accepts, or where the evidence lacks an accepted value of the request,
+//! because the `ETag` then does not stand for the whole request.
 //! A field that is neither, such as one with `*` among tags or a
 //! member that is not an entity tag, gets the `200`, as
 //! [RFC 9110 section 13.1.2](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.2)
@@ -164,8 +169,9 @@ pub const CONTENT_TYPE_JSON: &str = "application/json";
 /// It is 30 minutes.
 pub const DEFAULT_MAX_AGE_SECONDS: u32 = 1800;
 
-/// The `Cache-Control` value used when processing recorded no errors and the
-/// builder whose output the endpoint serves left its data, with the default
+/// The `Cache-Control` value used when processing recorded no errors, the
+/// builder whose output the endpoint serves left its data, and the evidence
+/// holds every value of the request that an element accepts, with the default
 /// `max-age`.
 ///
 /// `private` so shared caches (proxies) do not store the per-device result, and
@@ -174,7 +180,9 @@ pub const DEFAULT_MAX_AGE_SECONDS: u32 = 1800;
 pub const CACHE_CONTROL_CACHEABLE: &str = "private, max-age=1800";
 
 /// The `Cache-Control` value used when processing recorded one or more errors,
-/// or the builder whose output the endpoint serves left no data.
+/// the builder whose output the endpoint serves left no data, the evidence
+/// lacks a value of the request that an element accepts, or an element does not
+/// know yet which it accepts.
 ///
 /// `private` keeps shared caches (proxies) from storing a response made for
 /// one device, as in [`CACHE_CONTROL_CACHEABLE`]. A browser may keep the
@@ -307,8 +315,9 @@ impl EndpointOptions {
 ///
 /// `flow_data` holds the request's evidence and need not have been processed,
 /// because the `ETag` is worked out from the evidence as the request supplied
-/// it. Returns `None` when the request has no `If-None-Match` or it does not
-/// match, and the caller then processes the flow data and calls
+/// it. Returns `None` when the request has no `If-None-Match`, when it does not
+/// match, or when the evidence may lack a value of the request that an element
+/// accepts, and the caller then processes the flow data and calls
 /// [`serve_javascript`] or [`serve_json`]. Otherwise it returns, without
 /// processing anything, a `304 Not Modified` to a `GET` or `HEAD` with no body
 /// and the `Cache-Control`, `Vary`, `ETag` and CORS headers a `200` carries
@@ -322,6 +331,9 @@ pub fn serve_if_none_match(
     request: &dyn RequestData,
     options: &EndpointOptions,
 ) -> Option<WebResponse> {
+    if !holds_every_accepted_value(flow_data) {
+        return None;
+    }
     let etag = compute_etag(flow_data, flow_data.evidence_key_filter());
     matched_response(request, &etag, options)
 }
@@ -522,14 +534,17 @@ fn build_response(
     options: &EndpointOptions,
 ) -> WebResponse {
     let etag = compute_etag(flow_data, flow_data.evidence_key_filter());
-    if let Some(response) = matched_response(request, &etag, options) {
-        return response;
+    let whole = holds_every_accepted_value(flow_data);
+    if whole {
+        if let Some(response) = matched_response(request, &etag, options) {
+            return response;
+        }
     }
 
     let extra = if options.suppress_extra_headers {
         Vec::new()
     } else {
-        let cacheable = !left_no_data && flow_data.errors().is_empty();
+        let cacheable = whole && !left_no_data && flow_data.errors().is_empty();
         extra_headers(request, cacheable, &etag, options)
     };
 
@@ -544,6 +559,28 @@ fn build_response(
     WebResponse::text(body, headers)
 }
 
+/// True when every element knows the evidence keys it accepts and the evidence
+/// holds every value of the web request that one accepts. An element can learn
+/// its accepted keys while it processes a request, after the evidence was
+/// collected, as the cloud request engine does after a transient discovery
+/// failure.
+fn holds_every_accepted_value(flow_data: &FlowData) -> bool {
+    let elements = flow_data.pipeline().flow_elements();
+    if !elements
+        .iter()
+        .all(|element| element.is_evidence_key_filter_complete())
+    {
+        return false;
+    }
+    let evidence = flow_data.supplied_evidence();
+    let accepted = flow_data.evidence_key_filter();
+    evidence.http_request().is_none_or(|request| {
+        request
+            .iter()
+            .all(|(key, _)| evidence.contains_key(key) || !accepted.include(key))
+    })
+}
+
 /// True when the request method is `GET` or `HEAD`, or the request does not
 /// give one. Method names are case-sensitive
 /// ([RFC 9110 section 9.1](https://www.rfc-editor.org/rfc/rfc9110#section-9.1)).
@@ -554,8 +591,9 @@ fn is_get_or_head(request: &dyn RequestData) -> bool {
 }
 
 /// The caching, `Vary`, `ETag` and CORS headers. `cacheable` is false for a
-/// `200` whose processing recorded errors or whose builder left no data, and
-/// always true for a `304`.
+/// `200` whose processing recorded errors, whose builder left no data or whose
+/// evidence lacks an accepted value of the request, and always true for a
+/// `304`.
 fn extra_headers(
     request: &dyn RequestData,
     cacheable: bool,
