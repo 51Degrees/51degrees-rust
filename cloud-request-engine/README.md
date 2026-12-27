@@ -8,6 +8,26 @@ This crate is part of the [51Degrees](https://51degrees.com/?utm_source=github&u
 device detection and IP intelligence, available both on-premise from a local
 data file and from the 51Degrees cloud.
 
+## When the service cannot be reached at start-up
+
+The engine asks the service for the evidence keys it accepts when it is built.
+If that fails for a transient reason, the engine is built anyway and asks again
+on the first request. A web integration adds only the evidence the pipeline
+accepts, so the evidence of a request that arrives before the list is known
+lacks values such as the User-Agent.
+
+An engine built without the list therefore also sends each value the service
+accepts that is in the web request and not in the evidence, by the same rules as
+the evidence. The web request is the one the evidence carries, read with
+`Evidence::http_request`, which `build_evidence` in `fiftyone-pipeline-web`
+always adds. The engine does this for every request until it is dropped, also
+once it has the list, and the evidence itself is not changed.
+
+An engine that got the list when it was built sends only the evidence. This
+matters to an application that leaves a value out of the evidence and gives the
+whole web request, for example for usage sharing. Where a value must never be
+sent, leave it out of the web request too.
+
 ## Human Confidence from a sealed result
 
 Where a page runs the 51Degrees browser tests, `HumanConfidence` reaches the
@@ -128,8 +148,10 @@ engine.fetch(&mut data).await;
 data.process()?;
 ```
 
-`fetch` sends the evidence the flow data holds when it is called, so evidence
-that an element placed before the engine adds while processing is not sent.
+`fetch` sends the evidence the flow data holds when it is called, and the
+values of the web request [described above](#when-the-service-cannot-be-reached-at-start-up),
+so evidence that an element placed before the engine adds while processing is
+not sent.
 
 `wasm32-unknown-unknown` has no clock in its standard library, so the engine
 reads the time for its recovery mode through `web_time::Instant` from the

@@ -460,9 +460,10 @@ impl CloudRequestEngine {
     ///
     /// The request carries the evidence the flow data holds when this is
     /// called, with the web request's values where
-    /// [discovery](crate#discovery) says they are sent, so evidence that an element placed before this engine adds
-    /// while processing is not sent. A second call for the same flow data,
-    /// or a call for one already processed, does nothing.
+    /// [discovery](crate#discovery) says they are sent, so evidence that an
+    /// element placed before this engine adds while processing is not sent. A
+    /// second call for the same flow data, or a call for one already
+    /// processed, does nothing.
     ///
     /// ```no_run
     /// # use std::sync::Arc;
