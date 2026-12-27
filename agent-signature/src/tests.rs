@@ -678,6 +678,10 @@ impl HttpClient for Answering {
 /// directory or an agent card, so the next request tries again. Any other
 /// failure is remembered, even one that holds the same words, in the reason
 /// a client gives or in the content type of a response.
+///
+/// The first request makes one fetch, or two where the first of them fails to
+/// start before the request looks at it, because that failure is old at once. So
+/// what counts is how many the second request adds.
 #[test]
 fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
     let words = "the host name lookup could not start";
@@ -693,12 +697,12 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
         headers: vec![("Content-Type".to_owned(), words.to_owned())],
         ..HttpResponse::default()
     });
-    for (agent_type, answer, calls) in [
-        (AGENT_TYPE_DIRECTORY, failed(true), 2),
-        (AGENT_TYPE_CIMD, failed(true), 2),
-        (AGENT_TYPE_DIRECTORY, failed(false), 1),
-        (AGENT_TYPE_CIMD, failed(false), 1),
-        (AGENT_TYPE_DIRECTORY, answered, 1),
+    for (agent_type, answer, added) in [
+        (AGENT_TYPE_DIRECTORY, failed(true), 1),
+        (AGENT_TYPE_CIMD, failed(true), 1),
+        (AGENT_TYPE_DIRECTORY, failed(false), 0),
+        (AGENT_TYPE_CIMD, failed(false), 0),
+        (AGENT_TYPE_DIRECTORY, answered, 0),
     ] {
         let case = format!("{agent_type}, {answer:?}");
         let client = Arc::new(Answering {
@@ -719,15 +723,18 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
             key_url: Some(DIRECTORY_URL.to_owned()),
             inline_directory: None,
         };
-        for _ in 0..2 {
+        let calls_after_a_request = || {
             let Lookup::Resolved(entry) =
                 cache.lookup(&agent, Instant::now() + Duration::from_secs(30))
             else {
                 panic!("{case}: the fetch should have finished");
             };
             assert!(!entry.is_success(), "{case}");
-        }
-        assert_eq!(client.calls.load(Ordering::SeqCst), calls, "{case}");
+            client.calls.load(Ordering::SeqCst)
+        };
+        let first = calls_after_a_request();
+        assert!((1..=1 + added).contains(&first), "{case}: {first}");
+        assert_eq!(calls_after_a_request(), first + added, "{case}");
     }
 }
 
