@@ -341,10 +341,10 @@ fn decoded(text: &str) -> String {
 }
 
 /// The parameters a served script holds, in order of name, as the values of
-/// the form body it posts, or none where it holds no `client-ip`. The script
-/// is minified, so a name that needs no quotes has none.
-fn script_parameters(script: &str) -> Vec<(String, String)> {
-    let Some(at) = script.find("\"client-ip\":") else {
+/// the form body it posts, or none where it doesn't hold the one named. The
+/// script is minified, so a name that needs no quotes has none.
+fn script_parameters(script: &str, name: &str) -> Vec<(String, String)> {
+    let Some(at) = script.find(&format!("\"{name}\":")) else {
         return Vec::new();
     };
     let start = script[..at].rfind('{').unwrap() + 1;
@@ -366,17 +366,28 @@ const SUPPLIED: [(&str, &str); 3] = [
     ("ja4", "t13d1516h2_8daaf6152771_02713d6af862"),
 ];
 
+/// Values that an element accepts without the cloud service's list, being an
+/// answer of the page's script and the JavaScript builder's own.
+const ALWAYS_ACCEPTED: [(&str, &str); 3] = [
+    ("51D_field", "a-51d-value"),
+    ("fod-js-enable-cookies", "true"),
+    ("fod-js-object-name", "named"),
+];
+
 /// Until the keys the cloud service lists are known, no element accepts the
 /// values that only that list names, so a script made then holds none of
-/// them. It is not cached, and a script made for a request that comes once
-/// the list is known holds them.
+/// them, and holds those that are accepted without it. It is not cached, and
+/// a script made for a request that comes once the list is known holds them
+/// all.
 #[test]
 fn a_script_made_before_the_list_is_known_holds_no_listed_value() {
     let cloud = Arc::new(Cloud::default());
     cloud.down.store(true, Ordering::SeqCst);
     let web = web_pipeline(cloud.clone());
+    let mut all = [pairs(&ALWAYS_ACCEPTED), pairs(&SUPPLIED)].concat();
+    all.sort();
     let request = Request {
-        query: pairs(&SUPPLIED),
+        query: all.clone(),
         ..Request::default()
     };
     let serve = |data| serve_javascript(&data, &request, &web.endpoint_options());
@@ -386,6 +397,10 @@ fn a_script_made_before_the_list_is_known_holds_no_listed_value() {
     assert!(!script.contains("203.0.113.7"));
     assert!(!script.contains("t13d1516h2_8daaf6152771"));
     assert!(!script.contains("262144"));
+    assert_eq!(
+        script_parameters(script, "51D_field"),
+        pairs(&ALWAYS_ACCEPTED)
+    );
     assert_eq!(first.header("Cache-Control"), Some("private, no-cache"));
     assert_eq!(first.header("ETag"), None);
 
@@ -395,7 +410,7 @@ fn a_script_made_before_the_list_is_known_holds_no_listed_value() {
     process(&web, &request);
     let second = serve(process(&web, &request));
     let script = second.body_str().expect("a script body");
-    assert_eq!(script_parameters(script), pairs(&SUPPLIED));
+    assert_eq!(script_parameters(script, "client-ip"), all);
 }
 
 /// The page's script carries the query values an element in the pipeline
@@ -422,7 +437,7 @@ fn the_page_keeps_its_values_on_every_round() {
     let data = process_every_value(&web, &request);
     let script = serve_javascript(&data, &request, &web.endpoint_options());
     let script = script.body_str().expect("a script body");
-    let parameters = script_parameters(script);
+    let parameters = script_parameters(script, "client-ip");
     assert_eq!(parameters, expected);
     assert!(!script.contains("left-out"));
     let session_id = field(&cloud.last_form(), "session-id").unwrap().to_owned();

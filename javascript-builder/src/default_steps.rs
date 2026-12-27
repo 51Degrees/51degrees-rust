@@ -304,6 +304,36 @@ mod tests {
         );
     }
 
+    /// Includes one key in one letter case.
+    struct OneSpelling(&'static str);
+
+    impl EvidenceKeyFilter for OneSpelling {
+        fn include(&self, key: &str) -> bool {
+            key == self.0
+        }
+    }
+
+    /// The filter is asked with the key in lower case, as evidence holds it,
+    /// and the parameter has the name as it was given.
+    #[test]
+    fn a_filter_that_heeds_letter_case_is_asked_in_lower_case() {
+        let element = JavaScriptBuilderElement::new();
+        for (accepted, expected) in [
+            (
+                "query.accepted",
+                vec![("Accepted".to_owned(), "kept".to_owned())],
+            ),
+            ("Query.Accepted", Vec::new()),
+        ] {
+            let data = flow_data_accepting(OneSpelling(accepted), &[("Query.Accepted", "kept")]);
+            assert_eq!(
+                get_parameters(&JavaScriptBuilderContext::new(&element, &data)),
+                expected,
+                "{accepted}"
+            );
+        }
+    }
+
     /// It counts wherever that element is.
     #[test]
     fn a_key_any_element_accepts_is_a_parameter() {
