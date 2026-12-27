@@ -171,20 +171,20 @@ rule covers an address written in the URI and every address a host name
 resolves to. `ReqwestClient` resolves the name itself, once, checks each
 address and connects only to one that passed, and it reads no proxy from the
 environment. Where several passed, it tries a TCP connection to each in order,
-except the last. Each attempt has an equal share of the time left among the
-addresses still to try. The request then goes, over a connection of its own, to
-the first address that took one, or to the last where none did. Where the
-request's own connection can't be made, the addresses after that one are tried
-in the same way. That connection has all the time that is left and not a share,
-so where the address gives it no answer, the fetch ends at its timeout and no
-other address is tried. All of it is within the one fetch timeout. The request
-is sent by a reqwest client that sends one at a time and has a thread of its
-own. It is taken once the address is chosen, is built when none is idle, and is
-kept for later fetches, so there are at most as many as requests that were being
-sent at once. A client supplied with `set_http_client` resolves names itself, so
-it must apply the same rule when it connects, or send the fetches through a
-proxy that does. A document that arrives from any address other than the one
-asked for is refused.
+except the last, and tries at most eight. Each attempt has an equal share of the
+time left among the addresses still to try. The request then goes, over a
+connection of its own, to the first address that took one, or to the last where
+none did. Where the request's own connection can't be made, the addresses after
+that one are tried in the same way. That connection has all the time that is
+left and not a share, so where the address gives it no answer, the fetch ends at
+its timeout and no other address is tried. All of it is within the one fetch
+timeout. The request is sent by a reqwest client that sends one at a time and
+has a thread of its own. It is taken once the address is chosen, is built when
+none is idle, and is kept for later fetches, so there are at most as many as
+requests that were being sent at once. A client supplied with `set_http_client`
+resolves names itself, so it must apply the same rule when it connects, or send
+the fetches through a proxy that does. A document that arrives from any address
+other than the one asked for is refused.
 
 A warning is logged once an hour for each address and kind of document whose
 fetch was tried and failed, for up to 1,000 of them an hour. An address the

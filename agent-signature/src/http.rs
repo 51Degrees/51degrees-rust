@@ -220,8 +220,9 @@ mod reqwest_client {
     /// Where several addresses pass, it tries them in the order the lookup
     /// gave them. Each gets an equal share of the time left among the
     /// addresses still to try, for its TCP connection, and the last gets all
-    /// that is left. The first that takes a connection is closed again, and
+    /// that is left. The first connection an address takes is closed again, and
     /// the request is then sent to that address, over a connection of its own.
+    /// At most eight addresses are tried, counting only those that pass.
     /// That connection has all the time that is left, because reqwest's time
     /// limit is for the whole request. Where it can't be made, the addresses
     /// after it are tried in the same way.
@@ -387,12 +388,8 @@ mod reqwest_client {
 
     /// The address a client connects to, and the host name it was chosen for.
     ///
-    /// It is read and never used up, so every connection of one request is made
-    /// to the same address. reqwest can ask for the address of a request whose
-    /// time limit has passed, when the next request of the client has set its
-    /// own. That request has its address still. The one that ended has another
-    /// checked address of its own host, or none where the host differs, and
-    /// reqwest drops it as soon as it has asked.
+    /// It is read and never used up, and is given only for the host it was set
+    /// for, so every connection of one request goes to the same address.
     #[derive(Clone, Default)]
     pub(crate) struct ChosenAddress(Arc<Mutex<Option<(String, IpAddr)>>>);
 
@@ -692,7 +689,11 @@ mod reqwest_client {
         }
     }
 
-    /// The addresses of `host` that `refuses` lets through. An IPv4 address the
+    /// The most addresses of one host a fetch tries to connect to.
+    pub(crate) const MAXIMUM_ADDRESSES_TRIED: usize = 8;
+
+    /// The first addresses of `host` that `refuses` lets through, at most
+    /// [`MAXIMUM_ADDRESSES_TRIED`] of them. An IPv4 address the
     /// lookup gives in its IPv4-mapped form, as it does for one read from the
     /// hosts file, is checked and connected to as the IPv4 address. Gives
     /// the refused address reason where none passes, and a reason of its own
@@ -710,6 +711,7 @@ mod reqwest_client {
             .into_iter()
             .map(|address| address.to_canonical())
             .filter(|address| !refuses(*address))
+            .take(MAXIMUM_ADDRESSES_TRIED)
             .collect();
         if passed.is_empty() {
             Err(AddressRefused.into())
@@ -882,6 +884,20 @@ mod tests {
         assert_eq!(
             checked(&fixed(&["::ffff:8.8.8.8"]), "agent.example"),
             Ok(addresses(&["8.8.8.8"]))
+        );
+    }
+
+    /// At most eight addresses are given, the first that pass, and one that does
+    /// not pass is not counted.
+    #[test]
+    fn at_most_eight_addresses_are_given() {
+        let list = &[
+            "10.0.0.1", "8.8.8.1", "8.8.8.2", "8.8.8.3", "8.8.8.4", "8.8.8.5", "8.8.8.6",
+            "8.8.8.7", "8.8.8.8", "8.8.8.9",
+        ];
+        assert_eq!(
+            checked(&fixed(list), "agent.example"),
+            Ok(addresses(&list[1..9]))
         );
     }
 
@@ -1184,6 +1200,35 @@ mod tests {
         assert!(took < Duration::from_secs(30), "{took:?}");
     }
 
+    /// The lookup, the attempts, and the request have the one time limit, so the
+    /// time the lookup took is not in the share of the first address.
+    #[test]
+    fn the_time_of_the_lookup_is_not_shared_out() {
+        const LOOKUP: Duration = Duration::from_secs(1);
+        let (port, answered) = answering(1);
+        let shares = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let noted = Arc::clone(&shares);
+        let client = ReqwestClient::with_parts(
+            Arc::new(|_: &str| {
+                std::thread::sleep(LOOKUP);
+                Ok(addresses(&["127.0.0.1", "::1"]))
+            }),
+            refused_in_tests,
+            Arc::new(move |_, share| {
+                noted.lock().unwrap().push(share);
+                Ok(())
+            }),
+        )
+        .unwrap();
+        let limit = Duration::from_secs(60);
+        let url = format!("http://agent.example:{port}/keys");
+        assert_eq!(status(&client, &url, limit), Ok(200));
+        answered.join().unwrap();
+        let shares = shares.lock().unwrap();
+        assert_eq!(shares.len(), 1);
+        assert!(shares[0] <= (limit - LOOKUP) / 2, "{shares:?}");
+    }
+
     /// A host with one address, and an address written in the URL, are fetched
     /// with no attempt before the request.
     #[test]
@@ -1210,7 +1255,7 @@ mod tests {
     fn every_fetch_tries_the_addresses_from_the_first() {
         let before = for_tests::BUILT.get();
         let (port, answered) = answering(2);
-        let (client, made) = client_of(&["127.0.0.1", "192.0.2.2"], taken);
+        let (client, made) = client_of(&["127.0.0.1", "::1"], taken);
         assert_eq!(for_tests::BUILT.get() - before, 1);
         let url = format!("http://agent.example:{port}/keys");
         for _ in 0..2 {
@@ -1225,7 +1270,7 @@ mod tests {
     /// and the fetch fails at once with a failure that isn't remembered.
     #[test]
     fn a_fetch_whose_client_cannot_be_built_is_not_started() {
-        let (client, made) = client_of(&["127.0.0.1", "192.0.2.2"], taken);
+        let (client, made) = client_of(&["127.0.0.1", "::1"], taken);
         for_tests::NO_MORE.set(true);
         let started = Instant::now();
         let failed = failure(&client, "agent.example", Duration::from_secs(60));
@@ -1246,7 +1291,7 @@ mod tests {
         let (port, answered) = answering(2);
         let current = Arc::new(std::sync::OnceLock::<ReqwestClient>::new());
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let (client, _) = client_of(&["192.0.2.1", "::1", "127.0.0.1", "192.0.2.3"], {
+        let (client, _) = client_of(&["192.0.2.1", "::1", "127.0.0.1", "::1"], {
             let (current, seen) = (Arc::clone(&current), Arc::clone(&seen));
             move |address, _| {
                 // Those built for hosts with several addresses, and how many of
@@ -1274,7 +1319,7 @@ mod tests {
     #[test]
     fn a_refused_connection_is_followed_by_the_next_address() {
         let (port, answered) = answering(1);
-        let (client, made) = client_of(&["::1", "127.0.0.1", "192.0.2.3"], connect);
+        let (client, made) = client_of(&["::1", "127.0.0.1", "::1"], connect);
         let url = format!("http://agent.example:{port}/keys");
         assert_eq!(status(&client, &url, Duration::from_secs(30)), Ok(200));
         answered.join().unwrap();
@@ -1287,15 +1332,16 @@ mod tests {
     #[test]
     fn a_request_that_cannot_connect_goes_to_the_next_address() {
         let (port, answered) = answering(1);
-        let (client, made) = client_of(
-            &["192.0.2.1", "::1", "127.0.0.1", "192.0.2.3"],
-            |address, _| match address.ip() {
-                IpAddr::V4(address) if !address.is_loopback() => {
-                    Err(std::io::ErrorKind::ConnectionRefused.into())
-                }
-                _ => Ok(()),
-            },
-        );
+        let (client, made) =
+            client_of(
+                &["192.0.2.1", "::1", "127.0.0.1", "::1"],
+                |address, _| match address.ip() {
+                    IpAddr::V4(address) if !address.is_loopback() => {
+                        Err(std::io::ErrorKind::ConnectionRefused.into())
+                    }
+                    _ => Ok(()),
+                },
+            );
         let url = format!("http://agent.example:{port}/keys");
         assert_eq!(status(&client, &url, Duration::from_secs(60)), Ok(200));
         answered.join().unwrap();
@@ -1450,7 +1496,7 @@ mod tests {
             });
 
             for_tests::TRUSTED.set(Some(reqwest::Certificate::from_der(&certificate).unwrap()));
-            let (client, made) = client_of(&["::1", "127.0.0.1", "192.0.2.3"], taken);
+            let (client, made) = client_of(&["::1", "127.0.0.1", "::1"], taken);
             let url = format!("https://agent.example:{port}/keys");
             let answer = status(&client, &url, Duration::from_secs(60));
             for_tests::TRUSTED.set(None);
@@ -1539,7 +1585,7 @@ mod tests {
     #[test]
     fn fetches_at_the_same_time_each_reach_their_own_host() {
         let (port, answered) = answering(MAXIMUM_FETCHES_RUNNING);
-        let (client, made) = client_of(&["127.0.0.1", "192.0.2.2"], taken);
+        let (client, made) = client_of(&["127.0.0.1", "::1"], taken);
         let fetches: Vec<_> = (0..MAXIMUM_FETCHES_RUNNING)
             .map(|index| {
                 let client = client.clone();
