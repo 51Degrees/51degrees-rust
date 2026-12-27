@@ -111,8 +111,8 @@ pub const STATUS_TIMEOUT: &str = "Timeout";
 /// The signature checked out against a key the agent publishes.
 pub const STATUS_VERIFIED: &str = "Verified";
 
-/// No `Signature` and no `Signature-Input` header was present. An empty one
-/// counts as not present.
+/// No `Signature` and no `Signature-Input` header was present. One that holds
+/// only spaces and tabs counts as not present.
 pub const REASON_NO_SIGNATURE: &str = "NoSignature";
 
 /// One of the two headers was present without the other, or one of the three

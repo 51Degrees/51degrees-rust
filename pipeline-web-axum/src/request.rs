@@ -32,12 +32,16 @@
 //! # How each source is read
 //!
 //! - **Headers** come from the request [`HeaderMap`], whose names are always
-//!   lower case. A header whose value is not valid UTF-8 is skipped, because
-//!   evidence values are strings. Where the request URI carries the
-//!   authority, as the `:authority` of an HTTP/2 request and the absolute form
-//!   of an HTTP/1.1 request do, the authority is given as the `host` header
-//!   and any Host header sent is left out, because RFC 9113 section 8.3.1 and
-//!   RFC 9112 section 3.2.2 say a server reads the authority from there.
+//!   lower case. A header is skipped where its value holds anything but
+//!   visible ASCII characters, spaces, and tabs. Where the request URI carries
+//!   the authority, as the `:authority` of an HTTP/2 request and the absolute
+//!   form of an HTTP/1.1 request do, the authority without its user part is
+//!   given as the `host` header and any Host header sent is left out, because
+//!   RFC 9113 section 8.3.1 and RFC 9112 section 3.2.2 say a server reads the
+//!   authority from there. A target that starts with `http:` or `https:` and
+//!   has no authority, such as `http:a`, gives no `host` header. That needs
+//!   the method, because the target of a CONNECT request is an authority.
+//!   With no method attached, such a target is read as an authority.
 //! - **Cookies** are parsed from every `Cookie` header, split on `;` then on the
 //!   first `=`, with the name and value trimmed. This is the standard
 //!   `name=value; name2=value2` cookie grammar and needs no external crate.
@@ -80,7 +84,8 @@ const HEADER_FORWARDED: &str = "forwarded";
 const HEADER_COOKIE: &str = "cookie";
 /// The `Host` request header.
 const HEADER_HOST: &str = "host";
-/// The schemes whose addresses always name a host, each with its colon.
+/// The http and https schemes, whose addresses always name a host, each with
+/// its colon.
 const SCHEMES_WITH_A_HOST: [&str; 2] = ["http:", "https:"];
 /// The request target of an `OPTIONS` request for the whole server.
 const ASTERISK_FORM: &str = "*";
@@ -168,7 +173,8 @@ impl<'a> AxumRequestData<'a> {
     }
 
     /// Find the first header value with the given (lowercase) name as a string,
-    /// skipping a value that is not valid UTF-8.
+    /// or none where that value holds anything but visible ASCII characters,
+    /// spaces, and tabs.
     fn header_str(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
@@ -199,9 +205,10 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
         // Over HTTP/2 hyper puts the :authority into the URI and adds no Host
         // header, and an absolute form target carries the authority too. A
         // server reads the authority from there and ignores Host, so it is
-        // given in Host's place, first, as RFC 9110 section 7.2 places Host. A
-        // target with a scheme and no authority gives no host, and the user
-        // part of an authority is no part of the host.
+        // given in Host's place, first, as RFC 9110 section 7.2 places Host. The
+        // user part of an authority is no part of the host. A target that
+        // starts with http: or https: and has no authority gives no host,
+        // where the method is known and is not CONNECT.
         let no_host = self.target_has_no_authority();
         let authority = self.uri.authority().filter(|_| !no_host).map(|authority| {
             let authority = authority.as_str();
@@ -515,6 +522,8 @@ mod tests {
             ("https://user:pw@example.com:/", "example.com:"),
             ("https://user:pw@[::1]:8443/", "[::1]:8443"),
             ("https://@example.com/", "example.com"),
+            // The user part ends at the last at sign.
+            ("http://a@b@example.com/", "example.com"),
             // An at sign in the path is no part of the authority.
             ("https://example.com/@name", "example.com"),
         ] {
@@ -530,7 +539,7 @@ mod tests {
     /// The http crate reads each of these targets as an authority. Only
     /// CONNECT has a target that is one (RFC 9112 section 3.2.3).
     #[test]
-    fn a_target_with_a_scheme_and_no_authority_gives_no_host() {
+    fn an_http_or_https_target_with_no_authority_gives_no_host() {
         let accept = ("accept".to_owned(), "*/*".to_owned());
         let headers = headers_with(&[("host", "example.com"), ("accept", "*/*")]);
         let given = |target: &str, method: Option<Method>| {
@@ -542,14 +551,16 @@ mod tests {
             request.headers()
         };
         for target in ["http:", "http:a", "https:", "HTTPS:a", "http:80"] {
-            assert_eq!(
-                given(target, Some(Method::GET)),
-                vec![accept.clone()],
-                "{target}"
-            );
+            for method in [Method::GET, Method::HEAD, Method::OPTIONS, Method::POST] {
+                assert_eq!(
+                    given(target, Some(method.clone())),
+                    vec![accept.clone()],
+                    "{target} {method}"
+                );
+            }
         }
 
-        // Each of these names a host, so the target gives it.
+        // Each of these is read as naming a host, so the target gives it.
         for (target, method, host) in [
             ("example.com:80", Some(Method::CONNECT), "example.com:80"),
             ("http:80", Some(Method::CONNECT), "http:80"),

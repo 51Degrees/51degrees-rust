@@ -23,11 +23,11 @@
 //! The request line and the authority through the axum adapter, over a real
 //! socket, compared with the same request given to the web crate directly.
 //!
-//! Each request is signed over `@method`, `@authority`, `@path`, `@query` and
-//! `@target-uri` with the Ed25519 test key of RFC 9421 Appendix B.1.4, and
-//! checked by the Agent Signature element, which can only verify it where the
-//! adapter gives every one of those parts byte for byte. Over HTTP/2 the
-//! authority arrives as `:authority`, with no Host header.
+//! Most requests are signed over `@method`, `@authority`, `@path`, `@query`, and
+//! `@target-uri`, and some over `@authority` alone, with the Ed25519 test key of
+//! RFC 9421 Appendix B.1.4. The Agent Signature element checks each one, and can
+//! only verify it where the adapter gives every part it covers byte for byte.
+//! Over HTTP/2 the authority arrives as `:authority`, with no Host header.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -41,7 +41,8 @@ use axum::{Router, ServiceExt};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use fiftyone_agent_signature::constants::{
-    DIRECTORY_MEDIA_TYPE, REASON_NO_SIGNATURE, REASON_VERIFIED, STATUS_ABSENT, STATUS_VERIFIED,
+    DIRECTORY_MEDIA_TYPE, REASON_COMPONENT_UNAVAILABLE, REASON_NO_SIGNATURE, REASON_VERIFIED,
+    STATUS_ABSENT, STATUS_UNVERIFIED, STATUS_VERIFIED,
 };
 use fiftyone_agent_signature::{
     AgentSignatureData, AgentSignatureElement, HttpClient, HttpRequest, HttpResponse,
@@ -444,6 +445,25 @@ async fn an_absolute_target_gives_its_own_authority() {
     assert_eq!(answers, expected);
 }
 
+/// The user part of a target is left out of the host, and a target that starts
+/// with `http:` and has no authority gives no host, so `@authority` has no
+/// value.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_part_and_a_target_with_no_authority_over_a_socket() {
+    let web = web_pipeline();
+    let address = serve(app(&web)).await;
+    let target = format!("http://user@{AUTHORITY}{PATH}?{QUERY}");
+    let signed = sign(PATH, QUERY);
+    assert_eq!(
+        send_http1(address, &target, &signed).await,
+        format!("{STATUS_VERIFIED}/{REASON_VERIFIED} HTTP/1.1 host:true")
+    );
+    assert_eq!(
+        send_http1_with_host(address, "http:", None, &sign_authority()).await,
+        format!("{STATUS_UNVERIFIED}/{REASON_COMPONENT_UNAVAILABLE} HTTP/1.1 host:false")
+    );
+}
+
 /// An empty port in the Host header is left out of the authority, and
 /// signature headers that are empty or hold only white space are read as if
 /// they weren't sent.
@@ -472,9 +492,9 @@ async fn an_empty_port_and_empty_signature_headers_over_a_socket() {
     }
 }
 
-/// A layer that adds a scheme or changes the path leaves the host as it was sent,
-/// in front of the router or inside it. The router keeps the Uri it was given, so
-/// a layer inside it changes nothing a signature covers.
+/// A layer that adds a scheme or changes the path leaves the host as it was
+/// sent, in front of the router or inside it. The router keeps the Uri it was
+/// given, so a layer inside it changes nothing a signature covers.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_layer_that_adds_a_scheme_or_changes_the_path_leaves_the_host() {
     let web = web_pipeline();
