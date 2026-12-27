@@ -1968,8 +1968,8 @@ mod tests {
             .add("Query.ID.Email", "never-shared-3")
             .add("Id.Salt", "never-shared-4")
             .add("request-path", "/never-shared-5")
-            .add("Query.HumanConfidence", "never-shared-6")
-            .add("query.humanconfidencepage", "never-shared-7")
+            .add("HumanConfidence", "never-shared-6")
+            .add("header.humanconfidencepage", "never-shared-7")
             .add("header.Cookie", "cookie-header")
             .add("session.51D_Seen", "session-51d")
             .add("Session.Other", "session-other")
@@ -2933,6 +2933,47 @@ mod tests {
                         "{case}, campaign used {campaign}: {xml}"
                     );
                 }
+            }
+        }
+    }
+
+    /// An element before usage sharing accepts a sealed result, its page,
+    /// and a campaign, in the evidence or in the web request. Only the
+    /// campaign is in the record.
+    #[test]
+    fn a_sealed_result_and_its_page_are_left_out_of_the_record() {
+        let parameters = [
+            ("query.humanconfidence", "sealed-value"),
+            ("query.humanconfidencepage", "page-value"),
+            ("query.campaign", "spring"),
+        ];
+        for share_all in [false, true] {
+            for in_request in [false, true] {
+                let case = format!("share all {share_all}, in the web request {in_request}");
+                let mut values = Evidence::builder();
+                for (key, value) in parameters {
+                    values = values.add(key, value);
+                }
+                let mut evidence = values.build();
+                if in_request {
+                    evidence = Evidence::builder().http_request(evidence).build();
+                }
+                let capture = Capture::default();
+                share(
+                    ShareUsageConfig::builder()
+                        .share_all_evidence(share_all)
+                        .build(),
+                    capture.clone(),
+                    vec![accepts(parameters.map(|(key, _)| key))],
+                    vec![evidence],
+                );
+                let xml = capture.messages().concat();
+                assert!(!xml.contains("sealed-value"), "{case}: {xml}");
+                assert!(!xml.contains("page-value"), "{case}: {xml}");
+                assert!(
+                    xml.contains("<query Name=\"campaign\">spring</query>"),
+                    "{case}: {xml}"
+                );
             }
         }
     }

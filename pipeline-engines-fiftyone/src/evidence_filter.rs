@@ -30,7 +30,7 @@
 //! The prefix of a key is everything before its first `.`, and keys are
 //! compared without regard to case.
 //!
-//! `id.email`, `id.salt`, `request-query`, `request-path`, `humanconfidence`
+//! `id.email`, `id.salt`, `request-query`, `request-path`, `humanconfidence`,
 //! and `humanconfidencepage`, as the whole key or after a `.`, are never
 //! shared, even when sharing all evidence. So
 //! `server.request-path` and `query.id.email` are never shared, while
@@ -76,9 +76,9 @@ use crate::constants::{
 /// session to the repeat evidence tracker, and is the part of a URL most
 /// likely to carry a name or an identifier. `header.cookie` is the Cookie
 /// header, which carries every cookie. The `51D_` cookies are shared under
-/// their own `cookie.` keys instead. `humanconfidence` is a sealed result,
-/// which is redeemed once, and `humanconfidencepage` names the page it came
-/// from.
+/// their own `cookie.` keys instead. `humanconfidence` is a sealed Human
+/// Confidence result and `humanconfidencepage` the page id it is sent back
+/// with, which only the server that served the page may use.
 const NEVER_SHARED: [&str; 7] = [
     "id.email",
     "id.salt",
@@ -392,8 +392,8 @@ mod tests {
         "header.request-path",
         "header.cookie",
         "humanconfidence",
-        "query.humanconfidence",
-        "query.humanconfidencepage",
+        "humanconfidencepage",
+        "header.humanconfidence",
     ];
 
     /// `key` as given, in upper case, and with each letter after a `.` or
@@ -458,6 +458,7 @@ mod tests {
                 "query.id.email.copy",
                 "server.my-request-path",
                 "header.x-request-query-id",
+                "query.myhumanconfidence",
             ] {
                 // Each query parameter is one the pipeline uses.
                 let uses = used([key]);
