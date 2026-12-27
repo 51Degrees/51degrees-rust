@@ -58,21 +58,25 @@ fn url_encode(text: &str) -> String {
         .replace(' ', "+")
 }
 
-/// Every `query.` evidence value apart from the session id and sequence, and
-/// apart from a sealed Human Confidence result and the page id sent with it,
-/// which a package never puts into the JavaScript Builder's output, as
+/// Every `query.` evidence value whose key an element in the pipeline accepts,
+/// as [Process](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#process)
+/// says, apart from the session id and sequence, and apart from a sealed Human
+/// Confidence result and the page id sent with it, which a package never puts
+/// into the JavaScript Builder's output, as
 /// [What a package never exposes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes)
 /// says. Each is named by the text after `query.` in the key as it was
 /// given, with the name and value encoded as .NET's `WebUtility.UrlEncode`
 /// encodes them, in the order the evidence was added, as .NET gives them.
 pub fn get_parameters(context: &JavaScriptBuilderContext<'_>) -> Vec<(String, String)> {
     let query_prefix = format!("{EVIDENCE_QUERY_PREFIX}{EVIDENCE_SEPARATOR}");
+    let accepted = context.data().evidence_key_filter();
     let mut parameters = Vec::new();
 
     for entry in context.data().evidence().entries() {
         // Evidence keys are lowercased, and so are the excluded keys.
         let key = entry.key();
         if !key.starts_with(&query_prefix)
+            || !accepted.include(key)
             || key.eq_ignore_ascii_case(EVIDENCE_SESSIONID)
             || key.eq_ignore_ascii_case(EVIDENCE_SEQUENCE)
             || key.eq_ignore_ascii_case(SEALED_RESULT_EVIDENCE)
@@ -144,17 +148,58 @@ pub fn render_user_prompt(context: &JavaScriptBuilderContext<'_>) -> bool {
 mod tests {
     use super::*;
     use crate::element::JavaScriptBuilderElement;
-    use fiftyone_pipeline_core::{Evidence, FlowData, Pipeline};
+    use fiftyone_pipeline_core::{
+        Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
+        PropertyMetaData, Result,
+    };
     use std::sync::Arc;
 
-    /// Build a flow data carrying the supplied evidence on a pipeline whose
-    /// only element is the JavaScript builder, without processing it.
+    /// An element that accepts the keys its filter includes, and does nothing.
+    struct Accepting<F>(F);
+
+    impl<F: EvidenceKeyFilter + 'static> FlowElement for Accepting<F> {
+        fn process(&self, _data: &mut FlowData) -> Result<()> {
+            Ok(())
+        }
+        fn data_key(&self) -> &str {
+            "accepting"
+        }
+        fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+            &self.0
+        }
+        fn properties(&self) -> &[PropertyMetaData] {
+            &[]
+        }
+    }
+
+    /// Accepts every key.
+    struct EveryKey;
+
+    impl EvidenceKeyFilter for EveryKey {
+        fn include(&self, _key: &str) -> bool {
+            true
+        }
+    }
+
+    /// Build a flow data carrying the supplied evidence on a pipeline of the
+    /// JavaScript builder and an element that accepts every key, without
+    /// processing it.
     fn flow_data_with(pairs: &[(&str, &str)]) -> FlowData {
+        flow_data_accepting(EveryKey, pairs)
+    }
+
+    /// Build a flow data as [`flow_data_with`] does, where the other element
+    /// accepts the keys the filter includes.
+    fn flow_data_accepting(
+        filter: impl EvidenceKeyFilter + 'static,
+        pairs: &[(&str, &str)],
+    ) -> FlowData {
         let mut builder = Evidence::builder();
         for (key, value) in pairs {
             builder = builder.add(*key, *value);
         }
         let pipeline = Pipeline::builder()
+            .add_element(Arc::new(Accepting(filter)))
             .add_element(Arc::new(JavaScriptBuilderElement::new()))
             .build()
             .expect("pipeline builds");
@@ -234,6 +279,64 @@ mod tests {
         let context = JavaScriptBuilderContext::new(&element, &data);
         assert_eq!(get_session_id(&context), "");
         assert_eq!(get_sequence(&context), 1);
+    }
+
+    #[test]
+    fn parameters_are_the_query_values_the_pipeline_accepts() {
+        let element = JavaScriptBuilderElement::new();
+        let data = flow_data_accepting(
+            EvidenceKeyFilterWhitelist::new(["query.accepted", "query.sequence", "header.x-field"]),
+            &[
+                ("Query.Accepted", "kept"),
+                ("query.field", "left-out"),
+                ("query.51D_field", "left-out"),
+                ("query.sequence", "3"),
+                ("header.x-field", "a-header"),
+                ("query.fod-js-object-name", "named"),
+            ],
+        );
+        assert_eq!(
+            get_parameters(&JavaScriptBuilderContext::new(&element, &data)),
+            [
+                ("Accepted".to_owned(), "kept".to_owned()),
+                ("fod-js-object-name".to_owned(), "named".to_owned()),
+            ]
+        );
+    }
+
+    /// It counts wherever that element is.
+    #[test]
+    fn a_key_any_element_accepts_is_a_parameter() {
+        for place in ["before the builder", "after the builder", "in a group"] {
+            let accepting: Arc<dyn FlowElement> =
+                Arc::new(Accepting(EvidenceKeyFilterWhitelist::new([
+                    "query.accepted",
+                ])));
+            let builder: Arc<dyn FlowElement> = Arc::new(JavaScriptBuilderElement::new());
+            let pipeline = match place {
+                "before the builder" => Pipeline::builder()
+                    .add_element(accepting)
+                    .add_element(builder),
+                "after the builder" => Pipeline::builder()
+                    .add_element(builder)
+                    .add_element(accepting),
+                _ => Pipeline::builder().add_parallel_elements([builder, accepting]),
+            }
+            .build()
+            .expect("pipeline builds");
+            let data = pipeline.create_flow_data_with(
+                Evidence::builder()
+                    .add("query.accepted", "kept")
+                    .add("query.field", "left-out")
+                    .build(),
+            );
+            let element = JavaScriptBuilderElement::new();
+            assert_eq!(
+                get_parameters(&JavaScriptBuilderContext::new(&element, &data)),
+                [("accepted".to_owned(), "kept".to_owned())],
+                "{place}"
+            );
+        }
     }
 
     #[test]
