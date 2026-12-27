@@ -98,8 +98,8 @@ pub struct HttpFailure {
     /// The readable reason.
     pub reason: String,
     /// Whether the client could not start the host name lookup, or build what
-    /// sends the request, so nothing was asked of the address and its failure
-    /// isn't remembered.
+    /// sends the request, so no request was sent and its failure isn't
+    /// remembered.
     pub not_started: bool,
     /// Whether the keys were not asked for, because their address is one the
     /// element doesn't fetch or holds the keys itself, or because no time was
@@ -188,6 +188,9 @@ mod reqwest_client {
     use crate::constants::MAXIMUM_LOOKUPS_RUNNING;
     use crate::pending::{lock, Place};
 
+    #[cfg(test)]
+    use for_tests::now;
+
     /// Looks a host name up, giving its addresses.
     pub(crate) type Lookup = dyn Fn(&str) -> std::io::Result<Vec<IpAddr>> + Send + Sync;
 
@@ -225,16 +228,18 @@ mod reqwest_client {
     ///
     /// One reqwest client sends the request where a host has one address, or
     /// the URL holds the address. A request to an address chosen from several is
-    /// sent by a reqwest client that sends one at a time. That client is built
-    /// when none is idle, and is kept for later fetches, so there are never more
-    /// of them than fetches that ran at once. Each has a thread of its own, and
-    /// all of them go when this is dropped.
+    /// sent by a reqwest client that sends one at a time. A fetch takes that
+    /// client once it has chosen the address, building one where none is idle,
+    /// and gives it back when the request has its answer or has failed. It
+    /// is kept for later fetches, so there are at most as many as requests that
+    /// were being sent at once. Each has a thread of its own, and all of them go
+    /// when this is dropped.
     ///
     /// Compiled only with the `reqwest-client` feature.
     #[derive(Clone)]
     pub struct ReqwestClient {
         client: reqwest::blocking::Client,
-        /// The clients no fetch is using now, for the hosts with several
+        /// The clients no request is using now, for the hosts with several
         /// addresses.
         idle: Arc<Mutex<Vec<AddressClient>>>,
         attempt: Arc<Attempt>,
@@ -312,27 +317,42 @@ mod reqwest_client {
             let time_left = || deadline.saturating_duration_since(now());
             let host = url.host_str().unwrap_or_default();
             let port = url.port_or_known_default().unwrap_or_default();
-            let idle = lock(&self.idle).pop();
-            let client = match idle {
-                Some(client) => client,
-                None => AddressClient::new().map_err(|reason| HttpFailure {
-                    not_started: true,
-                    ..reason.into()
-                })?,
-            };
             let mut to_try = addresses;
-            let sent = loop {
+            loop {
                 let index = first_to_connect(to_try, time_left, |address, share| {
                     (self.attempt)(SocketAddr::new(address, port), share).is_ok()
                 });
+                let client = self.take_client()?;
                 let sent = client.send(request, host, to_try[index], time_left());
+                self.give_back(client);
                 to_try = &to_try[index + 1..];
                 if to_try.is_empty() || !sent.as_ref().is_err_and(could_not_connect) {
-                    break sent;
+                    return Ok(sent);
                 }
-            };
+            }
+        }
+
+        /// An idle client, or a new one where none is idle.
+        fn take_client(&self) -> Result<AddressClient, HttpFailure> {
+            let idle = lock(&self.idle).pop();
+            match idle {
+                Some(client) => Ok(client),
+                None => AddressClient::new().map_err(|reason| HttpFailure {
+                    not_started: true,
+                    ..reason.into()
+                }),
+            }
+        }
+
+        /// Keep `client` for a later request.
+        fn give_back(&self, client: AddressClient) {
             lock(&self.idle).push(client);
-            Ok(sent)
+        }
+
+        /// How many clients are idle.
+        #[cfg(test)]
+        pub(crate) fn idle_clients(&self) -> usize {
+            lock(&self.idle).len()
         }
     }
 
@@ -415,45 +435,6 @@ mod reqwest_client {
         error.is_connect()
             && cause::<std::io::Error>(error).is_some_and(|error| error.raw_os_error().is_some())
     }
-
-    /// What a test changes or counts, for its own thread alone.
-    #[cfg(test)]
-    pub(crate) mod for_tests {
-        use std::cell::{Cell, RefCell};
-        use std::time::{Duration, Instant};
-
-        use reqwest::blocking::ClientBuilder;
-
-        thread_local! {
-            /// How many reqwest clients were built.
-            pub(crate) static BUILT: Cell<usize> = const { Cell::new(0) };
-            /// Whether no more can be built.
-            pub(crate) static NO_MORE: Cell<bool> = const { Cell::new(false) };
-            /// The one certificate a client built from now on trusts.
-            pub(crate) static TRUSTED: RefCell<Option<reqwest::Certificate>> =
-                const { RefCell::new(None) };
-            /// How far the clock of the time limit was moved on.
-            pub(crate) static MOVED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
-        }
-
-        pub(super) fn now() -> Instant {
-            Instant::now() + MOVED.get()
-        }
-
-        pub(super) fn before_build(builder: ClientBuilder) -> Result<ClientBuilder, String> {
-            if NO_MORE.get() {
-                return Err("no more clients in this test".to_owned());
-            }
-            BUILT.set(BUILT.get() + 1);
-            Ok(match TRUSTED.with_borrow(Clone::clone) {
-                Some(certificate) => builder.tls_certs_only([certificate]),
-                None => builder,
-            })
-        }
-    }
-
-    #[cfg(test)]
-    use for_tests::now;
 
     /// The clock the time limit is kept by.
     #[cfg(not(test))]
@@ -784,6 +765,42 @@ mod reqwest_client {
                 url,
                 headers,
                 body,
+            })
+        }
+    }
+
+    /// What a test changes or counts, for its own thread alone.
+    #[cfg(test)]
+    pub(crate) mod for_tests {
+        use std::cell::{Cell, RefCell};
+        use std::time::{Duration, Instant};
+
+        use reqwest::blocking::ClientBuilder;
+
+        thread_local! {
+            /// How many reqwest clients were built.
+            pub(crate) static BUILT: Cell<usize> = const { Cell::new(0) };
+            /// Whether no more can be built.
+            pub(crate) static NO_MORE: Cell<bool> = const { Cell::new(false) };
+            /// The one certificate a client built from now on trusts.
+            pub(crate) static TRUSTED: RefCell<Option<reqwest::Certificate>> =
+                const { RefCell::new(None) };
+            /// How far the clock of the time limit was moved on.
+            pub(crate) static MOVED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        }
+
+        pub(super) fn now() -> Instant {
+            Instant::now() + MOVED.get()
+        }
+
+        pub(super) fn before_build(builder: ClientBuilder) -> Result<ClientBuilder, String> {
+            if NO_MORE.get() {
+                return Err("no more clients in this test".to_owned());
+            }
+            BUILT.set(BUILT.get() + 1);
+            Ok(match TRUSTED.with_borrow(Clone::clone) {
+                Some(certificate) => builder.tls_certs_only([certificate]),
+                None => builder,
             })
         }
     }
@@ -1204,19 +1221,52 @@ mod tests {
         assert_eq!(tried(&made), addresses(&["127.0.0.1", "127.0.0.1"]));
     }
 
-    /// Where the reqwest client of a fetch can't be built, nothing is asked of
-    /// the host, and the failure is one that isn't remembered.
+    /// Where the reqwest client of a fetch can't be built, no request is sent,
+    /// and the fetch fails at once with a failure that isn't remembered.
     #[test]
     fn a_fetch_whose_client_cannot_be_built_is_not_started() {
         let (client, made) = client_of(&["127.0.0.1", "192.0.2.2"], taken);
         for_tests::NO_MORE.set(true);
-        let failed = failure(&client, "agent.example", Duration::from_secs(30));
+        let started = Instant::now();
+        let failed = failure(&client, "agent.example", Duration::from_secs(60));
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert!(failed.not_started, "{failed:?}");
         assert!(
             failed.reason.contains("no more clients in this test"),
             "{failed:?}"
         );
-        assert!(tried(&made).is_empty());
+        assert_eq!(tried(&made), addresses(&["127.0.0.1"]));
+    }
+
+    /// A fetch holds no reqwest client while it tries the addresses, neither
+    /// before its request nor after one that could not connect.
+    #[test]
+    fn a_fetch_holds_no_client_while_it_tries_the_addresses() {
+        let before = for_tests::BUILT.get();
+        let (port, answered) = answering(2);
+        let current = Arc::new(std::sync::OnceLock::<ReqwestClient>::new());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (client, _) = client_of(&["192.0.2.1", "::1", "127.0.0.1", "192.0.2.3"], {
+            let (current, seen) = (Arc::clone(&current), Arc::clone(&seen));
+            move |address, _| {
+                // Those built for hosts with several addresses, and how many of
+                // them are idle.
+                let built = for_tests::BUILT.get() - before - 1;
+                let idle = current.get().unwrap().idle_clients();
+                seen.lock().unwrap().push((built, idle));
+                if address.ip() == addresses(&["192.0.2.1"])[0] {
+                    return Err(std::io::ErrorKind::ConnectionRefused.into());
+                }
+                Ok(())
+            }
+        });
+        assert!(current.set(client.clone()).is_ok());
+        let url = format!("http://agent.example:{port}/keys");
+        for expected in [[(0, 0), (0, 0), (1, 1)], [(1, 1), (1, 1), (1, 1)]] {
+            assert_eq!(status(&client, &url, Duration::from_secs(60)), Ok(200));
+            assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), expected);
+        }
+        answered.join().unwrap();
     }
 
     /// With the client's own attempts, an address that refuses is passed over
