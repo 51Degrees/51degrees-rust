@@ -213,8 +213,9 @@ impl AgentSignatureElementBuilder {
     /// request that was signed. Default false. Turning it on adds to the
     /// evidence the element accepts the eight names it reads, under
     /// `query.`, such as `query.signature` and `query.request-path`, and no
-    /// other `query.` key. A request holding `query.signature` or
-    /// `query.signature-input` is then read wholly from the `query.` keys.
+    /// other `query.` key. The `query.` keys are then read where
+    /// `query.signature` or `query.signature-input` holds something, and the
+    /// request's own headers where both are blank or missing.
     /// Only a service that knows it receives evidence forwarded by a
     /// caller's own pipeline may turn this on, because forwarded evidence
     /// and a typed query string cannot be told apart once they have arrived.
