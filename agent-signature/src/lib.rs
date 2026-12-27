@@ -202,11 +202,12 @@ pub use element::AgentSignatureElement;
 pub use http::ReqwestClient;
 pub use http::{HttpClient, HttpRequest, HttpResponse};
 
-/// The clock that never goes back, which the warnings written once an hour are
+/// The clock that never goes back, which the age of a stored directory, card,
+/// or failed fetch is measured with, and the warnings written once an hour are
 /// timed with, so setting the system's clock changes nothing for them.
 pub(crate) type Timer = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// The clock the element reads the time from.
+/// The system's clock, which `created` and `expires` are compared with.
 pub(crate) type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 #[cfg(test)]

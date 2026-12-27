@@ -371,7 +371,16 @@ impl Harness {
         self.process(now - 10, 3600).1
     }
 
+    /// Let `seconds` pass, on both clocks.
     fn advance(&self, seconds: i64) {
+        let passed = u64::try_from(seconds).unwrap();
+        self.running.fetch_add(passed, Ordering::SeqCst);
+        self.set_clock_by(seconds);
+    }
+
+    /// Set the system's clock on or back by `seconds`, in which no time
+    /// passes.
+    fn set_clock_by(&self, seconds: i64) {
         self.now.fetch_add(seconds, Ordering::SeqCst);
     }
 
@@ -503,8 +512,145 @@ fn held_keys_answer_after_the_clock_is_set_back() {
     harness.advance(day + 1);
     assert_eq!(harness.reason(), REASON_VERIFIED);
     wait_for_fetches(&harness, 2);
-    harness.advance(-2 * day);
+    harness.set_clock_by(-2 * day);
     assert_eq!(harness.reason(), REASON_VERIFIED);
+}
+
+/// How long a failed fetch is remembered is measured on a clock that setting
+/// the system's time doesn't move.
+#[test]
+fn a_failed_fetch_is_tried_again_on_time_whatever_the_clock_is_set_to() {
+    let hour = 60 * 60;
+    for set_by in [-hour, hour] {
+        let harness = Harness::new(|builder| builder);
+        harness.set_available(false);
+        assert_eq!(harness.reason(), REASON_DIRECTORY_UNAVAILABLE);
+        harness.set_available(true);
+        harness.set_clock_by(set_by);
+        harness.advance(299);
+        assert_eq!(harness.reason(), REASON_DIRECTORY_UNAVAILABLE, "{set_by}");
+        assert_eq!(harness.fetches(), 1, "{set_by}");
+        harness.advance(1);
+        assert_eq!(harness.reason(), REASON_VERIFIED, "{set_by}");
+        assert_eq!(harness.fetches(), 2, "{set_by}");
+    }
+}
+
+/// How long a directory is kept is measured on that clock too, so it is used
+/// for its lifetime and no longer, with the system's time set on by three
+/// lifetimes or back by one.
+#[test]
+fn a_stored_directory_is_kept_for_its_lifetime_whatever_the_clock_is_set_to() {
+    let day = 24 * 60 * 60;
+    for set_by in [3 * day, -day] {
+        let harness = Harness::new(|builder| builder);
+        assert_eq!(harness.reason(), REASON_VERIFIED);
+        harness.set_clock_by(set_by);
+        harness.set_available(false);
+        assert_eq!(harness.reason(), REASON_VERIFIED, "{set_by}");
+        harness.advance(day - 1);
+        assert_eq!(harness.reason(), REASON_VERIFIED, "{set_by}");
+        assert_eq!(harness.fetches(), 1, "{set_by}");
+        harness.advance(1);
+        assert_eq!(harness.reason(), REASON_VERIFIED, "{set_by}");
+        wait_for_fetches(&harness, 2);
+        // Keys two lifetimes old no longer answer.
+        harness.advance(day);
+        assert_eq!(harness.reason(), REASON_DIRECTORY_UNAVAILABLE, "{set_by}");
+    }
+}
+
+/// A directory, a card with its own keys, a card that points to a directory,
+/// and a response with a `max-age` are each fetched again once their time has
+/// passed on that clock.
+#[test]
+fn each_stored_document_is_aged_on_the_clock_that_never_goes_back() {
+    const KEYS: &str = r#"{"keys":[{"kty":"oct","kid":"k","k":"AQIDBAUGBwg"}]}"#;
+    let own_keys = format!("{{\"client_id\":\"{DIRECTORY_URL}\",\"jwks\":{KEYS}}}");
+    // The client has one answer, so this is the card and the directory it
+    // points to in one.
+    let pointing = KEYS.replacen(
+        '{',
+        &format!("{{\"client_id\":\"{DIRECTORY_URL}\",\"jwks_uri\":\"{DIRECTORY_URL}\","),
+        1,
+    );
+    let mut not_fetched_again = Vec::new();
+    // What is fetched, its lifetime, and the requests one fetch of it makes.
+    for (case, agent_type, body, cache_control, lasts, requests) in [
+        ("a directory", AGENT_TYPE_JWKS_URI, KEYS, None, 60 * 60, 1),
+        (
+            "a max-age",
+            AGENT_TYPE_JWKS_URI,
+            KEYS,
+            Some("max-age=60"),
+            60,
+            1,
+        ),
+        (
+            "a card with keys",
+            AGENT_TYPE_CIMD,
+            own_keys.as_str(),
+            None,
+            60 * 60,
+            1,
+        ),
+        (
+            "a card that points to a directory",
+            AGENT_TYPE_CIMD,
+            pointing.as_str(),
+            None,
+            60 * 60,
+            2,
+        ),
+    ] {
+        let mut headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
+        headers.extend(cache_control.map(|value| ("Cache-Control".to_owned(), value.to_owned())));
+        let client = Arc::new(Answering {
+            answer: Ok(HttpResponse {
+                status: 200,
+                headers,
+                body: body.as_bytes().to_vec(),
+                ..HttpResponse::default()
+            }),
+            calls: AtomicUsize::new(0),
+        });
+        let running = Arc::new(AtomicU64::new(0));
+        let cache = {
+            let fetcher = Fetcher::new(client.clone(), 1024).with_timer(timer(&running));
+            let times = CacheTimes {
+                lifetime: TimeDelta::hours(1),
+                negative_lifetime: TimeDelta::minutes(5),
+                fetch_timeout: Duration::from_secs(60),
+            };
+            DirectoryCache::new(Arc::new(fetcher), 10, times)
+        };
+        let agent = SignatureAgentEntry {
+            label: "agent1".to_owned(),
+            value: AGENT.to_owned(),
+            agent_type: agent_type.to_owned(),
+            key_url: Some(DIRECTORY_URL.to_owned()),
+            inline_directory: None,
+        };
+        let answered = || {
+            let found = cache.lookup(&agent, Instant::now() + Duration::from_secs(30));
+            matches!(found, Lookup::Resolved(entry) if entry.is_success())
+        };
+        let calls = || client.calls.load(Ordering::SeqCst);
+        assert!(answered(), "{case}");
+        running.store(lasts - 1, Ordering::SeqCst);
+        assert!(answered(), "{case}");
+        assert_eq!(calls(), requests, "{case}");
+        running.store(lasts, Ordering::SeqCst);
+        assert!(answered(), "{case}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while calls() < 2 * requests && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if calls() < 2 * requests {
+            not_fetched_again.push(case);
+        }
+    }
+    assert!(not_fetched_again.is_empty(), "{not_fetched_again:?}");
 }
 
 /// A client that gives every request one answer and counts them.
@@ -559,15 +705,13 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
             answer,
             calls: AtomicUsize::new(0),
         });
-        let clock: crate::Clock =
-            Arc::new(|| DateTime::<Utc>::from_timestamp(SIGNED_AT, 0).unwrap());
-        let fetcher = Fetcher::new(client.clone(), Arc::clone(&clock), 1024);
+        let fetcher = Fetcher::new(client.clone(), 1024).with_timer(timer(&Arc::default()));
         let times = CacheTimes {
             lifetime: TimeDelta::hours(24),
             negative_lifetime: TimeDelta::minutes(5),
             fetch_timeout: Duration::from_secs(5),
         };
-        let cache = DirectoryCache::new(Arc::new(fetcher), clock, 10, times);
+        let cache = DirectoryCache::new(Arc::new(fetcher), 10, times);
         let agent = SignatureAgentEntry {
             label: "agent1".to_owned(),
             value: AGENT.to_owned(),
@@ -639,7 +783,7 @@ fn answering_fetcher(answer: Result<HttpResponse, HttpFailure>) -> Fetcher {
         answer,
         calls: AtomicUsize::new(0),
     });
-    Fetcher::new(client, Arc::new(Utc::now), 1024)
+    Fetcher::new(client, 1024)
 }
 
 /// A fetch whose host name lookup could not start is logged at debug level,
@@ -696,34 +840,18 @@ fn a_failed_fetch_is_a_warning_once_for_each_address_up_to_the_limit() {
     }
 }
 
-/// The addresses warned of are forgotten every hour, whatever the system's
-/// clock is set to meanwhile. An address warned of before is then warned of
-/// again, and so is a new one after the limit was reached. An address that is
-/// not fetched is still a debug message.
+/// The addresses warned of are forgotten every hour of the fetcher's timer,
+/// the only clock it has. An address warned of before is then warned of again,
+/// and so is a new one after the limit was reached. An address that is not
+/// fetched is still a debug message.
 #[test]
 fn the_addresses_warned_of_are_forgotten_every_hour() {
     let hour = WARNINGS_RESET_MINUTES * 60;
     assert_eq!(hour, 3600);
-    let day = 24 * 60 * 60;
-    for (set_by, passed, forgotten) in [
-        (0, hour - 1, false),
-        (0, hour, true),
-        (-day, hour - 1, false),
-        (-day, hour, true),
-        (day, hour - 1, false),
-    ] {
-        let case = format!("{passed}s later, with the clock set by {set_by}s");
-        let now = Arc::new(AtomicI64::new(SIGNED_AT));
-        let clock = Arc::clone(&now);
+    for (passed, forgotten) in [(hour - 1, false), (hour, true)] {
+        let case = format!("{passed}s later");
         let running = Arc::new(AtomicU64::new(0));
-        let fetcher = Fetcher::new(
-            Arc::new(Failing),
-            Arc::new(move || {
-                DateTime::<Utc>::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()
-            }),
-            1024,
-        )
-        .with_timer(timer(&running));
+        let fetcher = Fetcher::new(Arc::new(Failing), 1024).with_timer(timer(&running));
         let deadline = Instant::now() + Duration::from_secs(60);
         let level = |url: &str| {
             let messages = logged(|| {
@@ -737,7 +865,6 @@ fn the_addresses_warned_of_are_forgotten_every_hour() {
         }
         assert_eq!(level("https://a0.test/"), log::Level::Debug);
         assert_eq!(level("https://new.test/"), log::Level::Debug);
-        now.fetch_add(set_by, Ordering::SeqCst);
         running.fetch_add(passed, Ordering::SeqCst);
         let expected = if forgotten {
             log::Level::Warn
@@ -830,7 +957,7 @@ impl HttpClient for Failing {
 #[test]
 fn an_address_that_is_not_fetched_takes_no_warning() {
     for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, AGENT_TYPE_CIMD] {
-        let fetcher = Fetcher::new(Arc::new(Failing), Arc::new(Utc::now), 1024);
+        let fetcher = Fetcher::new(Arc::new(Failing), 1024);
         let deadline = Instant::now() + Duration::from_secs(60);
         let addresses: [fn(usize) -> String; 5] = [
             |i| format!("https://10.0.{}.{}/", i / 256, i % 256),
@@ -904,8 +1031,7 @@ fn keys_that_are_not_fetched_give_no_warning() {
 fn a_registry_card_is_warned_of_up_to_a_limit_of_its_own() {
     use log::Level::{Debug, Warn};
     let running = Arc::new(AtomicU64::new(0));
-    let fetcher =
-        Fetcher::new(Arc::new(Failing), Arc::new(Utc::now), 1024).with_timer(timer(&running));
+    let fetcher = Fetcher::new(Arc::new(Failing), 1024).with_timer(timer(&running));
     let deadline = Instant::now() + Duration::from_secs(60);
     let level = |run: &dyn Fn()| {
         let messages = logged(run);
@@ -981,7 +1107,7 @@ fn a_registry_read_ends_with_the_number_of_cards_not_read() {
     use log::Level::{Debug, Warn};
     let url = "https://registry.test/it's";
     let levels_and_last = |lines, timeout| {
-        let fetcher = Fetcher::new(Arc::new(Registry { lines }), Arc::new(Utc::now), 1024);
+        let fetcher = Fetcher::new(Arc::new(Registry { lines }), 1024);
         let mut messages = logged(|| {
             load_cards(&fetcher, &[url.to_owned()], timeout);
         });
@@ -1005,7 +1131,7 @@ fn a_registry_read_ends_with_the_number_of_cards_not_read() {
 #[test]
 fn a_registry_left_unread_is_a_warning() {
     let lines = "https://late.test/\n";
-    let fetcher = Fetcher::new(Arc::new(Registry { lines }), Arc::new(Utc::now), 1024);
+    let fetcher = Fetcher::new(Arc::new(Registry { lines }), 1024);
     let registries = ["https://one.test/", "https://two.test/"].map(str::to_owned);
     let messages = logged(|| {
         load_cards(&fetcher, &registries, Duration::from_secs(1));
@@ -1019,14 +1145,13 @@ fn a_registry_left_unread_is_a_warning() {
 
 /// A cache whose fetches use `client`.
 fn cache_with(client: Arc<dyn HttpClient>) -> DirectoryCache {
-    let clock: crate::Clock = Arc::new(Utc::now);
-    let fetcher = Fetcher::new(client, Arc::clone(&clock), 1024);
+    let fetcher = Fetcher::new(client, 1024);
     let times = CacheTimes {
         lifetime: TimeDelta::hours(24),
         negative_lifetime: TimeDelta::minutes(5),
         fetch_timeout: Duration::from_secs(60),
     };
-    DirectoryCache::new(Arc::new(fetcher), clock, 1000, times)
+    DirectoryCache::new(Arc::new(fetcher), 1000, times)
 }
 
 /// The directory at `url`, waited for as long as `budget`.
@@ -1268,11 +1393,9 @@ fn an_address_is_escaped_in_a_debug_message() {
     assert!(times[0].1.contains(&expected), "{times:?}");
 
     let client = Arc::new(Waiting::default());
-    let clock: crate::Clock = Arc::new(Utc::now);
-    let fetcher = Fetcher::new(client.clone(), clock.clone(), 1024);
+    let fetcher = Fetcher::new(client.clone(), 1024);
     let cache = DirectoryCache::new(
         Arc::new(fetcher),
-        clock,
         MAXIMUM_FETCHES_RUNNING + 1,
         CacheTimes {
             lifetime: TimeDelta::hours(1),
