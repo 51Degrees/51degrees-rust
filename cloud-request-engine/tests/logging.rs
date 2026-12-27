@@ -264,11 +264,11 @@ fn header_evidence_replacing_cookie_evidence_logs_a_warning() {
     let pipeline = pipeline(FakeCloud::default(), false);
     process(
         &pipeline,
-        &[("header.user-agent", "A"), ("cookie.user-agent", "B")],
+        &[("header.51d_mark", "A"), ("cookie.51d_mark", "B")],
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'header.user-agent=A' evidence conflicts with 'cookie.user-agent=B'"]
+        vec!["WARN 'header.51d_mark=A' evidence conflicts with 'cookie.51d_mark=B'"]
     );
 }
 
@@ -280,11 +280,11 @@ fn a_conflict_warning_names_each_key_as_first_spelled() {
     let pipeline = pipeline(FakeCloud::default(), false);
     process(
         &pipeline,
-        &[("Header.User-Agent", "A"), ("Cookie.USER-AGENT", "B")],
+        &[("Header.51D_Mark", "A"), ("Cookie.51D_MARK", "B")],
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'Header.User-Agent=A' evidence conflicts with 'Cookie.USER-AGENT=B'"]
+        vec!["WARN 'Header.51D_Mark=A' evidence conflicts with 'Cookie.51D_MARK=B'"]
     );
 }
 
