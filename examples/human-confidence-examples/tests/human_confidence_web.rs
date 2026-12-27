@@ -72,6 +72,8 @@ async fn evidence_keys() -> Json<serde_json::Value> {
         "header.user-agent",
         "header.sec-ch-ua",
         "query.51D_example",
+        "query.humanconfidence",
+        "query.transaction",
         "cookie.51D_example",
         "header.ja4",
         "header.h2",

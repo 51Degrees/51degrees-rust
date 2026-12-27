@@ -32,7 +32,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use fiftyone_caching::PutCache;
-use fiftyone_pipeline_core::constants::EVIDENCE_HTTP_REQUEST_KEY;
+use fiftyone_pipeline_core::constants::{
+    EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_REQUEST_KEY, EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR,
+};
 use fiftyone_pipeline_core::redact::{hide_with, leave_out, mask, redact, redact_with, HIDDEN};
 use fiftyone_pipeline_core::{
     Error, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, EvidencePrefix, FlowData,
@@ -554,10 +556,22 @@ impl CloudRequestEngine {
         let page_field = strip_prefix(transaction::PAGE_EVIDENCE);
         form.retain(|(name, _)| !name.eq_ignore_ascii_case(&page_field));
         if !sealed {
-            leave_out_stray_sealed_result(form);
+            leave_out_stray_sealed_result(data, form);
             return SealedCall::None;
         }
         leave_out_transactions(form);
+        if !data
+            .evidence_key_filter()
+            .include(human_confidence::SEALED_RESULT_EVIDENCE)
+        {
+            // No element in the pipeline accepts the sealed result, so the
+            // call does not carry it, nothing redeems it, and the page's
+            // transaction stays kept.
+            form.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
+            });
+            return SealedCall::NotSent(human_confidence::NOTHING_REDEEMS);
+        }
         let transaction = data
             .evidence()
             .get(transaction::PAGE_EVIDENCE)
@@ -620,15 +634,22 @@ impl CloudRequestEngine {
     }
 
     /// The message for a sealed result whose json call was not answered,
-    /// the first case that applies: no License Key, no transaction kept for
-    /// the page, then the request failed, or no request made where
-    /// `failed` is false because a recovery period held it back.
+    /// the first case that applies: no element in the pipeline accepts it,
+    /// once the keys the service lists are known, no License Key, no
+    /// transaction kept for the page, then the request failed, or no request
+    /// made where `failed` is false because a recovery period held it back.
     fn unanswered_message(&self, data: &FlowData, failed: bool) -> &'static str {
         let kept = data
             .evidence()
             .get(transaction::PAGE_EVIDENCE)
             .is_some_and(|page| self.transactions.holds(page));
-        if self.license_key.is_none() {
+        if self.evidence_filter.get().is_some()
+            && !data
+                .evidence_key_filter()
+                .include(human_confidence::SEALED_RESULT_EVIDENCE)
+        {
+            human_confidence::NOTHING_REDEEMS
+        } else if self.license_key.is_none() {
             human_confidence::NO_LICENSE_KEY
         } else if !kept {
             human_confidence::NO_TRANSACTION
@@ -643,9 +664,9 @@ impl CloudRequestEngine {
     /// `from` names.
     ///
     /// The credentials lead the body, followed by the asked-for property list
-    /// when there is one. Every evidence value then has its prefix stripped, so
-    /// `query.user-agent` becomes `user-agent`, apart from the reserved names
-    /// and the web request key. When two evidence values map to the same
+    /// when there is one. Every evidence value [`is_sent`] lets through then has
+    /// its prefix stripped, so `query.user-agent` becomes `user-agent`, apart
+    /// from the reserved names. When two evidence values map to the same
     /// stripped key in any letter case, the one whose prefix ranks first is
     /// written, as [`request_precedence`] ranks them. A request names each
     /// field as the winning key spells it, and the body a stored response is
@@ -679,10 +700,11 @@ impl CloudRequestEngine {
         // The entries give each key in lowercase, which every match below
         // uses, and as first spelled, which names the field sent.
         let accepted = self.accepted();
+        let used = data.evidence_key_filter();
         let mut entries: Vec<EvidenceEntry<'_>> = data
             .evidence()
             .entries()
-            .filter(|entry| !is_web_request_key(entry.key()))
+            .filter(|entry| is_sent(entry.key(), used))
             .filter(|entry| from == FormEvidence::All || accepted.include(entry.key()))
             .collect();
 
@@ -883,9 +905,10 @@ const CREDENTIAL_FIELDS: [&str; 3] = [
 /// Which evidence a form body is built from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FormEvidence {
-    /// Every evidence value, which is what a request sends.
+    /// Every evidence value [`is_sent`] lets through, which is what a request
+    /// sends.
     All,
-    /// Only the evidence the service lists as accepted, with each name in
+    /// Only those the service lists as accepted, with each name in
     /// lowercase, which is what a stored response is found by, as the
     /// [caching specification](https://github.com/51Degrees/specifications/blob/d72eb074feb014a22e67d19802e1158a27658664/pipeline-specification/features/caching.md#generation-of-keys)
     /// asks.
@@ -921,12 +944,13 @@ fn leave_out_transactions(form: &mut Vec<(String, String)>) {
 /// reaches the call as `humanconfidence` from any other evidence, being a
 /// header, a cookie, `server.` or no prefix, is left out, and so are the
 /// request's own `transaction` and `challenge`, so the remote server is
-/// never asked to redeem with a transaction the request chose. A blank one
-/// is left out too, and changes nothing else.
-fn leave_out_stray_sealed_result(form: &mut Vec<(String, String)>) {
-    let stray = form.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
-            && !human_confidence::is_blank(value)
+/// never asked to redeem with a transaction the request chose. That holds
+/// whether or not the call carries the evidence the value is under. A blank
+/// one is left out too, and changes nothing else.
+fn leave_out_stray_sealed_result(data: &FlowData, form: &mut Vec<(String, String)>) {
+    let stray = data.evidence().entries().any(|entry| {
+        strip_prefix(entry.key()).eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
+            && !human_confidence::is_blank(entry.value())
     });
     form.retain(|(name, _)| !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD));
     if stray {
@@ -1066,6 +1090,51 @@ impl EvidenceKeyFilter for AcceptedEvidence {
 /// names the whole request rather than a value to send.
 fn is_web_request_key(key: &str) -> bool {
     key.eq_ignore_ascii_case(EVIDENCE_HTTP_REQUEST_KEY)
+}
+
+/// The evidence a request leaves out, matched as the whole key or after a
+/// `.`.
+const NEVER_SENT: [&str; 3] = ["header.cookie", "request-query", "request-path"];
+
+/// The evidence a request leaves out unless an element in the pipeline
+/// accepts that exact key, matched as the whole key or after a `.`. The
+/// service needs it to create a 51Did from a hashed email.
+const SENT_IF_ACCEPTED: [&str; 2] = ["id.email", "id.salt"];
+
+/// Whether a lowercase evidence key is one of `names`, as the whole key or
+/// after a `.`.
+fn is_named(key: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| {
+        key.strip_suffix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with(EVIDENCE_SEPARATOR))
+    })
+}
+
+/// Whether a request carries the evidence under `key`, in a pipeline whose
+/// elements accept the keys `used` includes, by the
+/// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
+///
+/// They leave out the web request, the keys in [`NEVER_SENT`], the keys in
+/// [`SENT_IF_ACCEPTED`] that no element accepts, the cookies whose names do
+/// not start `51D_`, and the parameters whose names do not start `51D_` and
+/// that no element accepts. Every other key is sent, whether or not the
+/// service lists it. They are the rules usage sharing applies whatever its
+/// configuration, apart from the keys sent where accepted. Keys are compared
+/// without regard to case. The evidence gives them in lowercase, and a key in
+/// another case is lowered first.
+fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
+    let key = key.to_lowercase();
+    if is_web_request_key(&key) || is_named(&key, &NEVER_SENT) {
+        return false;
+    }
+    if is_named(&key, &SENT_IF_ACCEPTED) && !used.include(&key) {
+        return false;
+    }
+    match key.split_once(EVIDENCE_SEPARATOR) {
+        Some((EVIDENCE_COOKIE_PREFIX, _)) => is_answer_key(&key),
+        Some((EVIDENCE_QUERY_PREFIX, _)) => is_answer_key(&key) || used.include(&key),
+        _ => true,
+    }
 }
 
 /// Whether the cloud response carries the property that `asked` names.
@@ -1450,7 +1519,7 @@ impl CloudRequestEngine {
                 // A stray sealed result is not sent, so it is not part of the
                 // request a stored response is found by either.
                 let mut accepted = self.build_content(data, FormEvidence::Accepted);
-                leave_out_stray_sealed_result(&mut accepted);
+                leave_out_stray_sealed_result(data, &mut accepted);
                 cache_key(&accepted)
             });
         if let (Some(cache), Some(key)) = (&self.response_cache, &cache_key) {
@@ -1490,8 +1559,8 @@ impl CloudRequestEngine {
             }
         }
 
-        // The request sends every evidence value, including evidence the
-        // service does not list, because what the service uses changes over time.
+        // The request sends evidence the service does not list too, because
+        // what the service uses changes over time.
         let mut form = self.build_content(data, FormEvidence::All);
         let call = self.human_confidence_fields(data, &mut form, sealed.is_some());
         let unanswered = match &call {
@@ -2990,6 +3059,35 @@ mod tests {
             "http-request",
         ] {
             assert!(!is_web_request_key(key), "{key} is not the web request key");
+        }
+    }
+
+    /// As for the reserved names, the keys are given here in letters the
+    /// evidence would never hold.
+    #[test]
+    fn what_a_request_leaves_out_matches_in_any_letter_case() {
+        let used = EvidenceKeyFilterWhitelist::new(["query.id.email", "query.tac"]);
+        for key in [
+            "Header.COOKIE",
+            "Cookie.Session",
+            "SERVER.Request-Path",
+            "Request-QUERY",
+            "Header.ID.Email",
+            "ID.Salt",
+            "Query.Password",
+            "Server.HTTP-Request",
+        ] {
+            assert!(!is_sent(key, &used), "{key} is left out");
+        }
+        for key in [
+            "Cookie.51d_ProfileIds",
+            "Query.51D_BT7",
+            "Query.TAC",
+            "Query.ID.EMAIL",
+            "Header.X-Test",
+            "Server.Request-Method",
+        ] {
+            assert!(is_sent(key, &used), "{key} is sent");
         }
     }
 

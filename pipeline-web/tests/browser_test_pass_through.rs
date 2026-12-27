@@ -298,6 +298,39 @@ fn a_name_that_only_starts_like_an_answer_is_not_sent() {
     assert_eq!(field(&form, "other"), None, "{form:?}");
 }
 
+/// A web request through the default web pipeline gives the cloud only what
+/// the [specification](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
+/// lets the request carry.
+#[test]
+fn a_web_request_gives_the_cloud_only_what_the_rules_let_through() {
+    let cloud = Arc::new(Cloud::default());
+    let web = web_pipeline(cloud.clone());
+    let request = Request {
+        cookies: pairs(&[("name", "cookie-left-out"), ("51D_name", "cookie-kept")]),
+        query: pairs(&[("field", "query-left-out"), ("51D_field", "query-kept")]),
+        form: pairs(&[
+            ("posted", "posted-left-out"),
+            ("51D_posted", "posted-kept"),
+            ("session-id", "a-session"),
+            ("sequence", "1"),
+        ]),
+    };
+    process(&web, &request);
+    let form = cloud.last_form();
+    assert_eq!(field(&form, "user-agent"), Some("Mozilla/5.0"));
+    assert_eq!(field(&form, "51D_name"), Some("cookie-kept"));
+    assert_eq!(field(&form, "51D_field"), Some("query-kept"));
+    assert_eq!(field(&form, "51D_posted"), Some("posted-kept"));
+    assert_eq!(field(&form, "session-id"), Some("a-session"));
+    for name in ["cookie", "request-path", "request-query"] {
+        assert_eq!(field(&form, name), None, "{form:?}");
+    }
+    assert!(
+        form.iter().all(|(_, value)| !value.contains("left-out")),
+        "{form:?}"
+    );
+}
+
 #[test]
 fn a_response_cache_never_stands_in_for_an_iteration() {
     let cloud = Arc::new(Cloud::default());
