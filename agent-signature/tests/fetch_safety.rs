@@ -27,12 +27,12 @@
 use fiftyone_agent_signature_test_helpers as common;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use fiftyone_agent_signature::constants::*;
-use fiftyone_agent_signature::{AgentSignatureElement, HttpClient, HttpRequest, HttpResponse};
+use fiftyone_agent_signature::AgentSignatureElement;
 use serde_json::Value;
 
 use common::*;
@@ -509,73 +509,12 @@ fn a_registry_that_is_not_https_is_refused_when_the_element_is_built() {
     assert!(build("https://registry.example/cards").is_ok());
 }
 
-/// How long the holding client holds a request at most, so a failed test
-/// does not leave its threads waiting for ever.
-const HOLD_LIMIT: Duration = Duration::from_secs(60);
-
 /// The wait budget for the test of the fetch limit.
 const WAIT_BUDGET: Duration = Duration::from_millis(20);
 
 /// How much longer than the wait budget a request may take on a busy
 /// machine.
 const SLACK: Duration = Duration::from_secs(2);
-
-/// What the holding client has seen.
-#[derive(Default)]
-struct Held {
-    open: bool,
-    running: usize,
-    most: usize,
-    calls: usize,
-}
-
-/// A client that holds every request until it is opened, then serves the
-/// test key's directory, and records the most requests it held at once.
-#[derive(Default)]
-struct HoldingClient {
-    held: Mutex<Held>,
-    opened: Condvar,
-}
-
-impl HoldingClient {
-    fn open(&self) {
-        self.held.lock().unwrap().open = true;
-        self.opened.notify_all();
-    }
-
-    fn most(&self) -> usize {
-        self.held.lock().unwrap().most
-    }
-
-    fn calls(&self) -> usize {
-        self.held.lock().unwrap().calls
-    }
-}
-
-impl HttpClient for HoldingClient {
-    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
-        let mut held = self.held.lock().unwrap();
-        held.calls += 1;
-        held.running += 1;
-        held.most = held.most.max(held.running);
-        let deadline = Instant::now() + HOLD_LIMIT;
-        while !held.open {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            held = self.opened.wait_timeout(held, left).unwrap().0;
-        }
-        held.running -= 1;
-        drop(held);
-        Ok(HttpResponse {
-            status: 200,
-            url: request.url.to_owned(),
-            headers: vec![("Content-Type".to_owned(), DIRECTORY_MEDIA_TYPE.to_owned())],
-            body: test_key_directory(None).into_bytes(),
-        })
-    }
-}
 
 #[test]
 fn no_more_key_directory_fetches_run_at_once_than_the_limit() {

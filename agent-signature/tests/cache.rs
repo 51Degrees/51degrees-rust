@@ -32,7 +32,6 @@ use std::any::Any;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use fiftyone_agent_signature::AgentSignatureElement;
 use fiftyone_pipeline_core::{
     ElementData, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
     MapElementData, NoValueError, Pipeline, PropertyMetaData, PropertyValue, PropertyValueType,
@@ -155,13 +154,12 @@ fn is_crawler(data: &FlowData) -> PropertyValue {
 #[test]
 fn a_cached_result_keeps_the_set_is_crawler_to_its_own_request() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let element = AgentSignatureElement::builder()
-        .set_http_client(Arc::new(FakeClient::default().with(
-            DIRECTORY_URL,
-            FakeResponse::directory(test_key_directory(None)),
-        )))
-        .build()
-        .expect("the element");
+    let element = builder_with(Arc::new(FakeClient::default().with(
+        DIRECTORY_URL,
+        FakeResponse::directory(test_key_directory(None)),
+    )))
+    .build()
+    .expect("the element");
     let pipeline = Pipeline::builder()
         .add_element(Arc::new(CachedDeviceDetection::new(Arc::clone(&calls))))
         .add_element(Arc::new(element))

@@ -130,7 +130,7 @@ fn pipeline(
     client: FakeClient,
     configure: impl FnOnce(AgentSignatureElementBuilder) -> AgentSignatureElementBuilder,
 ) -> Arc<Pipeline> {
-    let element = configure(AgentSignatureElement::builder().set_http_client(Arc::new(client)))
+    let element = configure(builder_with(Arc::new(client)))
         .build()
         .expect("the element");
     let human_confidence = DerivedPropertyElement::builder()
@@ -556,13 +556,12 @@ fn a_signature_agent_header_alone_is_not_web_bot_auth() {
 
 #[test]
 fn a_pipeline_with_no_device_detection_still_runs_the_element() {
-    let element = AgentSignatureElement::builder()
-        .set_http_client(Arc::new(FakeClient::default().with(
-            DIRECTORY_URL,
-            FakeResponse::directory(test_key_directory(None)),
-        )))
-        .build()
-        .expect("the element");
+    let element = builder_with(Arc::new(FakeClient::default().with(
+        DIRECTORY_URL,
+        FakeResponse::directory(test_key_directory(None)),
+    )))
+    .build()
+    .expect("the element");
     let pipeline = Pipeline::builder()
         .add_element(Arc::new(element))
         .build()
@@ -639,12 +638,7 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
             DIRECTORY_URL,
             FakeResponse::directory(test_key_directory(None)),
         );
-        Arc::new(
-            AgentSignatureElement::builder()
-                .set_http_client(Arc::new(client))
-                .build()
-                .expect("the element"),
-        )
+        Arc::new(builder_with(Arc::new(client)).build().expect("the element"))
     }
     static RECORDER: Recorder = Recorder;
     let _ = log::set_logger(&RECORDER);
