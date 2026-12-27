@@ -59,12 +59,18 @@ const SECOND_ANSWER_NAME: &str = "51D_W4tL8n";
 /// The answers a browser sends, in the compressed form.
 const ANSWERS: &str = "3z|eJzLSM3JyQcABiwCFQ";
 
+/// Evidence keys that a request leaves out even where the service lists them.
+const LEFT_OUT_KEYS: &str = r#"["header.user-agent","header.cookie","cookie.name",
+    "server.request-path","server.request-query"]"#;
+
 /// A transport that records each data request and answers with an empty
-/// device, or with the body given.
+/// device, or with the body given. It lists [`EVIDENCE_KEYS`], or the keys
+/// given.
 #[derive(Default)]
 struct Cloud {
     sent: Mutex<Vec<CloudHttpRequest>>,
     answer: Option<&'static str>,
+    keys: Option<&'static str>,
 }
 
 impl Cloud {
@@ -88,7 +94,7 @@ impl Cloud {
 impl CloudHttpClient for Cloud {
     fn send(&self, request: &CloudHttpRequest) -> Result<CloudHttpResponse, String> {
         let body = if request.url.contains("evidencekeys") {
-            EVIDENCE_KEYS
+            self.keys.unwrap_or(EVIDENCE_KEYS)
         } else if request.url.contains("accessibleproperties") {
             r#"{"Products":{}}"#
         } else {
@@ -109,14 +115,23 @@ struct Request {
     cookies: Vec<(String, String)>,
     query: Vec<(String, String)>,
     form: Vec<(String, String)>,
+    /// The Cookie header.
+    cookie_header: Option<&'static str>,
+    /// The path and query string of the request line.
+    target: Option<&'static str>,
 }
 
 impl RequestData for Request {
     fn headers(&self) -> Vec<(String, String)> {
-        vec![
-            ("User-Agent".to_owned(), "Mozilla/5.0".to_owned()),
-            ("Host".to_owned(), "publisher.example.test".to_owned()),
-        ]
+        let mut headers = pairs(&[
+            ("User-Agent", "Mozilla/5.0"),
+            ("Host", "publisher.example.test"),
+        ]);
+        headers.extend(
+            self.cookie_header
+                .map(|value| ("Cookie".to_owned(), value.to_owned())),
+        );
+        headers
     }
     fn cookies(&self) -> Vec<(String, String)> {
         self.cookies.clone()
@@ -133,6 +148,12 @@ impl RequestData for Request {
     }
     fn is_https(&self) -> bool {
         true
+    }
+    fn method(&self) -> Option<String> {
+        self.target.map(|_| "POST".to_owned())
+    }
+    fn request_target(&self) -> Option<String> {
+        self.target.map(str::to_owned)
     }
 }
 
@@ -257,6 +278,7 @@ fn every_iteration_reaches_the_cloud_with_the_session_sequence_and_answers() {
             ("session-id", &session_id),
             ("sequence", "1"),
         ]),
+        ..Request::default()
     };
     process(&web, &callback);
     let second = cloud.last_form();
@@ -296,6 +318,53 @@ fn a_name_that_only_starts_like_an_answer_is_not_sent() {
     let form = cloud.last_form();
     assert_eq!(field(&form, "tracking"), None, "{form:?}");
     assert_eq!(field(&form, "other"), None, "{form:?}");
+}
+
+/// A web request through the default web pipeline gives the cloud only what
+/// the rules in the [specification](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
+/// let through, even where the service lists more.
+#[test]
+fn a_web_request_gives_the_cloud_only_what_the_rules_let_through() {
+    let cloud = Arc::new(Cloud {
+        keys: Some(LEFT_OUT_KEYS),
+        ..Cloud::default()
+    });
+    let web = web_pipeline(cloud.clone());
+    let request = Request {
+        cookies: pairs(&[("name", "cookie-left-out"), ("51D_name", "cookie-kept")]),
+        query: pairs(&[("field", "query-left-out"), ("51D_field", "query-kept")]),
+        form: pairs(&[
+            ("posted", "posted-left-out"),
+            ("51D_posted", "posted-kept"),
+            ("session-id", "a-session"),
+            ("sequence", "1"),
+        ]),
+        cookie_header: Some("name=header-left-out"),
+        target: Some("/path-left-out?field=query-left-out"),
+    };
+    let data = process(&web, &request);
+    // The web integration adds these, so it is the engine that leaves them out.
+    for key in [
+        "header.cookie",
+        "cookie.name",
+        "server.request-path",
+        "server.request-query",
+    ] {
+        assert!(data.evidence().get(key).is_some(), "{key}");
+    }
+    let form = cloud.last_form();
+    assert_eq!(field(&form, "user-agent"), Some("Mozilla/5.0"));
+    assert_eq!(field(&form, "51D_name"), Some("cookie-kept"));
+    assert_eq!(field(&form, "51D_field"), Some("query-kept"));
+    assert_eq!(field(&form, "51D_posted"), Some("posted-kept"));
+    assert_eq!(field(&form, "session-id"), Some("a-session"));
+    for name in ["cookie", "request-path", "request-query"] {
+        assert_eq!(field(&form, name), None, "{form:?}");
+    }
+    assert!(
+        form.iter().all(|(_, value)| !value.contains("left-out")),
+        "{form:?}"
+    );
 }
 
 #[test]
