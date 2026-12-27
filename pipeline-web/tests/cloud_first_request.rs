@@ -29,11 +29,12 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 
 use fiftyone_caching::{Cache, PutCache};
 use fiftyone_cloud_request_engine::{
-    human_confidence, CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
-    HumanConfidence,
+    human_confidence, AsyncCloudHttpClient, CloudHttpClient, CloudHttpRequest, CloudHttpResponse,
+    CloudRequestEngine, HumanConfidence, LocalBoxFuture,
 };
 use fiftyone_pipeline_core::{
     Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
@@ -84,6 +85,27 @@ impl CloudHttpClient for Cloud {
         } else {
             Err("connection refused".to_owned())
         }
+    }
+}
+
+/// The same cloud behind an asynchronous client, which waits once before each
+/// answer.
+struct AsyncCloud(Arc<Cloud>);
+
+impl AsyncCloudHttpClient for AsyncCloud {
+    fn send<'a>(
+        &'a self,
+        request: &'a CloudHttpRequest,
+    ) -> LocalBoxFuture<'a, Result<CloudHttpResponse, String>> {
+        let mut waited = false;
+        Box::pin(std::future::poll_fn(move |context| {
+            if waited {
+                return Poll::Ready(self.0.send(request));
+            }
+            waited = true;
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }))
     }
 }
 
@@ -193,11 +215,16 @@ fn evidence(data: &FlowData) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Run the engine's fetch, which the blocking client finishes in one poll.
-fn fetch(engine: &CloudRequestEngine, data: &mut FlowData) {
-    let mut fetch = std::pin::pin!(engine.fetch(data));
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(fetch.as_mut().poll(&mut context).is_ready());
+/// Drive the future to its end on this thread. The clients here never wait
+/// for anything else, so polling again is enough.
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
 }
 
 /// An element that does nothing, to run beside the engine.
@@ -254,7 +281,32 @@ fn a_fetched_first_request_sends_what_the_service_accepts() {
 
     let mut data = flow_data(&pipeline, "UA-1");
     let built = evidence(&data);
-    fetch(&engine, &mut data);
+    block_on(engine.fetch(&mut data));
+
+    assert_eq!(cloud.sent("user-agent"), [Some("UA-1".to_owned())]);
+    assert_eq!(evidence(&data), built, "the evidence is as it was built");
+}
+
+#[test]
+fn a_first_request_through_an_asynchronous_client_sends_what_the_service_accepts() {
+    let cloud = Arc::new(Cloud::default());
+    let engine = block_on(
+        CloudRequestEngine::builder()
+            .resource_key("test-resource-key")
+            .endpoint("https://cloud.example.test/api/v4/")
+            .async_http_client(Arc::new(AsyncCloud(cloud.clone())))
+            .build_async(),
+    )
+    .expect("an unreachable cloud does not fail the build");
+    let engine = Arc::new(engine);
+    cloud.reachable.store(true, Ordering::SeqCst);
+    let pipeline = pipeline(engine.clone());
+
+    let mut data = flow_data(&pipeline, "UA-1");
+    let built = evidence(&data);
+    block_on(engine.fetch(&mut data));
+    data.process()
+        .expect("processing uses the answer fetch received");
 
     assert_eq!(cloud.sent("user-agent"), [Some("UA-1".to_owned())]);
     assert_eq!(evidence(&data), built, "the evidence is as it was built");
