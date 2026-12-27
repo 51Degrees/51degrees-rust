@@ -170,7 +170,11 @@ IPv4 address is held to the same rule for the IPv4 address it carries. The
 rule covers an address written in the URI and every address a host name
 resolves to. `ReqwestClient` resolves the name itself, once, checks each
 address and connects only to one that passed, and it reads no proxy from the
-environment. A client supplied with `set_http_client` resolves names itself,
+environment. Where several passed, it tries a TCP connection to each in order.
+Each attempt has an equal share of the time left among the addresses still to
+try, and the last has all that is left. The request then goes, over a
+connection of its own, to the first address that took one, within the same
+fetch timeout. A client supplied with `set_http_client` resolves names itself,
 so it must apply the same rule when it connects, or send the fetches through a
 proxy that does. A document that arrives from any address other than the one
 asked for is refused.
