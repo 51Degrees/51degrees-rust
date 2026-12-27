@@ -34,9 +34,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::Request;
-use axum::http::Version;
+use axum::http::uri::Scheme;
+use axum::http::{Uri, Version};
 use axum::routing::get;
-use axum::Router;
+use axum::{Router, ServiceExt};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use fiftyone_agent_signature::constants::{
@@ -53,6 +54,8 @@ use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ring::signature::Ed25519KeyPair;
 use tokio::net::{TcpListener, TcpStream};
+use tower::util::MapRequestLayer;
+use tower::Layer;
 
 /// The private part of the Ed25519 test key of RFC 9421 Appendix B.1.4.
 const ED25519_SEED: [u8; 32] = [
@@ -163,6 +166,41 @@ async fn serve(app: Router) -> SocketAddr {
     address
 }
 
+/// Serve the application with `change` made to each request in front of the
+/// router.
+async fn serve_behind(app: Router, change: fn(Request) -> Request) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = MapRequestLayer::new(change).layer(app);
+    let service = ServiceExt::<Request>::into_make_service(service);
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    address
+}
+
+/// Give the Uri a scheme, with the authority the request names.
+fn add_scheme(mut request: Request) -> Request {
+    let mut parts = request.uri().clone().into_parts();
+    parts.scheme = Some(Scheme::HTTPS);
+    // The http crate makes no Uri with a scheme and no authority.
+    if parts.authority.is_none() {
+        assert!(Uri::from_parts(parts).is_err());
+        parts = request.uri().clone().into_parts();
+        parts.scheme = Some(Scheme::HTTPS);
+        let host = request.headers()["host"].to_str().unwrap();
+        parts.authority = Some(host.parse().unwrap());
+    }
+    *request.uri_mut() = Uri::from_parts(parts).unwrap();
+    request
+}
+
+/// Give the Uri another path, and keep the rest.
+fn change_path(mut request: Request) -> Request {
+    let mut parts = request.uri().clone().into_parts();
+    parts.path_and_query = Some("/changed?y=2".parse().unwrap());
+    *request.uri_mut() = Uri::from_parts(parts).unwrap();
+    request
+}
+
 /// The three headers of a GET request signed over the five request
 /// components and the agent, made to [`AUTHORITY`].
 fn sign(path: &str, query: &str) -> Vec<(&'static str, String)> {
@@ -185,6 +223,23 @@ fn sign_for(authority: &str, path: &str, query: &str) -> Vec<(&'static str, Stri
         ("\"@target-uri\"", target_uri),
         ("\"signature-agent\";key=\"agent1\"", member.clone()),
     ];
+    sign_components(&components, &member)
+}
+
+/// The three headers of a request signed over [`AUTHORITY`] and the agent
+/// alone.
+fn sign_authority() -> Vec<(&'static str, String)> {
+    let member = format!("\"{AGENT}\"");
+    let components = [
+        ("\"@authority\"", AUTHORITY.to_owned()),
+        ("\"signature-agent\";key=\"agent1\"", member.clone()),
+    ];
+    sign_components(&components, &member)
+}
+
+/// The three headers of a request signed over `components`, each as its
+/// identifier and its value.
+fn sign_components(components: &[(&str, String)], member: &str) -> Vec<(&'static str, String)> {
     let identifiers: Vec<&str> = components.iter().map(|(id, _)| *id).collect();
     let params = format!(
         "({});created={CREATED};expires={EXPIRES};keyid=\"{ED25519_THUMBPRINT}\";\
@@ -192,7 +247,7 @@ fn sign_for(authority: &str, path: &str, query: &str) -> Vec<(&'static str, Stri
         identifiers.join(" ")
     );
     let mut base = String::new();
-    for (identifier, value) in &components {
+    for (identifier, value) in components {
         base.push_str(&format!("{identifier}: {value}\n"));
     }
     base.push_str(&format!("\"@signature-params\": {params}"));
@@ -414,6 +469,43 @@ async fn an_empty_port_and_empty_signature_headers_over_a_socket() {
             format!("{STATUS_ABSENT}/{REASON_NO_SIGNATURE} HTTP/1.1 host:true"),
             "{value:?}"
         );
+    }
+}
+
+/// A layer that adds a scheme or changes the path leaves the host as it was sent,
+/// in front of the router or inside it. The router keeps the Uri it was given, so
+/// a layer inside it changes nothing a signature covers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_layer_that_adds_a_scheme_or_changes_the_path_leaves_the_host() {
+    let web = web_pipeline();
+    let target = format!("{PATH}?{QUERY}");
+    let verified = |version: &str, host: bool| {
+        format!("{STATUS_VERIFIED}/{REASON_VERIFIED} HTTP/{version} host:{host}")
+    };
+    for (name, change) in [
+        ("scheme", add_scheme as fn(Request) -> Request),
+        ("path", change_path),
+    ] {
+        let before = serve_behind(app(&web), change).await;
+        let state = FiftyOneState::from_web_pipeline(&web);
+        let router = register(Router::new().fallback(report), state);
+        let inside = serve(router.layer(MapRequestLayer::new(change))).await;
+        for (address, signed) in [
+            (before, sign_authority()),
+            (inside, sign_authority()),
+            (inside, sign(PATH, QUERY)),
+        ] {
+            assert_eq!(
+                send_http1(address, &target, &signed).await,
+                verified("1.1", true),
+                "{name}"
+            );
+            assert_eq!(
+                send_http2(address, &target, &signed).await,
+                verified("2.0", false),
+                "{name}"
+            );
+        }
     }
 }
 
