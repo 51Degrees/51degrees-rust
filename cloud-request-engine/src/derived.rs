@@ -490,7 +490,9 @@ impl FlowElement for DerivedCloudEngine {
     }
 
     fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
-        // The engine reads the request engine's response, not evidence.
+        // The sealed result and the page id sent back with it, so the request
+        // engine redeems the sealed result whether or not the service lists
+        // it. The rest the engine reads from the request engine's response.
         &self.evidence_filter
     }
 
@@ -584,7 +586,10 @@ impl DerivedCloudEngineBuilder {
             .collect();
         let engine = DerivedCloudEngine {
             request_engine: self.request_engine,
-            evidence_filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+            evidence_filter: EvidenceKeyFilterWhitelist::new([
+                crate::SEALED_RESULT_EVIDENCE,
+                crate::PAGE_EVIDENCE,
+            ]),
             metadata: OnceLock::new(),
             default_aspect_properties: default_properties
                 .iter()

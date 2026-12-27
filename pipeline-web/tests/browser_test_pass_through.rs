@@ -37,7 +37,8 @@ use std::sync::{Arc, Mutex};
 
 use fiftyone_caching::{Cache, PutCache};
 use fiftyone_cloud_request_engine::{
-    CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
+    CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine, DerivedCloudEngine,
+    DERIVED_DATA_KEY,
 };
 use fiftyone_pipeline_core::FlowData;
 use fiftyone_pipeline_web::{
@@ -469,4 +470,67 @@ fn a_response_cache_never_keeps_the_browser_tests_or_a_sealed_value() {
         assert_eq!(cloud.sent(), 2, "each visitor reaches the cloud: {answer}");
         assert_eq!(cache.len(), 0, "nothing is stored: {answer}");
     }
+}
+
+/// A page posts its sealed result and its page id to a web pipeline that holds
+/// the derived engine. The result is redeemed once, with the transaction kept
+/// for that page, and neither value is in the script or the `Vary` header.
+#[test]
+fn a_sealed_result_a_page_posts_is_redeemed() {
+    const SEALED: &str = "sealed-marker";
+    let cloud = Arc::new(Cloud {
+        answer: Some(r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#),
+        ..Cloud::default()
+    });
+    let engine = Arc::new(
+        CloudRequestEngine::builder()
+            .resource_key("test-resource-key")
+            .license_key("test-license-key")
+            .endpoint("https://cloud.example.test/api/v4/")
+            .http_client(cloud.clone())
+            .build()
+            .expect("engine builds"),
+    );
+    let derived = DerivedCloudEngine::builder()
+        .cloud_request_engine(engine.clone())
+        .build()
+        .expect("derived engine builds");
+    let web = WebPipeline::build(
+        vec![engine.clone(), Arc::new(derived)],
+        WebIntegrationOptions::default(),
+    )
+    .expect("web pipeline builds");
+    let page = engine.human_confidence_page().expect("a page");
+    let url = page.script_url("https://cloud.example.test/", "a-key");
+    let transaction = url.split("transaction=").nth(1).unwrap();
+    let request = Request {
+        form: pairs(&[
+            ("humanconfidence", SEALED),
+            ("humanconfidencepage", page.id()),
+        ]),
+        ..Request::default()
+    };
+
+    let data = process(&web, &request);
+    let form = cloud.last_form();
+    assert_eq!(field(&form, "humanconfidence"), Some(SEALED));
+    assert_eq!(field(&form, "transaction"), Some(transaction));
+    assert_eq!(field(&form, "humanconfidencepage"), None);
+    let properties = data.get(DERIVED_DATA_KEY).expect("the derived data");
+    assert_eq!(properties.human_confidence().value().unwrap(), "High");
+    assert_eq!(
+        properties.human_confidence_source().value().unwrap(),
+        "Active"
+    );
+
+    let response = serve_javascript(&data, &request, &web.endpoint_options());
+    let script = response.body_str().expect("a script body");
+    assert!(!script.contains(SEALED) && !script.contains(page.id()));
+    let vary = response.header("Vary").unwrap_or_default().to_lowercase();
+    assert!(!vary.contains("humanconfidence"), "{vary}");
+
+    process(&web, &request);
+    let form = cloud.last_form();
+    assert_eq!(field(&form, "humanconfidence"), None);
+    assert_eq!(field(&form, "transaction"), None);
 }

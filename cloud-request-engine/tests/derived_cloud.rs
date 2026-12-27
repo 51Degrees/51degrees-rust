@@ -313,6 +313,37 @@ fn a_sealed_result_that_redeems_gives_the_value_and_the_source_the_response_give
     }
 }
 
+/// The derived engine accepts the sealed result, so the request engine
+/// redeems it whatever the service lists.
+#[test]
+fn a_sealed_result_the_service_does_not_list_is_redeemed() {
+    let cloud = Cloud::answering(
+        r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#,
+    );
+    let mut listing_none = state(Some(&["HumanConfidence", "HumanConfidenceSource"]));
+    listing_none.evidence_keys.truncate(1);
+    let engine = Arc::new(
+        CloudRequestEngine::builder()
+            .resource_key(RESOURCE_KEY)
+            .license_key(LICENSE_KEY)
+            .endpoint(ENDPOINT)
+            .http_client(cloud.clone())
+            .set_state(listing_none)
+            .build()
+            .unwrap(),
+    );
+    let page = engine.human_confidence_page().unwrap().id().to_owned();
+    let data = process(
+        &pipeline(&engine),
+        &[(SEALED_RESULT_EVIDENCE, SEALED), (PAGE_EVIDENCE, &page)],
+    );
+    assert_eq!(
+        read(&data),
+        [Ok("High".to_owned()), Ok("Active".to_owned())]
+    );
+    assert!(data.errors().is_empty(), "{:?}", data.errors());
+}
+
 /// Why HumanConfidenceSource has no value where the response's
 /// humanconfidence is not High, Medium or Low.
 const UNKNOWN_HUMAN_CONFIDENCE: &str = "No value: the remote server returned a HumanConfidence this package does not know. Update the package.";

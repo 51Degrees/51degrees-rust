@@ -186,7 +186,10 @@
 //! the transaction, so the remote server binds the page's sealed result to
 //! it. The page sends its sealed result back with the id, as the parameters
 //! `humanconfidence` and `humanconfidencepage`, which the web integration
-//! adds as the evidence [`SEALED_RESULT_EVIDENCE`] and [`PAGE_EVIDENCE`].
+//! adds as the evidence [`SEALED_RESULT_EVIDENCE`] and [`PAGE_EVIDENCE`]. A
+//! web pipeline needs a [`DerivedCloudEngine`] after the engine for the
+//! sealed result to be redeemed, as that is the element that accepts the two
+//! keys.
 //!
 //! The engine redeems that sealed result inside the flow data's own json
 //! call, with the transaction it kept for the page, and
@@ -218,19 +221,21 @@
 //!
 //! ## The derived Properties as Element Data
 //!
-//! A [`DerivedCloudEngine`] after the engine gives the `derived` member of
-//! the response as [`DerivedData`], under [`DERIVED_DATA_KEY`], among it
+//! A [`DerivedCloudEngine`] after the engine gives the `derived` member of the
+//! response as [`DerivedData`], under [`DERIVED_DATA_KEY`], among it
 //! [`DerivedData::human_confidence`] and
-//! [`DerivedData::human_confidence_source`]. On a request that carries a
-//! sealed result they are the two Properties [`human_confidence()`] gives.
-//! On any other request each is the Value the response holds, or no value
-//! with the message that says why: the remote server's null reason where
+//! [`DerivedData::human_confidence_source`]. It accepts
+//! [`SEALED_RESULT_EVIDENCE`] and [`PAGE_EVIDENCE`], so a web integration adds
+//! the sealed result and the page id to the evidence. On a request that
+//! carries a sealed result they are the two Properties [`human_confidence()`]
+//! gives. On any other request each is the Value the response holds, or no
+//! value with the message that says why: the remote server's null reason where
 //! the response holds it as null, and the reason a missing Property gives,
 //! naming the Resource Key, where the response leaves it out. In a Pipeline
 //! with no Cloud Request Engine, built with no
-//! [`DerivedCloudEngineBuilder::cloud_request_engine`], nothing is redeemed:
-//! a request that carries a sealed result gives `Medium` and no source, and
-//! any other request gives both Properties no value with the reason.
+//! [`DerivedCloudEngineBuilder::cloud_request_engine`], nothing is redeemed: a
+//! request that carries a sealed result gives `Medium` and no source, and any
+//! other request gives both Properties no value with the reason.
 //!
 //! ## The browser tests as Element Data
 //!

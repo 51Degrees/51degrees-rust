@@ -26,7 +26,9 @@ as `humanconfidence` and `humanconfidencepage`. Those become the evidence
 `query.humanconfidence` and `query.humanconfidencepage`, and the engine
 redeems the sealed result inside that flow data's own json call, with the
 transaction it kept for the page, used once. Any `transaction` or `challenge`
-evidence is left out of the call.
+evidence is left out of the call. A web pipeline needs a `DerivedCloudEngine`
+after the engine for the sealed result to be redeemed, as that is the element
+that accepts the two keys.
 
 The page code always sends the sealed result, whether `HumanConfidenceSource`
 is `Active` or `Passive`, and never reads the source to decide. These are the
@@ -79,14 +81,17 @@ A page whose policy blocks any of these runs no browser tests, and gets a
 ## The derived Properties as Element Data
 
 A `DerivedCloudEngine` after the engine gives the `derived` member of the
-response as `DerivedData`, under `DERIVED_DATA_KEY`. On a request that carries
-a sealed result, its `human_confidence()` and `human_confidence_source()` are
-the two Properties above. On any other request each is the Value the response
-holds, or no value with the message that says why: the remote server's null
-reason where the response holds it as null, and the missing property reason
-where the response leaves it out. In a Pipeline with no Cloud Request Engine,
-a request that carries a sealed result gives `Medium` and no source, and any
-other request gives both no value with the reason.
+response as `DerivedData`, under `DERIVED_DATA_KEY`. It accepts
+`query.humanconfidence` and `query.humanconfidencepage`, so a web integration
+adds the sealed result and the page id to the evidence. On a request that
+carries a sealed result, its `human_confidence()` and
+`human_confidence_source()` are the two Properties above. On any other request
+each is the Value the response holds, or no value with the message that says
+why: the remote server's null reason where the response holds it as null, and
+the missing property reason where the response leaves it out. In a Pipeline
+with no Cloud Request Engine, a request that carries a sealed result gives
+`Medium` and no source, and any other request gives both no value with the
+reason.
 
 ```rust
 let derived = DerivedCloudEngine::builder()
