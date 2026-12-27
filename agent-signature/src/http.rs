@@ -165,16 +165,19 @@ pub trait HttpClient: Send + Sync {
 pub use reqwest_client::ReqwestClient;
 
 #[cfg(all(test, feature = "reqwest-client"))]
-pub(crate) use reqwest_client::{checked_addresses, first_to_connect, Lookup};
+pub(crate) use reqwest_client::{
+    checked_addresses, clients_built, connect, first_to_connect, Attempt, Chosen, Lookup,
+};
 
 #[cfg(feature = "reqwest-client")]
 mod reqwest_client {
+    use std::collections::HashMap;
     use std::future::Future;
     use std::io::Read;
     use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
     use std::pin::Pin;
     use std::sync::atomic::AtomicUsize;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError};
     use std::task::{Context, Poll, Waker};
     use std::time::{Duration, Instant};
 
@@ -192,9 +195,8 @@ mod reqwest_client {
     /// error where no thread can be had.
     pub(crate) type StartThread = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
 
-    /// Looks a host name up with the lookup given, and gives the addresses the
-    /// element connects to.
-    pub(crate) type CheckedLookUp = fn(&Lookup, &str) -> Result<Vec<IpAddr>, BoxedError>;
+    /// Says whether an address may not be fetched.
+    pub(crate) type Refuses = fn(IpAddr) -> bool;
 
     /// Opens a TCP connection to an address within the time given, and closes
     /// it.
@@ -217,11 +219,22 @@ mod reqwest_client {
     /// addresses still to try, for its TCP connection, and the last gets all
     /// that is left. The first that takes a connection is closed again, and
     /// the request is then sent to that address, over a connection of its own.
+    /// That connection has all the time that is left, because reqwest's time
+    /// limit is for the whole request. Where it can't be made, the addresses
+    /// after it are tried in the same way.
+    ///
+    /// It holds two reqwest clients, each with a thread of its own, from when
+    /// it is created. One sends the request where a host has one address, or
+    /// the URL holds the address, and the other sends it to the address chosen
+    /// from several. A fetch creates neither.
     ///
     /// Compiled only with the `reqwest-client` feature.
     #[derive(Clone)]
     pub struct ReqwestClient {
         client: reqwest::blocking::Client,
+        /// Sends each request to the address `chosen` holds for its host.
+        chosen_client: reqwest::blocking::Client,
+        chosen: Chosen,
         attempt: Arc<Attempt>,
     }
 
@@ -250,79 +263,232 @@ mod reqwest_client {
             lookup: Arc<Lookup>,
             start_thread: StartThread,
         ) -> Result<Self, String> {
-            Self::with_parts(lookup, start_thread, checked_addresses, Arc::new(connect))
-        }
-
-        /// Create a client with every part given, so the tests can connect to
-        /// a local address and stand in for an attempt.
-        pub(crate) fn with_parts(
-            lookup: Arc<Lookup>,
-            start_thread: StartThread,
-            look_up: CheckedLookUp,
-            attempt: Arc<Attempt>,
-        ) -> Result<Self, String> {
-            let client = build_client(CheckedResolver {
+            let resolver = CheckedResolver {
                 lookup,
                 start_thread,
-                look_up,
+                #[cfg(test)]
+                refuses: is_refused,
                 running: Arc::new(AtomicUsize::new(0)),
-            })?;
-            Ok(ReqwestClient { client, attempt })
+            };
+            Self::with_resolver(resolver, Arc::new(connect))
         }
 
-        /// The address of `addresses` to send the request for `url` to.
-        fn choose(&self, url: &reqwest::Url, addresses: &[IpAddr], deadline: Instant) -> IpAddr {
+        /// Create a client whose address check and attempts are the ones
+        /// given, so the tests can connect to a local address.
+        #[cfg(test)]
+        pub(crate) fn with_parts(
+            lookup: Arc<Lookup>,
+            refuses: Refuses,
+            attempt: Arc<Attempt>,
+        ) -> Result<Self, String> {
+            let resolver = CheckedResolver {
+                lookup,
+                start_thread: start_lookup_thread,
+                refuses,
+                running: Arc::new(AtomicUsize::new(0)),
+            };
+            Self::with_resolver(resolver, attempt)
+        }
+
+        fn with_resolver(resolver: CheckedResolver, attempt: Arc<Attempt>) -> Result<Self, String> {
+            let chosen = Chosen::default();
+            Ok(ReqwestClient {
+                client: build_client(resolver, |builder| builder)?,
+                // No connection is kept for another request, so that each one
+                // is made to the address chosen for it.
+                chosen_client: build_client(chosen.clone(), |builder| {
+                    builder.pool_max_idle_per_host(0)
+                })?,
+                chosen,
+                attempt,
+            })
+        }
+
+        /// Send `request`, whose URL is `url`, to the first of `addresses` that
+        /// takes a connection, by `deadline`.
+        fn send_to_first(
+            &self,
+            request: &HttpRequest<'_>,
+            url: &reqwest::Url,
+            addresses: &[IpAddr],
+            deadline: Instant,
+        ) -> Result<reqwest::Result<reqwest::blocking::Response>, HttpFailure> {
+            let time_left = || deadline.saturating_duration_since(Instant::now());
+            let host = url.host_str().unwrap_or_default();
             let port = url.port_or_known_default().unwrap_or_default();
-            first_to_connect(
-                addresses,
-                || deadline.saturating_duration_since(Instant::now()),
-                |address, share| (self.attempt)(SocketAddr::new(address, port), share).is_ok(),
-            )
+            let mut to_try = addresses;
+            loop {
+                let index = first_to_connect(to_try, time_left, |address, share| {
+                    (self.attempt)(SocketAddr::new(address, port), share).is_ok()
+                });
+                let held = self
+                    .chosen
+                    .hold(host, to_try[index], time_left())
+                    .ok_or("the request timed out")?;
+                let sent = send(&self.chosen_client, request, time_left());
+                drop(held);
+                to_try = &to_try[index + 1..];
+                if to_try.is_empty() || !sent.as_ref().is_err_and(could_not_connect) {
+                    return Ok(sent);
+                }
+            }
         }
     }
 
-    /// The client that sends the requests, with `resolver` for host names.
-    fn build_client(resolver: impl Resolve + 'static) -> Result<reqwest::blocking::Client, String> {
-        reqwest::blocking::Client::builder()
+    /// Send `request` with `client`, within `timeout`.
+    fn send(
+        client: &reqwest::blocking::Client,
+        request: &HttpRequest<'_>,
+        timeout: Duration,
+    ) -> reqwest::Result<reqwest::blocking::Response> {
+        client
+            .get(request.url)
+            .header(reqwest::header::ACCEPT, request.accept)
+            .header(reqwest::header::USER_AGENT, request.user_agent)
+            .timeout(timeout)
+            .send()
+    }
+
+    /// Whether the TCP connection of a request could not be made. That is the
+    /// one failure to connect that holds the system's own error. A failure of
+    /// TLS holds an error of the TLS library or one that wraps the system's.
+    fn could_not_connect(error: &reqwest::Error) -> bool {
+        error.is_connect()
+            && cause::<std::io::Error>(error).is_some_and(|error| error.raw_os_error().is_some())
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static CLIENTS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// How many reqwest clients this thread has built.
+    #[cfg(test)]
+    pub(crate) fn clients_built() -> usize {
+        CLIENTS_BUILT.get()
+    }
+
+    /// A client that sends the requests, with `resolver` for host names and
+    /// what `more` sets.
+    fn build_client(
+        resolver: impl Resolve + 'static,
+        more: fn(reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder,
+    ) -> Result<reqwest::blocking::Client, String> {
+        #[cfg(test)]
+        CLIENTS_BUILT.set(CLIENTS_BUILT.get() + 1);
+        let builder = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .dns_resolver(Arc::new(resolver))
+            .dns_resolver(Arc::new(resolver));
+        more(builder)
             .build()
             .map_err(|error| format!("the HTTP client could not be built: {error}"))
     }
 
     /// Opens a TCP connection to `address` within `share`, and closes it.
-    fn connect(address: SocketAddr, share: Duration) -> std::io::Result<()> {
+    pub(crate) fn connect(address: SocketAddr, share: Duration) -> std::io::Result<()> {
         TcpStream::connect_timeout(&address, share).map(drop)
     }
 
-    /// The first of `addresses`, in order, that takes a connection in its
-    /// share of the time left, which `time_left` gives. A share is the time
-    /// left divided by the addresses still to try. The last address is given
-    /// without an attempt, because the request to it has all the time that is
-    /// left. There must be at least one address.
+    /// The index of the first of `addresses`, in order, that takes a connection
+    /// in its share of the time left, which `time_left` gives. A share is the
+    /// time left divided by the addresses still to try. The last address is
+    /// given without an attempt, because the request to it has all the time
+    /// that is left. There must be at least one address.
     pub(crate) fn first_to_connect(
         addresses: &[IpAddr],
         time_left: impl Fn() -> Duration,
         mut connects: impl FnMut(IpAddr, Duration) -> bool,
-    ) -> IpAddr {
-        let mut to_try = u32::try_from(addresses.len()).unwrap_or(u32::MAX);
-        for address in addresses {
-            if to_try <= 1 || connects(*address, time_left() / to_try) {
-                return *address;
-            }
-            to_try -= 1;
-        }
-        unreachable!("the last address is always given")
+    ) -> usize {
+        let last = addresses.len() - 1;
+        (0..last)
+            .find(|index| {
+                let to_try = u32::try_from(addresses.len() - index).unwrap_or(u32::MAX);
+                connects(addresses[*index], time_left() / to_try)
+            })
+            .unwrap_or(last)
     }
 
-    /// Gives the one address chosen for a request.
-    struct ChosenAddress(IpAddr);
+    /// The addresses chosen for the requests about to connect, by host name. A
+    /// resolver is told only the host name, and two requests for one host may
+    /// have different addresses, so a host has one here at a time. A request
+    /// for the same host waits until the one before has taken its own, which it
+    /// does as it starts to connect.
+    #[derive(Clone, Default)]
+    pub(crate) struct Chosen(Arc<ChosenState>);
 
-    impl Resolve for ChosenAddress {
-        fn resolve(&self, _: Name) -> Resolving {
-            let addrs: Addrs = Box::new(std::iter::once(SocketAddr::new(self.0, 0)));
-            Box::pin(std::future::ready(Ok(addrs)))
+    #[derive(Default)]
+    struct ChosenState {
+        addresses: Mutex<HashMap<String, Arc<IpAddr>>>,
+        /// Told when an address is taken.
+        taken: Condvar,
+    }
+
+    impl Chosen {
+        /// Holds `address` for the next connection to `host`, until it is taken
+        /// or what this gives is dropped. Waits for up to `timeout` while the
+        /// host has another, and gives `None` where it still has.
+        pub(crate) fn hold(
+            &self,
+            host: &str,
+            address: IpAddr,
+            timeout: Duration,
+        ) -> Option<HeldAddress> {
+            let (mut addresses, waited) = self
+                .0
+                .taken
+                .wait_timeout_while(lock(&self.0.addresses), timeout, |addresses| {
+                    addresses.contains_key(host)
+                })
+                .unwrap_or_else(PoisonError::into_inner);
+            if waited.timed_out() {
+                return None;
+            }
+            let address = Arc::new(address);
+            addresses.insert(host.to_owned(), Arc::clone(&address));
+            Some(HeldAddress {
+                chosen: self.clone(),
+                host: host.to_owned(),
+                address,
+            })
+        }
+
+        /// Takes the address held for `host`.
+        pub(crate) fn take(&self, host: &str) -> Option<IpAddr> {
+            let address = lock(&self.0.addresses).remove(host)?;
+            self.0.taken.notify_all();
+            Some(*address)
+        }
+    }
+
+    impl Resolve for Chosen {
+        fn resolve(&self, name: Name) -> Resolving {
+            let addrs = self
+                .take(name.as_str())
+                .map(|address| Box::new(std::iter::once(SocketAddr::new(address, 0))) as Addrs)
+                .ok_or_else(|| "no address was chosen for the host name".into());
+            Box::pin(std::future::ready(addrs))
+        }
+    }
+
+    /// An address held for a request, given up when this is dropped.
+    pub(crate) struct HeldAddress {
+        chosen: Chosen,
+        host: String,
+        address: Arc<IpAddr>,
+    }
+
+    impl Drop for HeldAddress {
+        fn drop(&mut self) {
+            let mut addresses = lock(&self.chosen.0.addresses);
+            // Once it is taken, the host may have the address of another.
+            if addresses
+                .get(&self.host)
+                .is_some_and(|address| Arc::ptr_eq(address, &self.address))
+            {
+                addresses.remove(&self.host);
+                self.chosen.0.taken.notify_all();
+            }
         }
     }
 
@@ -418,17 +584,23 @@ mod reqwest_client {
     struct CheckedResolver {
         lookup: Arc<Lookup>,
         start_thread: StartThread,
-        look_up: CheckedLookUp,
+        /// The check of each address, which only the tests can replace.
+        #[cfg(test)]
+        refuses: Refuses,
         /// The lookups running now.
         running: Arc<AtomicUsize>,
     }
 
     impl Resolve for CheckedResolver {
         fn resolve(&self, name: Name) -> Resolving {
+            #[cfg(test)]
+            let refuses = self.refuses;
+            #[cfg(not(test))]
+            let refuses: Refuses = is_refused;
             let checked = CheckedLookup::start(
                 Arc::clone(&self.lookup),
                 self.start_thread,
-                self.look_up,
+                refuses,
                 &self.running,
                 name.as_str().to_owned(),
             );
@@ -462,7 +634,7 @@ mod reqwest_client {
         fn start(
             lookup: Arc<Lookup>,
             start_thread: StartThread,
-            look_up: CheckedLookUp,
+            refuses: Refuses,
             running: &Arc<AtomicUsize>,
             host: String,
         ) -> Self {
@@ -479,7 +651,7 @@ mod reqwest_client {
             };
             let started = start_thread(Box::new(move || {
                 let mut lookup_thread = lookup_thread;
-                lookup_thread.found = look_up(&*lookup, &host);
+                lookup_thread.found = checked_addresses(&*lookup, refuses, &host);
             }));
             if let Err(error) = started {
                 // The guard went with the work and gave the place back. This
@@ -529,13 +701,14 @@ mod reqwest_client {
         }
     }
 
-    /// The addresses of `host` the element connects to. An IPv4 address the
+    /// The addresses of `host` that `refuses` lets through. An IPv4 address the
     /// lookup gives in its IPv4-mapped form, as it does for one read from the
     /// hosts file, is checked and connected to as the IPv4 address. Gives
     /// the refused address reason where none passes, and a reason of its own
     /// where the lookup finds no address at all.
     pub(crate) fn checked_addresses(
         lookup: &Lookup,
+        refuses: Refuses,
         host: &str,
     ) -> Result<Vec<IpAddr>, BoxedError> {
         let found = lookup(host)?;
@@ -545,7 +718,7 @@ mod reqwest_client {
         let passed: Vec<IpAddr> = found
             .into_iter()
             .map(|address| address.to_canonical())
-            .filter(|address| !is_refused(*address))
+            .filter(|address| !refuses(*address))
             .collect();
         if passed.is_empty() {
             Err(AddressRefused.into())
@@ -561,29 +734,15 @@ mod reqwest_client {
         }
 
         fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
-            let send = |client: &reqwest::blocking::Client, timeout| {
-                client
-                    .get(request.url)
-                    .header(reqwest::header::ACCEPT, request.accept)
-                    .header(reqwest::header::USER_AGENT, request.user_agent)
-                    .timeout(timeout)
-                    .send()
-            };
             let started = Instant::now();
-            let mut sent = send(&self.client, request.timeout);
+            let mut sent = send(&self.client, request, request.timeout);
             let several = sent.as_ref().err().and_then(|error| {
                 let SeveralAddresses(addresses) = cause(error)?;
                 Some((error.url()?.clone(), addresses.clone()))
             });
             if let Some((url, addresses)) = several {
                 let deadline = started.checked_add(request.timeout).unwrap_or(started);
-                let chosen = self.choose(&url, &addresses, deadline);
-                // A client of its own, because the resolver is told only the
-                // host name, and two fetches of one host may choose different
-                // addresses.
-                let client = build_client(ChosenAddress(chosen))?;
-                let left = deadline.saturating_duration_since(Instant::now());
-                sent = send(&client, left);
+                sent = self.send_to_first(request, &url, &addresses, deadline)?;
             }
             let response = sent.map_err(|error| HttpFailure {
                 reason: describe(&error),
@@ -629,6 +788,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::address::is_refused;
     use crate::constants::{MAXIMUM_FETCHES_RUNNING, MAXIMUM_LOOKUPS_RUNNING};
 
     fn addresses(list: &[&str]) -> Vec<IpAddr> {
@@ -639,7 +799,7 @@ mod tests {
 
     /// The checked addresses, or the reason there is none.
     fn checked(lookup: &Lookup, host: &str) -> Result<Vec<IpAddr>, String> {
-        checked_addresses(lookup, host).map_err(|error| error.to_string())
+        checked_addresses(lookup, is_refused, host).map_err(|error| error.to_string())
     }
 
     fn fixed(list: &'static [&'static str]) -> impl Fn(&str) -> std::io::Result<Vec<IpAddr>> {
@@ -764,7 +924,7 @@ mod tests {
                 connects
             },
         );
-        (made, chosen.to_string())
+        (made, list[chosen].to_string())
     }
 
     /// Each address gets an equal share of the time left among those still to
@@ -829,28 +989,35 @@ mod tests {
     /// The attempts a client made, each as its address and its share.
     type Attempts = Arc<std::sync::Mutex<Vec<(SocketAddr, Duration)>>>;
 
-    /// A client that connects to any address of `list`, a local one included,
-    /// and the attempts it makes. `attempt` stands in for each connection.
+    /// The address check, with the machine's own addresses and those of RFC
+    /// 5737's 192.0.2.0/24, which no host has, let through.
+    fn refused_in_tests(address: IpAddr) -> bool {
+        let let_through = address.is_loopback()
+            || matches!(address, IpAddr::V4(address) if address.octets()[..3] == [192, 0, 2]);
+        !let_through && is_refused(address)
+    }
+
+    /// A client whose host names have the addresses of `list`, and the attempts
+    /// it makes, each of which `attempt` does.
     fn client_of(
         list: &'static [&'static str],
-        attempt: fn(SocketAddr, Duration) -> std::io::Result<()>,
+        attempt: impl Fn(SocketAddr, Duration) -> std::io::Result<()> + Send + Sync + 'static,
     ) -> (ReqwestClient, Attempts) {
         let made = Attempts::default();
         let noted = Arc::clone(&made);
-        let client = ReqwestClient::with_parts(
-            Arc::new(fixed(list)),
-            |work| {
-                std::thread::spawn(work);
-                Ok(())
-            },
-            |lookup, host| Ok(lookup(host)?),
-            Arc::new(move |address, share| {
-                noted.lock().unwrap().push((address, share));
-                attempt(address, share)
-            }),
-        )
-        .unwrap();
+        let attempt: Arc<Attempt> = Arc::new(move |address, share| {
+            noted.lock().unwrap().push((address, share));
+            attempt(address, share)
+        });
+        let client =
+            ReqwestClient::with_parts(Arc::new(fixed(list)), refused_in_tests, attempt).unwrap();
         (client, made)
+    }
+
+    /// The addresses of the attempts made.
+    fn tried(made: &Attempts) -> Vec<IpAddr> {
+        let made = made.lock().unwrap();
+        made.iter().map(|(address, _)| address.ip()).collect()
     }
 
     /// An attempt no one answers.
@@ -859,10 +1026,34 @@ mod tests {
         Err(std::io::ErrorKind::TimedOut.into())
     }
 
+    /// An attempt that fails at once.
+    fn refused(_: SocketAddr, _: Duration) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::ConnectionRefused.into())
+    }
+
+    /// An attempt that connects.
+    fn taken(_: SocketAddr, _: Duration) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// A listener on 127.0.0.1 at a port where nothing listens on ::1. A
+    /// connection to ::1 at that port is refused, or fails as well where the
+    /// machine has no IPv6.
+    fn listener() -> (std::net::TcpListener, u16) {
+        loop {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let other = SocketAddr::new("::1".parse().unwrap(), port);
+            if connect(other, Duration::from_secs(10)).is_err() {
+                return (listener, port);
+            }
+        }
+    }
+
     /// A local server that answers `count` requests with `{}`, and its port.
     fn answering(count: usize) -> (u16, std::thread::JoinHandle<()>) {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let port = server.server_addr().to_ip().unwrap().port();
+        let (listener, port) = listener();
+        let server = tiny_http::Server::from_listener(listener, None).unwrap();
         let answered = std::thread::spawn(move || {
             for _ in 0..count {
                 let request = server.recv().unwrap();
@@ -888,24 +1079,31 @@ mod tests {
     }
 
     /// Where the first address of a host takes no connection, the request goes
-    /// to the second, within the one time limit.
+    /// to the second. An address that may not be fetched is not tried and has
+    /// no share.
     #[test]
-    fn a_silent_address_leaves_time_for_the_next() {
-        let (port, answered) = answering(1);
-        let (client, made) = client_of(&["192.0.2.1", "127.0.0.1"], silent);
-        let limit = Duration::from_secs(10);
-        let url = format!("http://agent.example:{port}/keys");
-        assert_eq!(status(&client, &url, limit), Ok(200));
-        answered.join().unwrap();
-        let made = made.lock().unwrap();
-        assert_eq!(made.len(), 1, "{made:?}");
-        assert_eq!(
-            made[0].0,
-            SocketAddr::new("192.0.2.1".parse().unwrap(), port)
-        );
-        // Half of what the lookup left.
-        assert!(made[0].1 <= limit / 2, "{made:?}");
-        assert!(made[0].1 > limit / 4, "{made:?}");
+    fn the_next_address_is_fetched_where_the_first_takes_no_connection() {
+        for list in [
+            &["192.0.2.1", "127.0.0.1"][..],
+            &["10.0.0.1", "192.0.2.1", "169.254.169.254", "127.0.0.1"][..],
+        ] {
+            let (port, answered) = answering(1);
+            let (client, made) = client_of(list, refused);
+            let limit = Duration::from_secs(60);
+            let url = format!("http://agent.example:{port}/keys");
+            assert_eq!(status(&client, &url, limit), Ok(200), "{list:?}");
+            answered.join().unwrap();
+            let made = made.lock().unwrap();
+            assert_eq!(made.len(), 1, "{made:?}");
+            assert_eq!(
+                made[0].0,
+                SocketAddr::new("192.0.2.1".parse().unwrap(), port)
+            );
+            // Half of what the lookup left. A third or a quarter would be at
+            // most 20 seconds.
+            assert!(made[0].1 <= limit / 2, "{made:?}");
+            assert!(made[0].1 > limit / 3, "{made:?}");
+        }
     }
 
     /// Where no address answers, the fetch ends at its time limit with the
@@ -934,7 +1132,8 @@ mod tests {
         assert_eq!(made.lock().unwrap().len(), 2);
         assert!(took >= limit, "{took:?}");
         // A request given the whole time limit after the two attempts would
-        // end at more than six and a half seconds.
+        // end at more than six and a half seconds. The fetch was measured to
+        // end within a quarter of a second of its limit on Linux.
         assert!(took < limit + Duration::from_secs(2), "{took:?}");
     }
 
@@ -957,44 +1156,191 @@ mod tests {
     }
 
     /// Every fetch of a host with several addresses tries them again, from the
-    /// first, and the request goes to the one that took the connection.
+    /// first, and the request goes to the one that took the connection. The
+    /// client creates its two reqwest clients once, and a fetch creates none.
     #[test]
     fn every_fetch_tries_the_addresses_from_the_first() {
+        let before = clients_built();
         let (port, answered) = answering(2);
-        let (client, made) = client_of(&["127.0.0.1", "192.0.2.2"], |_, _| Ok(()));
+        let (client, made) = client_of(&["127.0.0.1", "192.0.2.2"], taken);
+        assert_eq!(clients_built() - before, 2);
         let url = format!("http://agent.example:{port}/keys");
         for _ in 0..2 {
             assert_eq!(status(&client, &url, Duration::from_secs(30)), Ok(200));
         }
         answered.join().unwrap();
-        let made = made.lock().unwrap();
-        let first = SocketAddr::new("127.0.0.1".parse().unwrap(), port);
-        assert_eq!(
-            made.iter().map(|(address, _)| *address).collect::<Vec<_>>(),
-            [first, first]
-        );
+        assert_eq!(tried(&made), addresses(&["127.0.0.1", "127.0.0.1"]));
+        assert_eq!(clients_built() - before, 2);
     }
 
-    /// With real connections, an address that refuses is passed over for the
-    /// next one, which takes the attempt and then the request.
+    /// With the client's own attempts, an address that refuses is passed over
+    /// for the next one, which takes the attempt and then the request.
     #[test]
     fn a_refused_connection_is_followed_by_the_next_address() {
         let (port, answered) = answering(1);
-        // Nothing listens on the IPv6 address, and where the machine has no
-        // IPv6 the connection fails as well. The last address isn't reached.
-        let (client, made) = client_of(&["::1", "127.0.0.1", "192.0.2.3"], |address, share| {
-            std::net::TcpStream::connect_timeout(&address, share).map(drop)
-        });
+        let (client, made) = client_of(&["::1", "127.0.0.1", "192.0.2.3"], connect);
         let url = format!("http://agent.example:{port}/keys");
         assert_eq!(status(&client, &url, Duration::from_secs(30)), Ok(200));
         answered.join().unwrap();
-        let tried: Vec<_> = made
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(address, _)| address.ip())
+        assert_eq!(tried(&made), addresses(&["::1", "127.0.0.1"]));
+    }
+
+    /// Where an address takes the attempt and then refuses the request's own
+    /// connection, the addresses after it are tried, and the one before it is
+    /// not tried again.
+    #[test]
+    fn a_request_that_cannot_connect_goes_to_the_next_address() {
+        let (port, answered) = answering(1);
+        let (client, made) = client_of(
+            &["192.0.2.1", "::1", "127.0.0.1", "192.0.2.3"],
+            |address, _| match address.ip() {
+                IpAddr::V4(address) if !address.is_loopback() => {
+                    Err(std::io::ErrorKind::ConnectionRefused.into())
+                }
+                _ => Ok(()),
+            },
+        );
+        let url = format!("http://agent.example:{port}/keys");
+        assert_eq!(status(&client, &url, Duration::from_secs(60)), Ok(200));
+        answered.join().unwrap();
+        assert_eq!(tried(&made), addresses(&["192.0.2.1", "::1", "127.0.0.1"]));
+    }
+
+    /// Over HTTPS, a request that can't connect goes to the next address as
+    /// well, and TLS is given the name in the URL. Where TLS fails, whether the
+    /// connection ends or is reset, no other address is tried.
+    #[test]
+    fn a_failure_of_tls_is_not_followed_by_the_next_address() {
+        for reset in [false, true] {
+            let (listener, port) = listener();
+            let accepted = std::thread::spawn(move || {
+                // The limit ends a failed test, where nothing connects.
+                let limit = Instant::now() + Duration::from_secs(30);
+                listener.set_nonblocking(true).unwrap();
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) => assert!(Instant::now() < limit, "{error}"),
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(30)))
+                    .unwrap();
+                // A TLS record's header ends with the length of what follows.
+                let mut header = [0; 5];
+                stream.read_exact(&mut header).unwrap();
+                let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
+                // A connection closed with something unread is reset.
+                let mut hello = vec![0; length - usize::from(reset)];
+                stream.read_exact(&mut hello).unwrap();
+                drop(stream);
+                (listener, hello)
+            });
+            let (client, made) = client_of(&["::1", "127.0.0.1", "127.0.0.1"], taken);
+            let url = format!("https://agent.example:{port}/keys");
+            let failed = status(&client, &url, Duration::from_secs(60));
+            assert!(
+                failed
+                    .as_ref()
+                    .is_err_and(|reason| !reason.contains("timed out")),
+                "{failed:?}"
+            );
+            let (listener, hello) = accepted.join().unwrap();
+            // The byte left unread to reset the connection can be the name's.
+            let name = b"agent.example";
+            assert!(reset || hello.windows(name.len()).any(|part| part == name));
+            assert_eq!(tried(&made), addresses(&["::1", "127.0.0.1"]));
+            let another = listener.accept().map(|_| ());
+            assert_eq!(
+                another.map_err(|error| error.kind()),
+                Err(std::io::ErrorKind::WouldBlock)
+            );
+        }
+    }
+
+    /// A host has one chosen address at a time, which its next connection
+    /// takes, and another waits its turn. An address given up leaves the one
+    /// that followed it alone.
+    #[test]
+    fn a_host_has_one_chosen_address_at_a_time() {
+        let chosen = Chosen::default();
+        let list = addresses(&["192.0.2.1", "192.0.2.2", "192.0.2.3"]);
+        let short = Duration::from_millis(50);
+        let first = chosen.hold("agent.example", list[0], short).unwrap();
+        assert!(chosen.hold("agent.example", list[1], short).is_none());
+        let other = chosen.hold("other.example", list[2], short).unwrap();
+
+        let waiting = {
+            let (chosen, address) = (chosen.clone(), list[1]);
+            std::thread::spawn(move || {
+                chosen.hold("agent.example", address, Duration::from_secs(60))
+            })
+        };
+        assert_eq!(chosen.take("agent.example"), Some(list[0]));
+        let second = waiting.join().unwrap().unwrap();
+        drop(first);
+        assert_eq!(chosen.take("agent.example"), Some(list[1]));
+        assert_eq!(chosen.take("agent.example"), None);
+        drop(second);
+
+        drop(other);
+        assert_eq!(chosen.take("other.example"), None);
+    }
+
+    /// Each request to an address chosen from several is made over a connection
+    /// of its own, and not over the one of the fetch before, which may be to
+    /// another address.
+    #[test]
+    fn a_connection_is_not_kept_for_another_chosen_address() {
+        let (listener, port) = listener();
+        let server = tiny_http::Server::from_listener(listener, None).unwrap();
+        let answered = std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            request
+                .respond(tiny_http::Response::from_string("{}"))
+                .unwrap();
+            server
+        });
+        let attempts = AtomicUsize::new(0);
+        let (client, _) = client_of(&["127.0.0.1", "::1"], move |_, _| {
+            match attempts.fetch_add(1, Ordering::SeqCst) {
+                0 => Ok(()),
+                _ => Err(std::io::ErrorKind::ConnectionRefused.into()),
+            }
+        });
+        let url = format!("http://agent.example:{port}/keys");
+        assert_eq!(status(&client, &url, Duration::from_secs(30)), Ok(200));
+        let server = answered.join().unwrap();
+        // Nothing listens on ::1, and the first connection is still open.
+        let second = status(&client, &url, Duration::from_secs(10));
+        assert!(
+            second
+                .as_ref()
+                .is_err_and(|reason| !reason.contains("timed out")),
+            "{second:?}"
+        );
+        drop(server);
+    }
+
+    /// As many fetches of one host as an element runs at once each reach it.
+    #[test]
+    fn fetches_of_one_host_at_the_same_time_each_reach_it() {
+        let (port, answered) = answering(MAXIMUM_FETCHES_RUNNING);
+        let (client, made) = client_of(&["127.0.0.1", "192.0.2.2"], taken);
+        let fetches: Vec<_> = (0..MAXIMUM_FETCHES_RUNNING)
+            .map(|_| {
+                let client = client.clone();
+                let url = format!("http://agent.example:{port}/keys");
+                std::thread::spawn(move || status(&client, &url, Duration::from_secs(60)))
+            })
             .collect();
-        assert_eq!(tried, addresses(&["::1", "127.0.0.1"]));
+        for fetch in fetches {
+            assert_eq!(fetch.join().unwrap(), Ok(200));
+        }
+        answered.join().unwrap();
+        assert_eq!(made.lock().unwrap().len(), MAXIMUM_FETCHES_RUNNING);
     }
 
     /// The built-in client says a name was not tried where none of its
