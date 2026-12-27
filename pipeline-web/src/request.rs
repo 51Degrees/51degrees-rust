@@ -435,6 +435,7 @@ mod tests {
                 vec!["", one],
                 vec![one, "", two],
                 vec![one, ""],
+                vec!["", ""],
             ]
             .map(|lines| {
                 let request = Headers(lines.into_iter().map(|line| (name, line)).collect());
@@ -445,6 +446,7 @@ mod tests {
                 format!(", {one}"),
                 format!("{one}, , {two}"),
                 format!("{one}, "),
+                ", ".to_owned(),
             ]
             .map(|value| vec![(format!("header.{name}"), value)]);
             assert_eq!(joined, expected);

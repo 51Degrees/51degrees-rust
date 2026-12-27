@@ -344,6 +344,13 @@ mod tests {
             for (host, expected) in [
                 ("Example.COM:", Some("example.com")),
                 ("[::1]:", Some("[::1]")),
+                ("example.com: ", Some("example.com")),
+                ("example.com:\t", Some("example.com")),
+                // The rows from here on hold with or without that rule. A
+                // port is only what follows the first colon.
+                ("example.com::", Some("example.com::")),
+                ("a:b:", Some("a:b:")),
+                ("2001:db8::", Some("2001:db8::")),
                 ("[::1]", Some("[::1]")),
                 ("example.com:8080", Some("example.com:8080")),
                 (":", None),

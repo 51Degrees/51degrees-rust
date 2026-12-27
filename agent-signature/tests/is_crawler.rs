@@ -493,7 +493,8 @@ fn one_signature_header_without_the_other_is_not_web_bot_auth() {
 
 /// A signature header with nothing in it but spaces and tabs is read as if
 /// it weren't sent (RFC 9651 section 3.2). Two empty lines are joined with a
-/// comma, so that value isn't empty and can't be read.
+/// comma, so that value isn't empty and can't be read. No other white space
+/// makes a header empty.
 #[test]
 fn an_empty_signature_header_is_not_web_bot_auth() {
     let good = Signer::default().sign();
@@ -511,6 +512,12 @@ fn an_empty_signature_header_is_not_web_bot_auth() {
         (Some("\t"), None, absent),
         (None, Some(""), absent),
         (None, Some("\t"), absent),
+        // The rows from here on hold with or without that rule.
+        (Some("\n"), Some("\n"), malformed),
+        (Some("\u{b}"), Some("\u{b}"), malformed),
+        (Some("\u{a0}"), Some("\u{a0}"), malformed),
+        (Some("\u{a0}"), None, malformed),
+        (None, Some("\u{a0}"), malformed),
         (Some(""), input, malformed),
         (Some("\t"), input, malformed),
         (signature, Some(""), malformed),

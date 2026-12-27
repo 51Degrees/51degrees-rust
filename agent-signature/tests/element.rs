@@ -393,6 +393,19 @@ fn an_empty_signature_agent_is_no_agent() {
             "{agent:?}"
         );
     }
+
+    // No other white space makes a header empty.
+    for agent in ["\n", "\u{b}", "\u{a0}"] {
+        let signed = Signed {
+            signature_agent: Some(agent.to_owned()),
+            ..Signer::default().sign()
+        };
+        assert_eq!(
+            outcome(&harness.process_signed(&signed, &[])),
+            (STATUS_INVALID.to_owned(), REASON_MALFORMED.to_owned()),
+            "{agent:?}"
+        );
+    }
 }
 
 /// Forwarded signature headers that are empty are as if they weren't sent, so
@@ -408,6 +421,7 @@ fn empty_forwarded_signature_headers_leave_the_request_its_own() {
     for (signature, input, expected) in [
         ("", "", verified),
         ("\t", " ", verified),
+        // The rows from here on hold with or without the empty header rule.
         ("", input, malformed),
         (", ", "", malformed),
     ] {
@@ -1156,23 +1170,32 @@ fn a_host_of_only_white_space_gives_no_authority() {
     }
 }
 
-/// A Host header that starts with a colon names no host, so neither
-/// `@authority` nor `@target-uri` can be rebuilt from it. Each request is
-/// signed over the header as sent, and without an empty or default port.
+/// `@authority` and `@target-uri` leave out an empty port and the default port
+/// of the scheme. A Host header that starts with a colon names no host, so
+/// neither can be rebuilt from it. Each request is signed over the host in the
+/// second column.
 #[test]
-fn a_host_that_starts_with_a_colon_gives_no_authority() {
+fn the_authority_has_a_host_and_no_empty_or_default_port() {
     let verified = || (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned());
-    let target = |host: &str| format!("https://{host}/articles/rust");
-    for (host, signed_host, expected) in [
-        ("example.com:443", "example.com", verified()),
-        ("example.com:", "example.com", verified()),
-        ("[::1]:", "[::1]", verified()),
-        ("[::1]:443", "[::1]", verified()),
-        (":443", "", component_unavailable()),
-        (":", ":", component_unavailable()),
-        (" :8443", ":8443", component_unavailable()),
-        ("::1", "::1", component_unavailable()),
+    for (scheme, host, signed_host, expected) in [
+        ("https", "example.com:", "example.com", verified()),
+        ("https", "example.com: ", "example.com", verified()),
+        ("https", "example.com:\t", "example.com", verified()),
+        ("https", "[::1]:", "[::1]", verified()),
+        ("http", "example.com:", "example.com", verified()),
+        ("http", "[::1]:", "[::1]", verified()),
+        // The rows from here on hold with or without the empty port rule.
+        ("https", "example.com:443", "example.com", verified()),
+        ("https", "[::1]:443", "[::1]", verified()),
+        ("http", "example.com:80", "example.com", verified()),
+        ("http", "example.com:443", "example.com:443", verified()),
+        ("https", "example.com::", "example.com::", verified()),
+        ("https", ":443", "", component_unavailable()),
+        ("https", ":", ":", component_unavailable()),
+        ("https", " :8443", ":8443", component_unavailable()),
+        ("https", "::1", "::1", component_unavailable()),
     ] {
+        let target = |host: &str| format!("{scheme}://{host}/articles/rust");
         let authority = Signer {
             host: signed_host.to_owned(),
             ..Signer::default()
@@ -1185,13 +1208,14 @@ fn a_host_that_starts_with_a_colon_gives_no_authority() {
         for signer in [authority, target_uri] {
             let signed = signer.sign();
             let mut evidence = signed_evidence(&signed);
-            evidence.retain(|(key, _)| *key != "header.host");
+            evidence.retain(|(key, _)| !["header.host", "header.protocol"].contains(key));
             evidence.push(("header.host", host));
+            evidence.push(("header.protocol", scheme));
             evidence.extend(REQUEST_LINE);
             assert_eq!(
                 outcome(&Harness::with_test_key().process(&evidence)),
                 expected,
-                "{host:?} for {}",
+                "{scheme} {host:?} for {}",
                 signed.signature_input
             );
         }

@@ -86,10 +86,16 @@
 //! `query.signature-input`, `query.signature-agent`, `query.host`,
 //! `query.protocol`, `query.request-method`, `query.request-path` and
 //! `query.request-query`. It accepts no other key. With the option off, which
-//! is the default, it accepts no `query.` key at all. A request holding
-//! `query.signature` or `query.signature-input` is then read wholly from the
-//! `query.` keys, and never from a mix of those and the `header.` and
+//! is the default, it accepts no `query.` key at all. With it on, the element
+//! reads the `query.` keys where `query.signature` or `query.signature-input`
+//! holds something, and the request's own headers where both are blank or
+//! missing. It never reads a mix of the `query.` keys and the `header.` and
 //! `server.` keys, because the two describe different requests.
+//!
+//! A `Signature`, `Signature-Input`, or `Signature-Agent` header that holds
+//! only spaces and tabs counts as not sent. `@authority` and `@target-uri`
+//! leave out an empty port, as in `example.com:`, the same way as the default
+//! port of the scheme.
 //!
 //! A signature may cover any request header, but the element reads a covered
 //! header only from the keys above, under the prefix the signature arrived

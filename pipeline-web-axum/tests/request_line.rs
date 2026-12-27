@@ -39,7 +39,9 @@ use axum::routing::get;
 use axum::Router;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use fiftyone_agent_signature::constants::{DIRECTORY_MEDIA_TYPE, REASON_VERIFIED, STATUS_VERIFIED};
+use fiftyone_agent_signature::constants::{
+    DIRECTORY_MEDIA_TYPE, REASON_NO_SIGNATURE, REASON_VERIFIED, STATUS_ABSENT, STATUS_VERIFIED,
+};
 use fiftyone_agent_signature::{
     AgentSignatureData, AgentSignatureElement, HttpClient, HttpRequest, HttpResponse,
 };
@@ -385,6 +387,34 @@ async fn an_absolute_target_gives_its_own_authority() {
         expected.push((authority, host, verified));
     }
     assert_eq!(answers, expected);
+}
+
+/// An empty port in the Host header is left out of the authority, and
+/// signature headers that are empty or hold only white space are read as if
+/// they weren't sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_port_and_empty_signature_headers_over_a_socket() {
+    let web = web_pipeline();
+    let address = serve(app(&web)).await;
+    let target = format!("{PATH}?{QUERY}");
+    let host = format!("{AUTHORITY}:");
+    let signed = sign(PATH, QUERY);
+    assert_eq!(
+        send_http1_with_host(address, &target, Some(&host), &signed).await,
+        format!("{STATUS_VERIFIED}/{REASON_VERIFIED} HTTP/1.1 host:true")
+    );
+
+    for value in ["", " \t"] {
+        let empty = [
+            ("signature", value.to_owned()),
+            ("signature-input", value.to_owned()),
+        ];
+        assert_eq!(
+            send_http1(address, &target, &empty).await,
+            format!("{STATUS_ABSENT}/{REASON_NO_SIGNATURE} HTTP/1.1 host:true"),
+            "{value:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
