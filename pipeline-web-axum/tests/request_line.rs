@@ -359,7 +359,7 @@ async fn a_signed_request_over_http2_gives_the_same_answer_as_the_web_crate() {
 /// A target in absolute form gives `@authority` and `@target-uri` its own
 /// authority (RFC 9421 section 2.2.3 and RFC 9112 section 3.2.2).
 #[tokio::test(flavor = "multi_thread")]
-async fn an_absolute_target_gives_the_authority_whatever_the_host_header_says() {
+async fn an_absolute_target_gives_its_own_authority() {
     let web = web_pipeline();
     let address = serve(app(&web)).await;
     let with_port = "target.example:8080";

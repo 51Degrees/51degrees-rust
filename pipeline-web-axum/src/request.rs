@@ -461,8 +461,6 @@ mod tests {
 
     #[test]
     fn the_authority_in_the_target_is_the_only_host_given() {
-        // The same host as the target's, and hosts that differ from it by
-        // their port alone.
         let uri: Uri = "http://example.com:8080/page".parse().unwrap();
         for host in ["example.com:8080", "example.com", "example.com:9090"] {
             let headers = headers_with(&[("host", host)]);
