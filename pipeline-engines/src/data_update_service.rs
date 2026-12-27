@@ -412,6 +412,31 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
         .unwrap_or("a panic with no message")
 }
 
+/// The clock the scheduled polls are timed by, which is the machine's own.
+/// The crate's own tests can stop it and move it on.
+#[derive(Default)]
+struct Clock {
+    /// The time a test has stopped the clock at.
+    #[cfg(test)]
+    stopped: Mutex<Option<(Instant, DateTime<Utc>)>>,
+}
+
+impl Clock {
+    /// The time now, as polls are timed and as dates are given.
+    fn read(&self) -> (Instant, DateTime<Utc>) {
+        #[cfg(test)]
+        if let Some(stopped) = *self.stopped.lock().unwrap() {
+            return stopped;
+        }
+        (Instant::now(), Utc::now())
+    }
+
+    /// The time now, as polls are timed.
+    fn now(&self) -> Instant {
+        self.read().0
+    }
+}
+
 /// What the scheduler waits on, under the lock its condition variable uses.
 #[derive(Default)]
 struct SchedulerState {
@@ -433,6 +458,7 @@ struct Inner {
     /// Whether the scheduler has been woken or asked to shut down.
     state: Mutex<SchedulerState>,
     callbacks: Arc<UpdateCallbacks>,
+    clock: Clock,
 }
 
 impl Inner {
@@ -443,6 +469,7 @@ impl Inner {
             wake: Condvar::new(),
             state: Mutex::new(SchedulerState::default()),
             callbacks: Arc::default(),
+            clock: Clock::default(),
         }
     }
 
@@ -662,7 +689,7 @@ impl DataUpdateService {
 
         // Schedule the first poll if automatic updates are enabled.
         if config.automatic_updates_enabled {
-            let due = Self::poll_due(&data_file);
+            let due = Self::poll_due(&self.inner.clock, &data_file);
             *registration
                 .next_poll
                 .lock()
@@ -786,21 +813,21 @@ impl DataUpdateService {
     /// once an update has been applied. While the time the engine expects
     /// new data is still ahead, that time plus a random delay, otherwise one
     /// polling interval plus a random delay.
-    fn poll_due(data_file: &AspectEngineDataFile) -> Instant {
-        let now = Utc::now();
+    fn poll_due(clock: &Clock, data_file: &AspectEngineDataFile) -> Instant {
+        let (now, today) = clock.read();
         if let Some(available) = data_file.update_available_time() {
-            if available > now {
+            if available > today {
                 // Wait until the engine expects new data to be published, then
                 // apply randomisation.
-                let wait = (available - now)
+                let wait = (available - today)
                     .to_std()
                     .unwrap_or_else(|_| Duration::from_secs(0));
-                return Instant::now()
+                return now
                     + wait
                     + Self::randomisation(data_file.configuration().max_randomisation_seconds);
             }
         }
-        Instant::now() + Self::poll_interval(data_file)
+        now + Self::poll_interval(data_file)
     }
 
     /// The polling interval for a file plus a random delay of up to its
@@ -838,7 +865,7 @@ impl DataUpdateService {
             if next_poll.is_none() {
                 return;
             }
-            *next_poll = Some(Self::poll_due(&registration.data_file));
+            *next_poll = Some(Self::poll_due(&self.inner.clock, &registration.data_file));
         }
         self.inner.wake_scheduler();
     }
@@ -1047,7 +1074,7 @@ impl ServiceHandle {
         let mut earliest: Option<Instant> = None;
 
         for registration in registrations {
-            let now = Instant::now();
+            let now = self.inner.clock.now();
             if !registration.data_file.automatic_updates_enabled() {
                 continue;
             }
@@ -1085,9 +1112,10 @@ impl ServiceHandle {
                 // that applied nothing tries again one interval after it
                 // ended.
                 let next = if applied {
-                    DataUpdateService::poll_due(&registration.data_file)
+                    DataUpdateService::poll_due(&self.inner.clock, &registration.data_file)
                 } else {
-                    Instant::now() + DataUpdateService::poll_interval(&registration.data_file)
+                    self.inner.clock.now()
+                        + DataUpdateService::poll_interval(&registration.data_file)
                 };
                 *registration
                     .next_poll
@@ -1099,7 +1127,7 @@ impl ServiceHandle {
             }
         }
 
-        sleep_until(earliest, Instant::now())
+        sleep_until(earliest, self.inner.clock.now())
     }
 
     /// Handle a file-system-watcher event, telling the callbacks when the
@@ -2091,29 +2119,31 @@ mod tests {
         let service = DataUpdateService::new();
         let service_weak = Arc::downgrade(&service.inner);
         let limit = Duration::from_secs(60);
+        let (asked, waits) = std::sync::mpsc::channel();
 
         let waiting = std::thread::spawn(move || {
             let stop = || {
-                service_weak
+                let stopping = service_weak
                     .upgrade()
-                    .is_none_or(|service| service.shutting_down())
+                    .is_none_or(|service| service.shutting_down());
+                let _ = asked.send(stopping);
+                stopping
             };
-            assert!(!stop(), "the service is still alive when the wait starts");
-            let started = Instant::now();
-            let opened = wait_until_readable(&path, limit, Duration::from_millis(50), &stop);
-            (opened, started.elapsed())
+            wait_until_readable(&path, limit, Duration::from_millis(50), &stop)
         });
 
-        // Let the wait get going, then drop the service, which sets
-        // shutting_down before any watcher is dropped.
-        std::thread::sleep(Duration::from_millis(200));
+        // Drop the service once the wait has asked and been told to carry
+        // on, which sets shutting_down before any watcher is dropped.
+        let first = waits.recv().expect("the wait never asked");
+        assert!(!first, "the service is still alive when the wait starts");
         drop(service);
 
-        let (opened, took) = waiting.join().unwrap();
+        let opened = waiting.join().unwrap();
         assert!(!opened, "a file that is not there never opens");
-        assert!(
-            took < Duration::from_secs(10),
-            "the wait took {took:?}, so dropping the service did not end it"
+        assert_eq!(
+            waits.iter().filter(|stopping| *stopping).count(),
+            1,
+            "the wait did not end the first time it was told to"
         );
     }
 
@@ -2239,7 +2269,7 @@ mod tests {
         let delays: std::collections::BTreeSet<u64> = (0..200)
             .map(|_| {
                 let start = Instant::now();
-                DataUpdateService::poll_due(&data_file)
+                DataUpdateService::poll_due(&Clock::default(), &data_file)
                     .duration_since(start)
                     .as_secs()
             })
@@ -2414,38 +2444,52 @@ mod tests {
         (engine, shared)
     }
 
+    impl Clock {
+        /// Stop the clock at the time it is.
+        fn stop(&self) {
+            let now = self.read();
+            *self.stopped.lock().unwrap() = Some(now);
+        }
+
+        /// Move the stopped clock on.
+        fn advance(&self, by: Duration) {
+            let mut stopped = self.stopped.lock().unwrap();
+            let (now, today) = stopped.expect("the clock is not stopped");
+            *stopped = Some((now + by, today + chrono::TimeDelta::from_std(by).unwrap()));
+        }
+    }
+
     /// Answer one request to a URL on this machine with the status line
     /// `status` and `body`.
     fn answer_once(status: &'static str, body: &'static [u8]) -> (String, JoinHandle<()>) {
-        answer_once_after(Duration::ZERO, status, body)
+        answer_once_when(|| {}, status, body)
     }
 
-    /// Answer one request as [`answer_once`] does, `delay` after reading it.
-    fn answer_once_after(
-        delay: Duration,
+    /// Answer one request as [`answer_once`] does, moving the stopped clock
+    /// of `handle` on by [`SLOW_ANSWER`] first, so the poll takes that long.
+    fn answer_once_slowly(
+        handle: &ServiceHandle,
         status: &'static str,
         body: &'static [u8],
     ) -> (String, JoinHandle<()>) {
-        let (url, server, _read) = answer_once_after_telling(delay, status, body);
-        (url, server)
+        let inner = Arc::clone(&handle.inner);
+        answer_once_when(move || inner.clock.advance(SLOW_ANSWER), status, body)
     }
 
-    /// Answer one request as [`answer_once_after`] does, and send the time
-    /// the request was read to the receiver returned.
-    fn answer_once_after_telling(
-        delay: Duration,
+    /// Answer one request as [`answer_once`] does, once `before` returns,
+    /// which is called when the request has been read.
+    fn answer_once_when(
+        before: impl FnOnce() + Send + 'static,
         status: &'static str,
         body: &'static [u8],
-    ) -> (String, JoinHandle<()>, std::sync::mpsc::Receiver<Instant>) {
+    ) -> (String, JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/datafile", listener.local_addr().unwrap());
-        let (read, told) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0u8; 4096];
             let _ = Read::read(&mut stream, &mut request);
-            let _ = read.send(Instant::now());
-            std::thread::sleep(delay);
+            before();
             let head = format!(
                 "{status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -2453,7 +2497,7 @@ mod tests {
             Write::write_all(&mut stream, head.as_bytes()).unwrap();
             Write::write_all(&mut stream, body).unwrap();
         });
-        (url, server, told)
+        (url, server)
     }
 
     /// A scheduler handle with no registrations, for a test to add its own.
@@ -2464,6 +2508,14 @@ mod tests {
         }
     }
 
+    /// An [`empty_handle`] whose clock is stopped, so time passes only when
+    /// a test moves it on.
+    fn stopped_handle() -> ServiceHandle {
+        let handle = empty_handle();
+        handle.inner.clock.stop();
+        handle
+    }
+
     /// Add a registration for `engine`'s data file whose poll is due now.
     fn add_due(
         handle: &ServiceHandle,
@@ -2472,7 +2524,7 @@ mod tests {
         let registration = Arc::new(Registration {
             engine: Arc::downgrade(engine),
             data_file: Arc::clone(&engine.data_files()[0]),
-            next_poll: Mutex::new(Some(Instant::now())),
+            next_poll: Mutex::new(Some(handle.inner.clock.now())),
             watcher: Mutex::new(None),
         });
         handle
@@ -2547,8 +2599,8 @@ mod tests {
         );
     }
 
-    /// How long the slow server in the tests below takes to answer, longer
-    /// than [`SHORT_INTERVAL`].
+    /// How long the slow server in the tests below takes to answer, by the
+    /// stopped clock, longer than [`SHORT_INTERVAL`].
     const SLOW_ANSWER: Duration = Duration::from_secs(2);
 
     /// A polling interval shorter than [`SLOW_ANSWER`].
@@ -2559,13 +2611,13 @@ mod tests {
     /// again at once.
     #[test]
     fn a_slow_poll_that_applies_nothing_waits_one_interval_after_it_ends() {
-        let (url, server) = answer_once_after(SLOW_ANSWER, "HTTP/1.1 304 Not Modified", b"");
+        let handle = stopped_handle();
+        let (url, server) = answer_once_slowly(&handle, "HTTP/1.1 304 Not Modified", b"");
         let (engine, shared) = dated_engine_every(&url, true, SHORT_INTERVAL.as_secs());
-        let handle = empty_handle();
         let registration = add_due(&handle, &shared);
 
         let sleep = handle.run_due_polls();
-        let ended = Instant::now();
+        let ended = handle.inner.clock.now();
         server.join().unwrap();
 
         assert_eq!(
@@ -2574,13 +2626,13 @@ mod tests {
             "an update was applied"
         );
         let wait = next_poll_after(&registration, ended);
-        assert!(
-            wait > SHORT_INTERVAL / 2 && wait <= SHORT_INTERVAL,
-            "the next poll is due {wait:?} after the poll ended, not one interval"
+        assert_eq!(
+            wait, SHORT_INTERVAL,
+            "the next poll is not due one interval after the poll ended"
         );
-        assert!(
-            sleep > SHORT_INTERVAL / 2 && sleep <= SHORT_INTERVAL,
-            "the scheduler sleeps {sleep:?} after the poll, not one interval"
+        assert_eq!(
+            sleep, SHORT_INTERVAL,
+            "the scheduler does not sleep one interval after the poll"
         );
     }
 
@@ -2589,23 +2641,23 @@ mod tests {
     /// round began has passed.
     #[test]
     fn a_poll_that_comes_due_during_a_slow_poll_runs_in_the_same_round() {
-        let (slow_url, slow_server) =
-            answer_once_after(SLOW_ANSWER, "HTTP/1.1 304 Not Modified", b"");
+        let handle = stopped_handle();
+        let (slow_url, slow_server) = answer_once_slowly(&handle, "HTTP/1.1 304 Not Modified", b"");
         let (_slow_engine, slow) = dated_engine(&slow_url, true);
         let (url, server) = answer_once("HTTP/1.1 304 Not Modified", b"");
         let (_engine, shared) = dated_engine(&url, true);
-        let handle = empty_handle();
         add_due(&handle, &slow);
         let registration = add_due(&handle, &shared);
-        *registration.next_poll.lock().unwrap() = Some(Instant::now() + SLOW_ANSWER / 2);
+        *registration.next_poll.lock().unwrap() = Some(handle.inner.clock.now() + SLOW_ANSWER / 2);
 
         handle.run_due_polls();
         slow_server.join().unwrap();
 
-        let wait = next_poll_after(&registration, Instant::now());
-        assert!(
-            wait > Duration::from_secs(POLL_SECONDS) - SLOW_TEST,
-            "the poll that came due was not run, the next is due after {wait:?}"
+        let wait = next_poll_after(&registration, handle.inner.clock.now());
+        assert_eq!(
+            wait,
+            Duration::from_secs(POLL_SECONDS),
+            "the poll that came due was not run"
         );
         server.join().unwrap();
     }
@@ -2614,24 +2666,21 @@ mod tests {
     /// counted from when the slow poll ended.
     #[test]
     fn the_sleep_after_a_slow_poll_ends_when_the_next_poll_is_due() {
-        let (slow_url, slow_server) =
-            answer_once_after(SLOW_ANSWER, "HTTP/1.1 304 Not Modified", b"");
+        let handle = stopped_handle();
+        let (slow_url, slow_server) = answer_once_slowly(&handle, "HTTP/1.1 304 Not Modified", b"");
         let (_slow_engine, slow) = dated_engine(&slow_url, true);
         let (_engine, shared) = dated_engine("http://127.0.0.1:9/unused", true);
-        let handle = empty_handle();
         add_due(&handle, &slow);
         let registration = add_due(&handle, &shared);
-        let due = Instant::now() + SLOW_ANSWER + SHORT_INTERVAL;
+        let due = handle.inner.clock.now() + SLOW_ANSWER + SHORT_INTERVAL;
         *registration.next_poll.lock().unwrap() = Some(due);
 
         let sleep = handle.run_due_polls();
-        let ended = Instant::now();
         slow_server.join().unwrap();
 
-        let until_due = due.saturating_duration_since(ended);
-        assert!(
-            sleep <= until_due + SHORT_INTERVAL / 2,
-            "the scheduler sleeps {sleep:?} when the next poll is due in {until_due:?}"
+        assert_eq!(
+            sleep, SHORT_INTERVAL,
+            "the scheduler does not sleep until the next poll is due"
         );
     }
 
@@ -2640,24 +2689,21 @@ mod tests {
     /// the end of the round rather than from when that file was seen.
     #[test]
     fn the_sleep_ends_when_a_file_seen_before_a_slow_poll_is_due() {
+        let handle = stopped_handle();
         let (_engine, shared) = dated_engine("http://127.0.0.1:9/unused", true);
-        let (slow_url, slow_server) =
-            answer_once_after(SLOW_ANSWER, "HTTP/1.1 304 Not Modified", b"");
+        let (slow_url, slow_server) = answer_once_slowly(&handle, "HTTP/1.1 304 Not Modified", b"");
         let (_slow_engine, slow) = dated_engine(&slow_url, true);
-        let handle = empty_handle();
         let registration = add_due(&handle, &shared);
         add_due(&handle, &slow);
-        let due = Instant::now() + SLOW_ANSWER + SHORT_INTERVAL;
+        let due = handle.inner.clock.now() + SLOW_ANSWER + SHORT_INTERVAL;
         *registration.next_poll.lock().unwrap() = Some(due);
 
         let sleep = handle.run_due_polls();
-        let ended = Instant::now();
         slow_server.join().unwrap();
 
-        let until_due = due.saturating_duration_since(ended);
-        assert!(
-            sleep <= until_due + SHORT_INTERVAL / 2 && sleep + SHORT_INTERVAL / 2 >= until_due,
-            "the scheduler sleeps {sleep:?} when the next poll is due in {until_due:?}"
+        assert_eq!(
+            sleep, SHORT_INTERVAL,
+            "the scheduler does not sleep until the next poll is due"
         );
     }
 
@@ -2699,12 +2745,8 @@ mod tests {
         assert_eq!(sleep_until(Some(now + ahead), now), ahead);
     }
 
-    /// A polling interval longer than [`SLOW_ANSWER`], so a file registered
-    /// as a slow poll starts comes due after that poll has ended.
-    const LONG_INTERVAL: Duration = Duration::from_secs(3);
-
-    /// How long a test waits for a poll it expects.
-    const POLL_WAIT: Duration = Duration::from_secs(10);
+    /// How long a test waits for a poll it expects, so it only ends a hang.
+    const POLL_WAIT: Duration = Duration::from_secs(60);
 
     /// A file registered while another file's slow poll runs has its first
     /// poll when it is due. The slow poll applies new data, so the round
@@ -2712,35 +2754,55 @@ mod tests {
     /// registration sends during that round must not be lost.
     #[test]
     fn a_file_registered_during_a_slow_round_is_polled_when_due() {
-        let (slow_url, slow_server, slow_read) =
-            answer_once_after_telling(SLOW_ANSWER, "HTTP/1.1 200 OK", b"new data");
+        let (read, slow_read) = std::sync::mpsc::channel();
+        let (answer, held) = std::sync::mpsc::channel::<()>();
+        let (slow_url, slow_server) = answer_once_when(
+            move || {
+                let _ = read.send(());
+                let _ = held.recv_timeout(POLL_WAIT);
+            },
+            "HTTP/1.1 200 OK",
+            b"new data",
+        );
         let (_slow_engine, slow) = dated_engine_every(&slow_url, true, SHORT_INTERVAL.as_secs());
-        let (url, server, read) =
-            answer_once_after_telling(Duration::ZERO, "HTTP/1.1 304 Not Modified", b"");
-        let (_engine, shared) = dated_engine_every(&url, true, LONG_INTERVAL.as_secs());
         let service = DataUpdateService::new();
+        let (read, polled) = std::sync::mpsc::channel();
+        let inner = Arc::downgrade(&service.inner);
+        let (url, server) = answer_once_when(
+            move || {
+                let _ = read.send(inner.upgrade().map(|inner| inner.clock.now()));
+            },
+            "HTTP/1.1 304 Not Modified",
+            b"",
+        );
+        let (_engine, shared) = dated_engine_every(&url, true, SHORT_INTERVAL.as_secs());
         service
             .register(Arc::clone(&slow), Arc::clone(&slow.data_files()[0]))
             .unwrap();
-
         slow_read
             .recv_timeout(POLL_WAIT)
             .expect("the slow poll did not start");
-        let due = Instant::now() + LONG_INTERVAL;
+
+        // The slow poll is held, so the file is registered during its round.
+        // The clock is stopped, so that file is not yet due when the round
+        // ends.
+        let clock = &service.inner.clock;
+        clock.stop();
+        let due = clock.now() + SHORT_INTERVAL;
         service
             .register(Arc::clone(&shared), Arc::clone(&shared.data_files()[0]))
             .unwrap();
-        let polled = read.recv_timeout(POLL_WAIT);
-        drop(service);
+        answer.send(()).unwrap();
         slow_server.join().unwrap();
+        let early = polled.recv_timeout(SHORT_INTERVAL / 2);
+        clock.advance(SHORT_INTERVAL);
+        let polled = polled.recv_timeout(POLL_WAIT);
+        drop(service);
 
-        let polled = polled.unwrap_or_else(|_| {
-            panic!("the file registered during the round was not polled within {POLL_WAIT:?}")
-        });
-        assert!(
-            polled + SHORT_INTERVAL / 2 >= due && polled <= due + SHORT_INTERVAL,
-            "the first poll ran {:?} from when it was due",
-            polled.max(due) - polled.min(due)
+        assert!(early.is_err(), "the first poll ran before it was due");
+        assert_eq!(
+            polled.expect("the file registered during the round was not polled"),
+            Some(due)
         );
         server.join().unwrap();
     }

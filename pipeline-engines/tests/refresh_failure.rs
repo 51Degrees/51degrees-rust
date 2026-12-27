@@ -744,35 +744,51 @@ fn a_watched_file_that_is_not_newer(dir: &Path) {
         .unwrap();
     std::thread::sleep(WATCHER_START);
 
-    std::fs::write(&path, b"version 2").unwrap();
+    // Each copy is written beside the file and renamed over it, so every
+    // event sees the whole copy with the modified time it is given.
+    let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let applied = first + NEWER;
+    let put_in_place = |version: &[u8], modified| {
+        let copy = dir.join("not-newer.tmp");
+        std::fs::write(&copy, version).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&copy)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        std::fs::rename(&copy, &path).unwrap();
+    };
+    put_in_place(b"version 2", applied);
     wait_for(&reports, |statuses| {
         statuses.contains(&AutoUpdateStatus::Success)
     });
-    let applied = std::fs::metadata(&path).unwrap().modified().unwrap();
-    std::thread::sleep(WATCHER_START);
-    let before = statuses(&reports).len();
+    let applied_at = statuses(&reports)
+        .iter()
+        .position(|status| *status == AutoUpdateStatus::Success)
+        .expect("the newer copy was not applied");
 
-    // The older copy is written beside the file and renamed over it, so no
-    // event can see a newer modified time.
-    let older = dir.join("not-newer.tmp");
-    std::fs::write(&older, b"version 0").unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&older)
-        .unwrap()
-        .set_modified(applied - OLDER)
-        .unwrap();
-    std::fs::rename(&older, &path).unwrap();
-    wait_for(&reports, |statuses| statuses.len() > before);
+    put_in_place(b"version 0", applied - OLDER);
+    wait_for(&reports, |statuses| {
+        statuses[applied_at..].contains(&AutoUpdateStatus::NotNeeded)
+    });
     drop(service);
 
-    let statuses = statuses(&reports);
+    // Any further event for the newer copy is in progress while that copy is
+    // in place. Every event that finds the older one needs no update.
+    let statuses = statuses(&reports).split_off(applied_at + 1);
+    let older = statuses
+        .iter()
+        .position(|status| *status == AutoUpdateStatus::NotNeeded)
+        .unwrap_or_else(|| panic!("the change to an older file was not reported: {statuses:?}"));
     assert!(
-        statuses.len() > before,
-        "the change to an older file was not reported: {statuses:?}"
+        statuses[..older]
+            .iter()
+            .all(|status| *status == AutoUpdateStatus::InProgress),
+        "{statuses:?}"
     );
     assert!(
-        statuses[before..]
+        statuses[older..]
             .iter()
             .all(|status| *status == AutoUpdateStatus::NotNeeded),
         "{statuses:?}"
