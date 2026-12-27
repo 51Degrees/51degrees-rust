@@ -539,10 +539,11 @@ impl CloudRequestEngine {
     /// The page id in [`PAGE_EVIDENCE`](crate::PAGE_EVIDENCE) is only for
     /// the engine, so it is never sent. Where the request carries a sealed
     /// result, evidence that strips to `transaction` or `challenge` is left
-    /// out, and the transaction kept for the page is taken, whether or not it
-    /// is used, so it is used once. The call then redeems only where the
-    /// engine has a License Key and the page has a transaction kept: it sends
-    /// that transaction as `transaction`, and names `derived.HumanConfidence`
+    /// out. Where no element in the pipeline accepts the sealed result, the
+    /// transaction kept for the page stays kept. Otherwise it is taken, whether
+    /// or not it is used, so it is used once. The call then redeems only where
+    /// the engine has a License Key and the page has a transaction kept: it
+    /// sends that transaction as `transaction`, and names `derived.HumanConfidence`
     /// and `derived.HumanConfidenceSource` in the Requested Properties,
     /// added only to the call and never to the list the missing-property
     /// check compares. Otherwise the sealed result is left out of the call,
@@ -998,7 +999,10 @@ fn is_reserved_field(field: &str) -> bool {
 const PER_REQUEST_FIELDS: [&str; 4] = ["session-id", "sequence", "ja4", "h2"];
 
 /// Whether the flow data carries any of [`PER_REQUEST_FIELDS`], under any
-/// prefix and in any letter case.
+/// prefix and in any letter case. Every key in the evidence counts, also one
+/// the request leaves out, as the
+/// [caching specification](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/features/caching.md)
+/// says.
 fn carries_per_request_evidence(data: &FlowData) -> bool {
     data.evidence().entries().any(|entry| {
         let field = strip_prefix(entry.key());

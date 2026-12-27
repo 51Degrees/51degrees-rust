@@ -257,6 +257,7 @@ fn a_request_leaves_out_what_the_specification_lists() {
         ("query.id.email", "header.x.id.email", "x.id.email", false),
         ("header.user-agent", "header.id.salt", "id.salt", false),
         ("header.id.salt", "header.id.salt", "id.salt", true),
+        // The prefix is what comes before the first dot, here too.
         ("id.salt", "id.salt", "salt", true),
         ("header.user-agent", "header.id.usage", "id.usage", true),
         // A parameter, unless it is accepted or its name starts 51D_.
