@@ -417,6 +417,42 @@ mod tests {
         );
     }
 
+    /// An empty line of `Signature` or `Signature-Input` keeps its comma in
+    /// the one value, wherever it is, as RFC 9110 section 5.2 joins every
+    /// line.
+    #[test]
+    fn an_empty_signature_header_line_keeps_its_comma() {
+        for (name, one, two) in [
+            ("Signature", "sig1=:AAAA:", "sig2=:BBBB:"),
+            (
+                "Signature-Input",
+                "sig1=(\"@authority\")",
+                "sig2=(\"@path\")",
+            ),
+        ] {
+            let joined = [
+                vec![one, two],
+                vec!["", one],
+                vec![one, "", two],
+                vec![one, ""],
+                vec!["", ""],
+            ]
+            .map(|lines| {
+                let request = Headers(lines.into_iter().map(|line| (name, line)).collect());
+                header_entries(&request)
+            });
+            let expected = [
+                format!("{one}, {two}"),
+                format!(", {one}"),
+                format!("{one}, , {two}"),
+                format!("{one}, "),
+                ", ".to_owned(),
+            ]
+            .map(|value| vec![(format!("header.{name}"), value)]);
+            assert_eq!(joined, expected);
+        }
+    }
+
     /// Cookie lines are joined with a semicolon and a space, which is how
     /// RFC 9113 section 8.2.3 has the lines HTTP/2 allows made into the one
     /// Cookie header the rest of HTTP has.

@@ -111,10 +111,10 @@ With `set_trust_forwarded_evidence` on, the element also accepts the same
 eight names under `query.`, such as `query.signature` and
 `query.request-path`, for a service that receives evidence forwarded by a
 caller's own pipeline. It accepts no other key. With the option off, which is
-the default, it accepts no `query.` key at all. A request holding
-`query.signature` or `query.signature-input` is then read wholly from the
-`query.` keys, and never from a mix of those and the `header.` and `server.`
-keys.
+the default, it accepts no `query.` key at all. With it on, the element reads
+the `query.` keys where `query.signature` or `query.signature-input` holds
+something, and the request's own headers where both are blank or missing. It
+never reads a mix of the `query.` keys and the `header.` and `server.` keys.
 
 A signature may cover any request header, but the element reads a covered
 header only from the keys above, under the prefix the signature arrived under.
@@ -137,6 +137,10 @@ The element also holds what it reads to these rules.
   Malformed.
 - A key is used only where its `kty` and `crv` are written exactly as RFC 7518
   and RFC 8037 register them, so `p-256` is not `P-256`.
+- A `Signature`, `Signature-Input`, or `Signature-Agent` header that holds only
+  spaces and tabs counts as not sent.
+- `@authority` and `@target-uri` leave out an empty port, as in `example.com:`,
+  the same way as the default port of the scheme.
 - A covered component whose value is not ASCII reports ComponentUnavailable.
 - A key directory or an agent card is read to 64 levels of nesting. A deeper
   one cannot be read.
