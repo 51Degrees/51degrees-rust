@@ -501,8 +501,10 @@ impl FlowElement for HidingElement {
 }
 
 /// An element that panics when it is asked for the text of an entry.
+#[cfg(panic = "unwind")]
 struct PanickingElement(EvidenceKeyFilterWhitelist);
 
+#[cfg(panic = "unwind")]
 impl FlowElement for PanickingElement {
     fn process(&self, _data: &mut FlowData) -> Result<()> {
         Ok(())
@@ -522,7 +524,9 @@ impl FlowElement for PanickingElement {
 }
 
 /// An element that panics when it is asked leaves the text as it was, and the
-/// elements after it are still asked.
+/// elements after it are still asked. Such a panic can only be passed over
+/// where it unwinds.
+#[cfg(panic = "unwind")]
 #[test]
 fn an_element_that_panics_leaves_the_text_as_it_was() {
     capture_logs();
@@ -713,12 +717,16 @@ fn an_element_is_given_the_text_before_anything_in_it_is_masked() {
         if let Err(returned) = data.process() {
             assert!(returned.to_string().contains(&written), "{returned}");
         }
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            data.add_error(FlowError::new("late", Error::configuration(TEXT)), true);
-        }))
-        .unwrap_err();
-        let said = payload.downcast_ref::<String>().unwrap();
-        assert!(said.contains(&written), "{said}");
+        // A panic can only be caught where it unwinds.
+        #[cfg(panic = "unwind")]
+        {
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                data.add_error(FlowError::new("late", Error::configuration(TEXT)), true);
+            }))
+            .unwrap_err();
+            let said = payload.downcast_ref::<String>().unwrap();
+            assert!(said.contains(&written), "{said}");
+        }
     }
     let records = logged_about("'holds-a-shape'");
     assert_eq!(records.len(), 2, "{records:?}");
