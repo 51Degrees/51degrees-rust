@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use fiftyone_pipeline_core::{
     ElementData, Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
-    NoValueError, Pipeline, PropertyMetaData, PropertyValue, Result, TypedKey,
+    FlowError, NoValueError, Pipeline, PropertyMetaData, PropertyValue, Result, TypedKey,
 };
 
 /// Log records from every test in this binary, as "LEVEL message".
@@ -477,4 +477,252 @@ fn asking_for_data_from_before_a_group_that_is_not_sync_is_logged_once() {
              those reads thread safe. This is logged once."
         )]
     );
+}
+
+/// An element that leaves a value of its own out of what is logged.
+struct HidingElement(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for HidingElement {
+    fn process(&self, _data: &mut FlowData) -> Result<()> {
+        Ok(())
+    }
+    fn data_key(&self) -> &str {
+        "hiding"
+    }
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+    fn error_log_text(&self, text: String, _data: &FlowData) -> String {
+        text.replace("PRIVATE", "-")
+    }
+}
+
+/// An element that panics when it is asked for the text of an entry.
+struct PanickingElement(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for PanickingElement {
+    fn process(&self, _data: &mut FlowData) -> Result<()> {
+        Ok(())
+    }
+    fn data_key(&self) -> &str {
+        "panicking"
+    }
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+    fn error_log_text(&self, _text: String, _data: &FlowData) -> String {
+        panic!("no text")
+    }
+}
+
+/// An element that panics when it is asked leaves the text as it was, and the
+/// elements after it are still asked.
+#[test]
+fn an_element_that_panics_leaves_the_text_as_it_was() {
+    capture_logs();
+    for suppress in [false, true] {
+        let mut data = Pipeline::builder()
+            .add_element(Arc::new(FailingElement::new(
+                "asks-a-panicking-one",
+                || Error::configuration("holds PRIVATE text"),
+            )))
+            .add_element(Arc::new(PanickingElement(
+                EvidenceKeyFilterWhitelist::default(),
+            )))
+            .add_element(Arc::new(HidingElement(
+                EvidenceKeyFilterWhitelist::default(),
+            )))
+            .suppress_process_exceptions(suppress)
+            .build()
+            .unwrap()
+            .create_flow_data();
+        assert_eq!(data.process().is_ok(), suppress);
+        assert_eq!(data.errors().len(), 1);
+    }
+    let records = logged_about("'asks-a-panicking-one'");
+    assert_eq!(records.len(), 2, "{records:?}");
+    assert!(
+        records.iter().all(|record| record.contains("holds - text")),
+        "{records:?}"
+    );
+}
+
+/// Every element says how an error of any other is logged, a member of a
+/// group too, and the error in the flow data stays as it was.
+#[test]
+fn an_error_is_logged_as_the_elements_let_it_be() {
+    capture_logs();
+    for grouped in [false, true] {
+        for suppress in [false, true] {
+            let failing = Arc::new(FailingElement::new("asks-the-others", || {
+                Error::configuration("holds PRIVATE text")
+            }));
+            let hiding = Arc::new(HidingElement(EvidenceKeyFilterWhitelist::default()));
+            let builder = Pipeline::builder().suppress_process_exceptions(suppress);
+            let builder = if grouped {
+                builder.add_parallel_elements([failing as Arc<dyn FlowElement>, hiding])
+            } else {
+                builder.add_element(failing).add_element(hiding)
+            };
+            let mut data = builder.build().unwrap().create_flow_data();
+            if let Err(returned) = data.process() {
+                assert!(returned.to_string().contains("holds - text"), "{returned}");
+            }
+            assert!(data.errors()[0].source.to_string().contains("PRIVATE"));
+        }
+    }
+    let records = logged_about("'asks-the-others'");
+    assert_eq!(records.len(), 4, "{records:?}");
+    assert!(
+        records.iter().all(|record| record.contains("holds - text")),
+        "{records:?}"
+    );
+}
+
+/// The error processing returns holds a copy of each element's error, of the
+/// same kind and with the same values, and each of its texts as the elements
+/// let it be written.
+#[test]
+fn the_returned_error_keeps_what_each_error_holds() {
+    let makes: [fn() -> Error; 8] = [
+        || Error::configuration("holds PRIVATE text"),
+        #[allow(deprecated)]
+        || Error::PropertyMissing {
+            property: "name PRIVATE".to_owned(),
+            element_data_key: "element PRIVATE".to_owned(),
+            reason: fiftyone_pipeline_core::MissingPropertyReason::Unknown,
+        },
+        || Error::CloudRequest {
+            status_code: 429,
+            retry_after_seconds: Some(7),
+            message: "holds PRIVATE text".to_owned(),
+        },
+        || Error::Native {
+            status: "BAD PRIVATE".to_owned(),
+            message: "holds PRIVATE text".to_owned(),
+        },
+        || Error::Pipeline {
+            message: "holds PRIVATE text".to_owned(),
+        },
+        || Error::NotProcessed {
+            message: "holds PRIVATE text".to_owned(),
+        },
+        || NoValueError::new("holds PRIVATE text").into(),
+        || Error::MissingProperty {
+            property: "name PRIVATE".to_owned(),
+            element_data_key: "element PRIVATE".to_owned(),
+            reason: fiftyone_pipeline_core::MissingPropertyReason::Unknown,
+            description: "holds PRIVATE text".to_owned(),
+        },
+    ];
+    for make in makes {
+        let returned = Pipeline::builder()
+            .add_element(Arc::new(FailingElement::new("returned-copy", make)))
+            .add_element(Arc::new(HidingElement(
+                EvidenceKeyFilterWhitelist::default(),
+            )))
+            .build()
+            .unwrap()
+            .create_flow_data()
+            .process();
+        let Err(Error::Aggregate(errors)) = returned else {
+            panic!("expected the aggregate error, got {returned:?}");
+        };
+        let own = format!("{:?}", make());
+        assert_eq!(
+            format!("{:?}", errors[0].source),
+            own.replace("PRIVATE", "-")
+        );
+    }
+}
+
+/// An aggregate an element returns is logged and returned with the message of
+/// each error in it as the elements let it be written.
+#[test]
+fn an_aggregate_is_written_as_the_elements_let_each_error_be() {
+    capture_logs();
+    for suppress in [false, true] {
+        let result = Pipeline::builder()
+            .add_element(Arc::new(FailingElement::new("returns-several", || {
+                Error::Aggregate(vec![FlowError::new(
+                    "inner",
+                    Error::configuration("holds PRIVATE text"),
+                )])
+            })))
+            .add_element(Arc::new(HidingElement(
+                EvidenceKeyFilterWhitelist::default(),
+            )))
+            .suppress_process_exceptions(suppress)
+            .build()
+            .unwrap()
+            .create_flow_data()
+            .process();
+        match result {
+            Ok(()) => assert!(suppress, "the error is returned"),
+            Err(Error::Aggregate(errors)) if !suppress => assert!(
+                matches!(
+                    &errors[0].source,
+                    Error::PipelineConfiguration { message } if message.contains("holds - text")
+                ),
+                "{errors:?}"
+            ),
+            Err(error) => panic!("unexpected error {error:?}"),
+        }
+    }
+    let records = logged_about("'returns-several'");
+    assert_eq!(records.len(), 2, "{records:?}");
+    for record in records {
+        assert!(
+            record.contains(
+                "'returns-several': 1 error(s) occurred during pipeline processing \
+                 (error in element 'inner': pipeline configuration error: holds - text)"
+            ),
+            "{record}"
+        );
+    }
+}
+
+/// An element is given each text as the error holds it, and what has the shape
+/// of a key in the text it gives back is masked afterwards.
+#[test]
+fn an_element_is_given_the_text_before_anything_in_it_is_masked() {
+    capture_logs();
+    const TEXT: &str = "holds AQPRIVATE0000000000 and AQ-NOT-A-REAL-KEY-000000";
+    let written = format!(
+        "holds AQ-0000000000 and {}",
+        fiftyone_pipeline_core::redact::mask("AQ-NOT-A-REAL-KEY-000000")
+    );
+    for suppress in [false, true] {
+        let mut data = Pipeline::builder()
+            .add_element(Arc::new(FailingElement::new("holds-a-shape", || {
+                Error::configuration(TEXT)
+            })))
+            .add_element(Arc::new(HidingElement(
+                EvidenceKeyFilterWhitelist::default(),
+            )))
+            .suppress_process_exceptions(suppress)
+            .build()
+            .unwrap()
+            .create_flow_data();
+        if let Err(returned) = data.process() {
+            assert!(returned.to_string().contains(&written), "{returned}");
+        }
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            data.add_error(FlowError::new("late", Error::configuration(TEXT)), true);
+        }))
+        .unwrap_err();
+        let said = payload.downcast_ref::<String>().unwrap();
+        assert!(said.contains(&written), "{said}");
+    }
+    let records = logged_about("'holds-a-shape'");
+    assert_eq!(records.len(), 2, "{records:?}");
+    for record in records {
+        assert!(record.contains(&written), "{record}");
+    }
 }

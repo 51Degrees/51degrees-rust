@@ -110,6 +110,9 @@ impl std::fmt::Debug for HumanConfidencePage {
 #[derive(Default)]
 pub struct HumanConfidenceTransactions {
     kept: Mutex<VecDeque<Kept>>,
+    /// The transactions taken. A log entry about a request leaves out the one
+    /// it sent.
+    taken: Mutex<VecDeque<Kept>>,
 }
 
 struct Kept {
@@ -146,10 +149,40 @@ impl HumanConfidenceTransactions {
         if page_id.is_empty() {
             return None;
         }
+        let now = Instant::now();
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        drop_old(&mut kept, Instant::now());
+        drop_old(&mut kept, now);
         let at = kept.iter().position(|entry| entry.page == page_id)?;
-        kept.remove(at).map(|entry| entry.transaction)
+        let mut entry = kept.remove(at)?;
+        // Added while `kept` is held, so [`Self::issued`] always finds it in
+        // one of the two.
+        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
+        drop_old(&mut taken, now);
+        while taken.len() >= MOST_KEPT {
+            taken.pop_front();
+        }
+        let transaction = entry.transaction.clone();
+        entry.until = now + LIFETIME;
+        taken.push_back(entry);
+        Some(transaction)
+    }
+
+    /// The transaction given to the page with this id, whether it is still
+    /// kept or was taken, leaving it as it is. For leaving it out of a log
+    /// entry, and never for redeeming with.
+    pub(crate) fn issued(&self, page_id: &str) -> Option<String> {
+        if page_id.is_empty() {
+            return None;
+        }
+        // One lock at a time, `kept` first as it is what an entry leaves.
+        [&self.kept, &self.taken].into_iter().find_map(|entries| {
+            entries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .find(|entry| entry.page == page_id)
+                .map(|entry| entry.transaction.clone())
+        })
     }
 
     /// Whether a transaction is kept for the page with this id, leaving it
@@ -214,8 +247,37 @@ mod tests {
             Some(&*page.transaction)
         );
         assert_eq!(transactions.take(page.id()), None, "used once");
+        assert!(!transactions.holds(page.id()));
         assert_eq!(transactions.take(""), None);
         assert_eq!(transactions.take("never-issued"), None);
+    }
+
+    #[test]
+    fn an_issued_transaction_is_read_before_and_after_it_is_taken() {
+        let transactions = HumanConfidenceTransactions::default();
+        let page = transactions.issue().unwrap();
+        for _ in 0..2 {
+            let issued = transactions.issued(page.id());
+            assert_eq!(issued.as_deref(), Some(&*page.transaction));
+        }
+        assert!(transactions.take(page.id()).is_some(), "still kept");
+        let issued = transactions.issued(page.id());
+        assert_eq!(issued.as_deref(), Some(&*page.transaction));
+        assert_eq!(transactions.issued(""), None);
+        assert_eq!(transactions.issued("never-issued"), None);
+    }
+
+    #[test]
+    fn the_oldest_transaction_taken_is_let_go() {
+        let transactions = HumanConfidenceTransactions::default();
+        let first = transactions.issue().unwrap();
+        transactions.take(first.id());
+        for _ in 0..MOST_KEPT {
+            let page = transactions.issue().unwrap();
+            transactions.take(page.id());
+        }
+        assert_eq!(transactions.issued(first.id()), None);
+        assert_eq!(transactions.taken.lock().unwrap().len(), MOST_KEPT);
     }
 
     #[test]

@@ -199,6 +199,14 @@ address is not one to fetch is not counted as a card. The warning of a shared
 secret, once an hour for each key id, and the one of a first Timeout, once an
 hour for each directory, have the same limit.
 
+Each address, key id, and failure reason in a log entry about a request is
+written as `FlowData::error_log_text` gives it, before it is cut to 200
+characters. A cloud request engine in the same pipeline leaves out the License
+Key, the sealed result, and the transaction there. A fetch runs on a thread of
+its own, so its entries use a copy of the request's evidence, and have
+`(hidden)` alone for an address or a reason where the pipeline is gone or an
+element has replaced a value in it.
+
 Where registries of agent cards are configured, each must be HTTPS with no
 user information, and they are read once for the life of the element. A
 registry or card that cannot be fetched at that read, for any reason, is not

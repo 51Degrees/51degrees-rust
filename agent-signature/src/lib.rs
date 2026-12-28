@@ -184,6 +184,7 @@ mod http;
 mod keys;
 mod messages;
 mod pending;
+mod request_text;
 mod signature_agent;
 mod signature_base;
 mod signature_input;

@@ -348,14 +348,15 @@ impl AgentSignatureElement {
     ///
     /// Beside the values it says whether the request carries a Web Bot Auth
     /// signature, which makes it a crawler's, verified or not.
-    fn values_for(&self, evidence: &Evidence) -> (Arc<AgentSignatureValues>, bool) {
+    fn values_for(&self, data: &FlowData) -> (Arc<AgentSignatureValues>, bool) {
+        let evidence = data.evidence();
         let source = self.find_source(evidence);
         let signature = signature_header(evidence, source.signature);
         let input = signature_header(evidence, source.input);
         if signature.is_none() && input.is_none() {
             return (Arc::clone(&self.absent), false);
         }
-        let outcome = self.evaluate(evidence, source, signature, input);
+        let outcome = self.evaluate(data, source, signature, input);
         let web_bot_auth = outcome.web_bot_auth;
         (Arc::new(outcome.into_values()), web_bot_auth)
     }
@@ -379,7 +380,7 @@ impl AgentSignatureElement {
 
     fn evaluate(
         &self,
-        evidence: &Evidence,
+        data: &FlowData,
         source: &Source,
         signature: Option<&str>,
         input: Option<&str>,
@@ -407,7 +408,7 @@ impl AgentSignatureElement {
             result.web_bot_auth = web_bot_auth;
             return result;
         };
-        let mut result = self.evaluate_signatures(evidence, source, &candidates, outcome);
+        let mut result = self.evaluate_signatures(data, source, &candidates, outcome);
         result.web_bot_auth = web_bot_auth;
         result
     }
@@ -416,13 +417,13 @@ impl AgentSignatureElement {
     /// into them.
     fn evaluate_signatures(
         &self,
-        evidence: &Evidence,
+        data: &FlowData,
         source: &Source,
         candidates: &[SignatureCandidate],
         mut outcome: Outcome,
     ) -> Outcome {
         let mut agents = None;
-        if let Some(header) = signature_header(evidence, source.agent) {
+        if let Some(header) = signature_header(data.evidence(), source.agent) {
             let Some(parsed) =
                 parse_signature_agents(header, self.settings.allow_legacy_signature_agent)
             else {
@@ -451,7 +452,7 @@ impl AgentSignatureElement {
             let mut attempt = Outcome::new(NO_VALUE_DETAIL_NOT_SENT);
             attempt.agent = outcome.agent.clone();
             let result = self.evaluate_candidate(
-                evidence,
+                data,
                 source,
                 candidate,
                 agents.as_deref(),
@@ -479,7 +480,7 @@ impl AgentSignatureElement {
     /// check against the key the agent publishes.
     fn evaluate_candidate(
         &self,
-        evidence: &Evidence,
+        data: &FlowData,
         source: &Source,
         candidate: &SignatureCandidate,
         agents: Option<&[SignatureAgentEntry]>,
@@ -562,7 +563,7 @@ impl AgentSignatureElement {
             );
         }
         let resolver = EvidenceResolver {
-            evidence,
+            evidence: data.evidence(),
             source,
             filter: &self.filter,
             dictionaries: RefCell::new(HashMap::new()),
@@ -590,9 +591,9 @@ impl AgentSignatureElement {
                 )
             }
         };
-        let entry = match self.cache.lookup(agent, wait_end) {
+        let entry = match self.cache.lookup(agent, wait_end, data) {
             Lookup::Pending => {
-                self.log_directory_pending(agent.key_url.as_deref().unwrap_or_default());
+                self.log_directory_pending(agent.key_url.as_deref().unwrap_or_default(), data);
                 return outcome.fail(
                     STATUS_TIMEOUT,
                     REASON_DIRECTORY_PENDING,
@@ -625,7 +626,7 @@ impl AgentSignatureElement {
         let algorithm = resolve_algorithm(key, candidate.algorithm.as_deref());
         outcome.algorithm = Some(algorithm.name.clone());
         if !algorithm.supported {
-            self.report_unsupported_algorithm(&algorithm.name, key_id);
+            self.report_unsupported_algorithm(&algorithm.name, key_id, data);
             return outcome.fail(
                 STATUS_UNVERIFIED,
                 REASON_UNSUPPORTED_ALGORITHM,
@@ -730,7 +731,7 @@ impl AgentSignatureElement {
     /// rather than on every request, so every later one is at debug level. The
     /// key id is chosen by whoever holds the directory, so the set remembered
     /// is bounded.
-    fn report_unsupported_algorithm(&self, algorithm: &str, key_id: &str) {
+    fn report_unsupported_algorithm(&self, algorithm: &str, key_id: &str, data: &FlowData) {
         if algorithm == ALGORITHM_HMAC_SHA256 {
             let level = if log::log_enabled!(log::Level::Warn)
                 && remember_once(
@@ -748,7 +749,7 @@ impl AgentSignatureElement {
                  id '{}'. The Web Bot Auth protocol forbids shared secrets, so the \
                  signature was not verified. This points at a misconfigured agent and is worth \
                  an operator's attention.",
-                loggable(key_id)
+                loggable(&data.error_log_text(&key_id))
             );
         }
     }
@@ -757,9 +758,10 @@ impl AgentSignatureElement {
     /// level, so a slow or unreachable directory shows in production logs, and
     /// every later one at debug level, so a popular agent's slow directory does
     /// not drown the log.
-    fn log_directory_pending(&self, key_url: &str) {
+    fn log_directory_pending(&self, key_url: &str, data: &FlowData) {
         let budget = self.settings.wait_budget.as_millis();
-        let logged_url = loggable(key_url);
+        // Worked out only where an entry is written.
+        let logged_url = || loggable(&data.error_log_text(&key_url));
         if log::log_enabled!(log::Level::Warn)
             && remember_once(
                 &self.pending_directories_logged,
@@ -768,15 +770,17 @@ impl AgentSignatureElement {
             )
         {
             log::warn!(
-                "The key directory at '{logged_url}' had not been fetched after {budget}ms, so \
+                "The key directory at '{}' had not been fetched after {budget}ms, so \
                  this request reports the Timeout status. The fetch keeps running, so a later \
-                 request from this agent finds the result."
+                 request from this agent finds the result.",
+                logged_url()
             );
         } else {
             log::debug!(
-                "The key directory at '{logged_url}' had not been fetched after {budget}ms, so \
+                "The key directory at '{}' had not been fetched after {budget}ms, so \
                  this request reports the Timeout status. The fetch keeps running, so a later \
-                 request from this agent finds the result."
+                 request from this agent finds the result.",
+                logged_url()
             );
         }
     }
@@ -792,7 +796,7 @@ impl Drop for AgentSignatureElement {
 
 impl FlowElement for AgentSignatureElement {
     fn process(&self, data: &mut FlowData) -> Result<()> {
-        let (values, web_bot_auth) = self.values_for(data.evidence());
+        let (values, web_bot_auth) = self.values_for(data);
         let element_data =
             data.get_or_add(Self::KEY, || AgentSignatureData::new(Arc::clone(&values)))?;
         *element_data = AgentSignatureData::new(values);

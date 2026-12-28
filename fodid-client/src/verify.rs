@@ -107,7 +107,8 @@ impl VerifyAnswer {
         self.status
     }
 
-    /// The response body as received.
+    /// The response body as received, with the license key left out where
+    /// [`DidClient::verify_detailed`](crate::DidClient::verify_detailed) made the call.
     pub fn body(&self) -> &str {
         &self.body
     }
