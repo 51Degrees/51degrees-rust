@@ -1,0 +1,127 @@
+name: Cloud Human Confidence Tests
+
+# Runs the Human Confidence web demo's tests
+# (examples/human-confidence-examples/tests/live_cloud.rs) against the staging
+# cloud, because the production cloud does not seal a Resource Key call yet.
+# The examples job runs them on every pull request. This runs them nightly as
+# well, as the other 51Degrees language repositories do, so a change in what
+# the staging cloud answers is found the next morning.
+#
+# CLOUD_STAGING_ENDPOINT, the staging cloud's API base, is an organization
+# variable, and RESOURCE_KEY_BESPOKE_STAGING, a Bespoke key the staging cloud
+# knows, is an organization secret. _51DEGREES_RESOURCE_KEY_BASIC,
+# _51DEGREES_RESOURCE_KEY_BESPOKE and _51DEGREES_LICENSE_KEY_BESPOKE are
+# organization secrets.
+#
+# The tests are ignored without --ignored, and each one passes and prints
+# "skipping:" when its key or cloud is not set. So the run fails when a name
+# is empty, when a test skipped, and when a test did not run, because a cloud
+# test that passes without calling the cloud has proved nothing. A pull
+# request from a fork gets no secrets, so it passes with a warning.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '10 7 * * *'
+  pull_request:
+    branches: [main, rc]
+    # The demo and its tests, the crates it takes from this tree, and the
+    # files the run uses to point the demo at them.
+    paths:
+      - 'examples/human-confidence-examples/**'
+      - 'examples/examples-shared/**'
+      - 'examples/examples-web-shared/**'
+      - 'examples/Cargo.lock'
+      - 'examples/source.toml'
+      - 'cloud-request-engine/**'
+      - 'pipeline-core/**'
+      - 'pipeline-engines/**'
+      - 'caching/**'
+      - 'ci/test-examples-against-source.ps1'
+      - '.github/workflows/cloud-human-confidence.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-human-confidence:
+    name: Cloud Human Confidence
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # The demo needs no native code or OWID source, so no submodule is
+      # checked out. ci/test-examples-against-source.ps1 versions the crates
+      # from the release tags, so the whole history is.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Human Confidence tests against the staging cloud
+        env:
+          CLOUD_STAGING_ENDPOINT: ${{ vars.CLOUD_STAGING_ENDPOINT }}
+          RESOURCE_KEY_BESPOKE_STAGING: ${{ secrets.RESOURCE_KEY_BESPOKE_STAGING }}
+          _51DEGREES_RESOURCE_KEY_BASIC: ${{ secrets._51DEGREES_RESOURCE_KEY_BASIC }}
+          _51DEGREES_RESOURCE_KEY_BESPOKE: ${{ secrets._51DEGREES_RESOURCE_KEY_BESPOKE }}
+          # A License Key valid for Human Confidence, which the tests of a
+          # server's call present to the staging cloud.
+          _51DEGREES_LICENSE_KEY: ${{ secrets._51DEGREES_LICENSE_KEY_BESPOKE }}
+        run: |
+          # Each name, with the organization variable or secret it comes
+          # from.
+          $names = [ordered]@{
+            CLOUD_STAGING_ENDPOINT = 'organization variable CLOUD_STAGING_ENDPOINT'
+            RESOURCE_KEY_BESPOKE_STAGING = 'organization secret RESOURCE_KEY_BESPOKE_STAGING'
+            _51DEGREES_RESOURCE_KEY_BASIC = 'organization secret _51DEGREES_RESOURCE_KEY_BASIC'
+            _51DEGREES_RESOURCE_KEY_BESPOKE = 'organization secret _51DEGREES_RESOURCE_KEY_BESPOKE'
+            _51DEGREES_LICENSE_KEY = 'organization secret _51DEGREES_LICENSE_KEY_BESPOKE'
+          }
+          $missing = @($names.Keys |
+            Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+          if ($missing) {
+            if ('${{ github.event.pull_request.head.repo.fork == true }}' -eq 'true') {
+              Write-Host ('::warning title=No keys::A fork has no secrets, so ' +
+                'the Human Confidence tests did not run.')
+              exit 0
+            }
+            foreach ($name in $missing) {
+              Write-Host "::error::$name is empty or missing. It comes from the $($names[$name])."
+            }
+            exit 1
+          }
+
+          # Against this tree's crates, as the examples job runs them. The
+          # script stops the step when cargo fails, so the output is shown as
+          # it comes and kept in a file for the checks below.
+          $log = Join-Path '${{ runner.temp }}' 'human-confidence.log'
+          ./ci/test-examples-against-source.ps1 -Command {
+            cargo test --config source.toml -p human-confidence-examples `
+              --test live_cloud -- --ignored --nocapture
+          } 2>&1 | Tee-Object -FilePath $log
+          $output = Get-Content -Raw $log
+
+          $failed = $false
+          foreach ($line in $output -split "`n" | Where-Object { $_ -match '^skipping:' }) {
+            $reason = $line.Trim() -replace '^skipping: ', ''
+            Write-Host "::error::A test skipped because $reason, so it proved nothing."
+            $failed = $true
+          }
+          $tests = @(
+            'the_bespoke_key_gets_a_sealed_result'
+            'a_key_outside_bespoke_gets_no_source'
+            'the_key_carries_human_confidence'
+            'the_demos_passive_call_shows_a_sealed_result_as_no_level'
+            'a_servers_call_with_the_visitors_values_gets_a_level'
+            'a_servers_call_without_the_visitors_values_gets_no_value'
+          )
+          foreach ($test in $tests) {
+            if ($output -notmatch "(?m)^test $test \.\.\. ok") {
+              Write-Host "::error::$test did not run and pass."
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }

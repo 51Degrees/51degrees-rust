@@ -62,7 +62,7 @@
     "path": "javascript",
     "kind": "text",
     "cases": ["no-evidence", "ua-*", "uach-*", "screen-*", "ip-*", "sequence-*", "session-*", "javascript-*", "usage-*"],
-    "reason": "The JavaScript holds the JSON, so every difference the json entries, json.device and json.ip, allow in the engines' pipeline shows here too, and each of those names its own reason. The values pipeline's cases are not listed, so their JavaScript must be the same."
+    "reason": "The JavaScript holds the JSON, so every difference the json entries, json.device and json.ip, allow in the engines' pipeline shows here too, and each of those names its own reason. The values pipeline's cases are not listed, so their JavaScript must be the same. The crates also leave a query value out of the script's parameters where no element in the pipeline accepts its key, as the Process section of javascript-builder.md (https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#process) says, where .NET 4.5.130 writes every query value other than the session id and sequence."
   },
   {
     "path": "javascript",

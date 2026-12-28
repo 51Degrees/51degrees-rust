@@ -144,9 +144,10 @@ fn parse_boolean(text: &str) -> Option<bool> {
 ///   host value before its last `@`, even after the host's first `/`, so a
 ///   user name or password is never logged. When a URL is built the
 ///   background-update mechanism is enabled.
-/// - **parameters**: every `query.*` evidence entry except the session id and
-///   sequence, with the prefix stripped from the key as it was given and the
-///   key and value encoded as .NET's `WebUtility.UrlEncode` encodes them, in
+/// - **parameters**: every `query.*` evidence entry whose key an element in
+///   the pipeline accepts, except the session id and sequence, with the
+///   prefix stripped from the key as it was given and the key and value
+///   encoded as .NET's `WebUtility.UrlEncode` encodes them, in
 ///   the order the evidence was added, serialized as a JSON object as
 ///   Newtonsoft.Json writes one.
 /// - **session id**: the session id from the Sequence element's data when it
@@ -413,18 +414,19 @@ impl JavaScriptBuilderElement {
     /// The callback URL, or `None` when a part is missing or the URL is not
     /// valid. A URL that is not valid is logged at error level the first time
     /// only, with anything in the host value before its last `@` replaced by
-    /// `***`.
-    fn build_url(&self, protocol: &str, host: &str) -> Option<String> {
+    /// `***`, as [`FlowData::error_log_text`] gives it.
+    fn build_url(&self, data: &FlowData, protocol: &str, host: &str) -> Option<String> {
         match callback_url(protocol, host, &self.endpoint) {
             CallbackUrl::Valid(url) => Some(url),
             CallbackUrl::Missing => None,
             CallbackUrl::Invalid(url) => {
                 if !self.invalid_url_logged.swap(true, Ordering::Relaxed) {
-                    log::error!(
+                    let message = format!(
                         "The generated URL {url:?} is not valid, so the JavaScript has no \
                          callback URL. Check the JavaScript builder's protocol, host and \
                          endpoint, and the protocol and host evidence. This is reported once."
                     );
+                    log::error!("{}", data.error_log_text(&message));
                 }
                 None
             }
@@ -495,7 +497,7 @@ impl JavaScriptBuilderElement {
         let session_id = steps.get_session_id(&context);
         let sequence = steps.get_sequence(&context);
 
-        let url = self.build_url(&protocol, &host);
+        let url = self.build_url(data, &protocol, &host);
         let update_enabled = url.as_ref().is_some_and(|u| !u.is_empty());
 
         let has_delayed_properties = json_object.contains(DELAY_EXECUTION_MARKER);
@@ -527,11 +529,12 @@ impl JavaScriptBuilderElement {
             }
         };
         if !outcome.errors.is_empty() && !self.minify_error_logged.swap(true, Ordering::Relaxed) {
-            log::error!(
+            let message = format!(
                 "Errors occurred when minifying the JavaScript, so it is served unminified. \
                  This is reported once. {}",
                 outcome.errors.join(" ")
             );
+            log::error!("{}", data.error_log_text(&message));
         }
 
         outcome.content
@@ -585,6 +588,27 @@ mod tests {
     use super::*;
     use fiftyone_pipeline_core::{Evidence, Pipeline};
     use std::sync::Arc;
+
+    #[test]
+    fn the_element_accepts_the_four_keys_of_its_specification() {
+        // Written out, so that a change to a constant fails the test. See
+        // https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#accepted-evidence
+        let element = JavaScriptBuilderElement::new();
+        let mut keys = element.evidence_key_filter().named_keys().unwrap();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "header.host",
+                "header.protocol",
+                "query.fod-js-enable-cookies",
+                "query.fod-js-object-name",
+            ]
+        );
+        for key in ["query.field", "query.51d_field", "query.session-id"] {
+            assert!(!element.evidence_key_filter().include(key), "{key}");
+        }
+    }
 
     /// Build a flow data carrying the supplied evidence on a pipeline whose only
     /// element is the JavaScript builder, without processing it. This lets the
@@ -651,14 +675,17 @@ mod tests {
     fn the_default_parameters_are_encoded_as_dotnet_encodes_them() {
         let element = JavaScriptBuilderElement::new();
         let data = flow_data_with(&[
-            ("query.b", "2 3"),
-            ("query.a", "1"),
+            ("query.fod-js-object-name", "2 3"),
+            ("query.fod-js-enable-cookies", "1"),
             ("query.sequence", "3"),
         ]);
         let context = JavaScriptBuilderContext::new(&element, &data);
         let parameters = crate::default_steps::get_parameters(&context);
         // In the order the evidence was added, as .NET gives them.
-        assert_eq!(parameters_json(&parameters), r#"{"b":"2+3","a":"1"}"#);
+        assert_eq!(
+            parameters_json(&parameters),
+            r#"{"fod-js-object-name":"2+3","fod-js-enable-cookies":"1"}"#
+        );
     }
 
     #[test]

@@ -52,6 +52,22 @@
 //! Absent, which is never evidence against the request. The element never
 //! fails a request, whatever the headers hold.
 //!
+//! ## A signed request is a crawler's
+//!
+//! A request that carries a Web Bot Auth signature is a crawler's, whether or
+//! not the signature verifies. The element shares device detection's element
+//! data, under the key `device`, and where device detection ran before it,
+//! sets `IsCrawler` True for such a request, whatever device detection found
+//! from the user agent, so Human Confidence after it gives Low. A request
+//! carries a Web Bot Auth signature when it has both the `Signature` and
+//! `Signature-Input` headers and at least one of its signatures is tagged
+//! `web-bot-auth`, as section 5.2 of
+//! [the protocol draft](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/)
+//! says, whatever its status. A `Signature-Agent` header alone, one of the
+//! two headers alone, or a signature with another tag leaves `IsCrawler` as
+//! device detection found it. Where no device detection ran before the
+//! element, it sets nothing.
+//!
 //! ## The evidence
 //!
 //! The element accepts eight evidence keys, being `header.signature`,
@@ -70,10 +86,16 @@
 //! `query.signature-input`, `query.signature-agent`, `query.host`,
 //! `query.protocol`, `query.request-method`, `query.request-path` and
 //! `query.request-query`. It accepts no other key. With the option off, which
-//! is the default, it accepts no `query.` key at all. A request holding
-//! `query.signature` or `query.signature-input` is then read wholly from the
-//! `query.` keys, and never from a mix of those and the `header.` and
+//! is the default, it accepts no `query.` key at all. With it on, the element
+//! reads the `query.` keys where `query.signature` or `query.signature-input`
+//! holds something, and the request's own headers where both are blank or
+//! missing. It never reads a mix of the `query.` keys and the `header.` and
 //! `server.` keys, because the two describe different requests.
+//!
+//! A `Signature`, `Signature-Input`, or `Signature-Agent` header that holds
+//! only spaces and tabs counts as not sent. `@authority` and `@target-uri`
+//! leave out an empty port, as in `example.com:`, the same way as the default
+//! port of the scheme.
 //!
 //! A signature may cover any request header, but the element reads a covered
 //! header only from the keys above, under the prefix the signature arrived
@@ -149,6 +171,7 @@
 #![doc(test(attr(deny(warnings))))]
 #![warn(missing_docs)]
 
+mod address;
 mod builder;
 mod cache;
 mod codec;
@@ -161,6 +184,7 @@ mod http;
 mod keys;
 mod messages;
 mod pending;
+mod request_text;
 mod signature_agent;
 mod signature_base;
 mod signature_input;
@@ -168,6 +192,7 @@ mod structured_field;
 mod verify;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 
@@ -178,7 +203,12 @@ pub use element::AgentSignatureElement;
 pub use http::ReqwestClient;
 pub use http::{HttpClient, HttpRequest, HttpResponse};
 
-/// The clock the element reads the time from.
+/// The clock that never goes back, which the age of a stored directory, card,
+/// or failed fetch is measured with, and the warnings written once an hour are
+/// timed with, so setting the system's clock changes nothing for them.
+pub(crate) type Timer = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// The system's clock, which `created` and `expires` are compared with.
 pub(crate) type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 #[cfg(test)]

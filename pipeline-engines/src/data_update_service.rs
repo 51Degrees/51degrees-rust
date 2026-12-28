@@ -41,9 +41,10 @@
 //!   setting, whether automatic updates are on or off, and needs no licence
 //!   key, because watching a file downloads nothing.
 //! - **Programmatic update.** [`DataUpdateService::check_for_update`] triggers an
-//!   immediate check on demand. It polls the update URL while automatic
-//!   updates are on. With them off it refreshes the engine from the data file
-//!   on disk when that file is newer, and sends no request.
+//!   immediate check on demand. It requests the update URL, whether automatic
+//!   updates are on or off. With no update URL it refreshes the engine from
+//!   the data file on disk when that file is newer, and sends no request. The
+//!   Distributor's own URL with no license key counts as none.
 //!   [`DataUpdateService::update_from_memory`] gives a memory data source its
 //!   new data.
 //!
@@ -645,7 +646,8 @@ impl DataUpdateService {
             self.inner
                 .callbacks
                 .start(engine.engine_type_name(), Some(&data_file));
-            startup = self.check_for_update_from_url(&registration);
+            startup =
+                self.check_for_update_from_url(&registration, data_file.formatted_update_url());
             self.inner.callbacks.report(
                 engine.engine_type_name(),
                 Some(&data_file),
@@ -687,15 +689,19 @@ impl DataUpdateService {
     /// `data_file_identifier`.
     ///
     /// This is the programmatic-update entry point. If the file has an update
-    /// URL and automatic updates are on, the remote server is polled
-    /// immediately. Otherwise, if the file has a path on disk, the engine is
+    /// URL, that URL is requested immediately, whether automatic updates are
+    /// on or off, and the file on disk isn't looked at. The Distributor's own
+    /// URL, [`DISTRIBUTOR_URL`](crate::DISTRIBUTOR_URL), counts as no update
+    /// URL while no license key is set, because the Distributor serves nothing
+    /// without one. Another URL needs no key.
+    ///
+    /// With no update URL, if the file has a path on disk, the engine is
     /// refreshed from that file when it is newer than the one last applied,
     /// or than the one the engine was built from when the file is registered,
     /// and holds data published later than the data in use, and no request
-    /// is sent. Anything else, such as a memory data source with automatic
-    /// updates off, needs no update, and [`Self::update_from_memory`] gives
-    /// such a source its new data. A single-file engine ignores the
-    /// identifier.
+    /// is sent. A memory data source with no update URL needs no update, and
+    /// [`Self::update_from_memory`] gives such a source its new data. A
+    /// single-file engine ignores the identifier.
     ///
     /// The check is reported to the callbacks, as
     /// [`Self::on_update_complete`] says, and a failure is given to the
@@ -731,18 +737,20 @@ impl DataUpdateService {
         self.inner
             .callbacks
             .start(engine.engine_type_name(), Some(&registration.data_file));
-        // The update URL is polled only while automatic updates are on.
-        // Otherwise a data file on disk is refreshed from that file, and a
-        // memory data source, which has no file, needs no update.
+        // The update URL is requested whether automatic updates are on or
+        // off. With none, a data file on disk is refreshed from that file, and
+        // a memory data source, which has no file, needs no update.
         let data_file = &registration.data_file;
-        let result =
-            if data_file.automatic_updates_enabled() && data_file.data_update_url().is_some() {
-                self.check_for_update_from_url(&registration)
-            } else if let Some(path) = data_file.data_file_path() {
-                Self::refresh_if_newer(engine, data_file, path)
-            } else {
-                Ok(AutoUpdateStatus::NotNeeded)
-            };
+        let url = data_file
+            .formatted_update_url()
+            .filter(|url| !needs_license_key(url));
+        let result = if let Some(url) = url {
+            self.check_for_update_from_url(&registration, Some(url))
+        } else if let Some(path) = data_file.data_file_path() {
+            Self::refresh_if_newer(engine, data_file, path)
+        } else {
+            Ok(AutoUpdateStatus::NotNeeded)
+        };
         if matches!(result, Ok(AutoUpdateStatus::Success)) {
             self.reschedule_after_update(&registration);
         }
@@ -919,12 +927,16 @@ impl DataUpdateService {
     }
 
     /// Poll the remote update URL for a registration and apply any update.
-    fn check_for_update_from_url(&self, registration: &Arc<Registration>) -> DataUpdateResult {
+    fn check_for_update_from_url(
+        &self,
+        registration: &Arc<Registration>,
+        formatted_url: Option<String>,
+    ) -> DataUpdateResult {
         let handle = ServiceHandle {
             client: self.client.clone(),
             inner: Arc::clone(&self.inner),
         };
-        handle.check_for_update_from_url(registration)
+        handle.check_for_update_from_url(registration, formatted_url)
     }
 
     /// Refresh `engine` from the file at `path` when it is newer than the one
@@ -1071,7 +1083,8 @@ impl ServiceHandle {
                 self.inner
                     .callbacks
                     .start(engine.engine_type_name(), Some(&registration.data_file));
-                let result = self.check_for_update_from_url(&registration);
+                let formatted_url = registration.data_file.formatted_update_url();
+                let result = self.check_for_update_from_url(&registration, formatted_url);
                 let applied = matches!(result, Ok(AutoUpdateStatus::Success));
                 log_poll(&result);
                 self.inner.callbacks.finish(
@@ -1146,6 +1159,25 @@ impl ServiceHandle {
         data_file: &AspectEngineDataFile,
         stop: &dyn Fn() -> bool,
     ) -> DataUpdateResult {
+        Self::refresh_from_watched_file_within(
+            engine,
+            data_file,
+            stop,
+            Duration::from_secs(WATCHED_FILE_OPEN_LIMIT_MINUTES * 60),
+            Duration::from_millis(WATCHED_FILE_OPEN_RETRY_MILLISECONDS),
+        )
+    }
+
+    /// As [`Self::refresh_from_watched_file`], waiting up to `limit` for the
+    /// file to open and `retry` between tries, so a test can reach the
+    /// timeout and the shutdown paths in a short time.
+    fn refresh_from_watched_file_within(
+        engine: &Arc<dyn OnPremiseAspectEngine>,
+        data_file: &AspectEngineDataFile,
+        stop: &dyn Fn() -> bool,
+        limit: Duration,
+        retry: Duration,
+    ) -> DataUpdateResult {
         let Some(path) = data_file.data_file_path() else {
             return Ok(AutoUpdateStatus::NotNeeded);
         };
@@ -1159,12 +1191,7 @@ impl ServiceHandle {
             return Ok(AutoUpdateStatus::NotNeeded);
         }
         data_file.set_last_watched_modified(modified);
-        if !wait_until_readable(
-            path,
-            Duration::from_secs(WATCHED_FILE_OPEN_LIMIT_MINUTES * 60),
-            Duration::from_millis(WATCHED_FILE_OPEN_RETRY_MILLISECONDS),
-            stop,
-        ) {
+        if !wait_until_readable(path, limit, retry, stop) {
             // A wait the shutdown ended applied no update, and is not a
             // timeout, because the limit did not pass.
             return Ok(if stop() {
@@ -1197,26 +1224,36 @@ impl ServiceHandle {
     /// Every failing exit comes through here, so no error leaves the service
     /// carrying the data file's licence keys in full, however the poll failed.
     /// A key the message names shows only its last 4 characters.
-    fn check_for_update_from_url(&self, registration: &Arc<Registration>) -> DataUpdateResult {
+    fn check_for_update_from_url(
+        &self,
+        registration: &Arc<Registration>,
+        formatted_url: Option<String>,
+    ) -> DataUpdateResult {
         let keys = &registration
             .data_file
             .configuration()
             .data_update_license_keys;
-        self.poll_update_url(registration).map_err(|mut error| {
-            error.message = redact_with(&error.message, keys).into_owned();
-            error
-        })
+        self.poll_update_url(registration, formatted_url)
+            .map_err(|mut error| {
+                error.message = redact_with(&error.message, keys).into_owned();
+                error
+            })
     }
 
     /// Poll the remote update URL, verify, decompress, write and refresh.
-    /// An engine that has been dropped needs no update.
-    fn poll_update_url(&self, registration: &Arc<Registration>) -> DataUpdateResult {
+    /// `formatted_url` is the URL as the formatter gives it. With none, or an
+    /// engine that has been dropped, there is no update to make.
+    fn poll_update_url(
+        &self,
+        registration: &Arc<Registration>,
+        formatted_url: Option<String>,
+    ) -> DataUpdateResult {
         let data_file = &registration.data_file;
         let config = data_file.configuration();
-        let url = match data_file.data_update_url() {
-            Some(u) => u.to_owned(),
-            None => return Ok(AutoUpdateStatus::NotNeeded),
+        let (Some(url), Some(formatted_url)) = (data_file.data_update_url(), formatted_url) else {
+            return Ok(AutoUpdateStatus::NotNeeded);
         };
+        let url = url.to_owned();
         let Some(engine) = registration.engine() else {
             return Ok(AutoUpdateStatus::NotNeeded);
         };
@@ -1224,9 +1261,7 @@ impl ServiceHandle {
         // The formatter adds the Distributor's query parameters, the licence
         // keys among them, so the formatted URL is used for the request alone
         // and never written into an error.
-        let formatted_url = data_file
-            .formatted_update_url()
-            .unwrap_or_else(|| url.clone());
+        //
         // A product in the configured URL is the configured product, and no
         // other is added. Otherwise the configured product, if any, is added.
         let configured = url_product(&formatted_url).or_else(|| {
@@ -1243,16 +1278,11 @@ impl ServiceHandle {
         };
 
         // The If-Modified-Since header, when configured. It is the date the
-        // data was published, or the file's modified time when the data holds
-        // no publish date, as the specification allows. A second request for
-        // a product carries the same value.
+        // data in use was published, and is left out when that isn't known. A
+        // second request for a product carries the same value.
         let since = config
             .verify_modified_since
-            .then(|| {
-                data_file
-                    .data_published()
-                    .or_else(|| data_file.data_file_path().and_then(file_modified_time))
-            })
+            .then(|| data_file.data_published())
             .flatten()
             .map(httpdate_format);
 
@@ -1286,7 +1316,6 @@ impl ServiceHandle {
         if status == reqwest::StatusCode::NOT_MODIFIED {
             let since = data_file
                 .data_published()
-                .or_else(|| data_file.data_file_path().and_then(file_modified_time))
                 .map(httpdate_format)
                 .unwrap_or_else(|| "the data it has".to_owned());
             log::info!("No data newer than {since} found at '{logged_url}' for Engine '{name}'");
@@ -1521,11 +1550,11 @@ impl ServiceHandle {
 
     /// After an engine has taken a download, keep the publish date it read
     /// from the new data, which the next `If-Modified-Since` header carries.
-    /// For an engine that records none since `recorded`, use the current time,
-    /// so the next request is no earlier than this update.
+    /// For an engine that records none since `recorded`, the date of the data
+    /// in use isn't known, so none is kept.
     fn record_published(data_file: &AspectEngineDataFile, recorded: u64) {
         if data_file.published_changes() == recorded {
-            data_file.set_data_published(Utc::now());
+            data_file.clear_data_published();
         }
     }
 }
@@ -1836,6 +1865,9 @@ fn status_error(status: reqwest::StatusCode, url: &str, engine: &str) -> DataUpd
 /// ignoring case.
 const PRODUCT_PARAMETER: &str = "Product";
 
+/// The query parameter that carries the license keys, separated by `|`.
+const LICENSE_KEYS_PARAMETER: &str = "LicenseKeys";
+
 /// The name of the list of URIs in a 300 answer, matched by exact case.
 const AVAILABLE_URIS: &str = "AvailableUris";
 
@@ -1887,6 +1919,23 @@ fn url_product(url: &str) -> Option<String> {
         .into_iter()
         .find(|(name, value)| name.eq_ignore_ascii_case(PRODUCT_PARAMETER) && !value.is_empty())
         .map(|(_, value)| value)
+}
+
+/// Whether `url` is the Distributor's own and has no license key in its query.
+/// The Distributor serves nothing without a key.
+fn needs_license_key(url: &str) -> bool {
+    let (Ok(asked), Ok(own)) = (
+        reqwest::Url::parse(url),
+        reqwest::Url::parse(crate::DISTRIBUTOR_URL),
+    ) else {
+        return false;
+    };
+    asked.origin() == own.origin()
+        && asked.path().eq_ignore_ascii_case(own.path())
+        && !asked.query_pairs().any(|(name, value)| {
+            name.eq_ignore_ascii_case(LICENSE_KEYS_PARAMETER)
+                && value.split('|').any(|key| !key.trim().is_empty())
+        })
 }
 
 /// `url` with `Product=<product>` as the last parameter of its query,
@@ -2765,38 +2814,15 @@ mod tests {
         drop(service);
     }
 
-    /// A programmatic update of a data file on disk whose automatic updates
-    /// are off refreshes the engine from that file, sends no request to the
-    /// update URL and schedules no poll.
+    /// A programmatic update with automatic updates off requests the update
+    /// URL and schedules no poll.
     #[test]
     fn a_programmatic_update_schedules_no_poll_when_automatic_updates_are_off() {
-        let path = temp_path("no-poll.hash");
-        std::fs::write(&path, b"version 1").unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}/datafile", listener.local_addr().unwrap());
-        let data_file = Arc::new(AspectEngineDataFile::new(
-            crate::DataFileConfiguration::builder(&path)
-                .data_update_url(url)
-                .automatic_updates_enabled(false)
-                .file_system_watcher_enabled(false)
-                .decompress_content(false)
-                .build(),
-        ));
-        let engine = Arc::new(DatedEngine {
-            filter: fiftyone_pipeline_core::EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
-            data_files: vec![Arc::clone(&data_file)],
-            refreshes: std::sync::atomic::AtomicUsize::new(0),
-        });
-        let shared: Arc<dyn OnPremiseAspectEngine> = engine.clone();
+        let (url, server) = answer_once("HTTP/1.1 200 OK", b"new data");
+        let (engine, shared) = dated_engine(&url, false);
         let service = DataUpdateService::new();
-        service.register(Arc::clone(&shared), data_file).unwrap();
-        let built = std::fs::metadata(&path).unwrap().modified().unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(built + NEWER)
+        service
+            .register(Arc::clone(&shared), Arc::clone(&shared.data_files()[0]))
             .unwrap();
 
         let status = service.check_for_update(&shared, None);
@@ -2805,11 +2831,8 @@ mod tests {
             status.map_err(|error| error.to_string()),
             Ok(AutoUpdateStatus::Success)
         );
+        server.join().unwrap();
         assert_eq!(engine.refreshes.load(Ordering::SeqCst), 1);
-        assert!(
-            listener.accept().is_err(),
-            "a request was sent to the update URL"
-        );
         assert!(
             only_registration(&service)
                 .next_poll
@@ -2818,8 +2841,35 @@ mod tests {
                 .is_none(),
             "a poll was scheduled"
         );
-        drop(service);
-        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Only the Distributor's own URL needs a license key, and one in its
+    /// query, in whatever case its name is, is enough.
+    #[test]
+    fn only_the_distributors_url_without_a_key_needs_one() {
+        let own = crate::DISTRIBUTOR_URL;
+        for url in [
+            own.to_owned(),
+            format!("{own}?Type=HashV41"),
+            format!("{own}?LicenseKeys=&Download=True"),
+            format!("{own}?LicenseKeys=%20|"),
+            format!("{own}#?LicenseKeys=KEY"),
+            own.replace("https://distributor", "HTTPS://Distributor"),
+            own.replace(".com/", ".com:443/"),
+        ] {
+            assert!(needs_license_key(&url), "{url}");
+        }
+        for url in [
+            format!("{own}?LicenseKeys=KEY"),
+            format!("{own}?Type=HashV41&licensekeys=|KEY"),
+            own.replace("https:", "http:"),
+            own.replace("distributor.", "distributor.example."),
+            format!("{own}/other"),
+            "https://example.com/api/v2/download".to_owned(),
+            "not a URL".to_owned(),
+        ] {
+            assert!(!needs_license_key(&url), "{url}");
+        }
     }
 
     /// How long a test waits for something it expects of a watcher.
@@ -3258,6 +3308,177 @@ mod tests {
             "a later check refreshes from the file the watcher could not apply"
         );
         assert_eq!(engine.refreshes.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Keeps a file that exists from opening for reading until it is
+    /// dropped. Permissions 000 on Linux and macOS, and a handle open with no
+    /// sharing on Windows.
+    struct Unreadable {
+        #[cfg(unix)]
+        path: PathBuf,
+        #[cfg(windows)]
+        _held: std::fs::File,
+    }
+
+    impl Unreadable {
+        /// `None` when the file still opens, as it does for root, so the
+        /// test cannot reach the wait.
+        fn new(path: &Path) -> Option<Self> {
+            #[cfg(unix)]
+            let unreadable = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+                Unreadable {
+                    path: path.to_owned(),
+                }
+            };
+            #[cfg(windows)]
+            let unreadable = {
+                use std::os::windows::fs::OpenOptionsExt;
+                Unreadable {
+                    _held: std::fs::File::options()
+                        .read(true)
+                        .share_mode(0)
+                        .open(path)
+                        .unwrap(),
+                }
+            };
+            if std::fs::File::open(path).is_ok() {
+                return None;
+            }
+            Some(unreadable)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    /// A watched data file newer than the one applied, in a folder of its
+    /// own, with an engine whose refresh works and counts.
+    fn newer_watched_file(
+        name: &str,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        DateTime<Utc>,
+        Arc<AspectEngineDataFile>,
+        Arc<FailsUntilAllowed>,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "fiftyone-update-service-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("device.dat");
+        std::fs::write(&path, b"version 1").unwrap();
+        let built = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let data_file = Arc::new(AspectEngineDataFile::new(
+            crate::DataFileConfiguration::builder(&path)
+                .file_system_watcher_enabled(true)
+                .build(),
+        ));
+        data_file.set_last_applied_modified(DateTime::<Utc>::from(built));
+        let engine = Arc::new(FailsUntilAllowed {
+            filter: fiftyone_pipeline_core::EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+            data_files: vec![Arc::clone(&data_file)],
+            allowed: std::sync::atomic::AtomicBool::new(true),
+            refreshes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        std::fs::write(&path, b"version 2").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(built + NEWER)
+            .unwrap();
+        (dir, path, DateTime::<Utc>::from(built), data_file, engine)
+    }
+
+    /// A watched file that exists but does not open within the limit gives
+    /// a timeout, applies nothing and records nothing as applied, so a
+    /// programmatic check refreshes from it once it opens.
+    #[test]
+    fn a_watched_file_that_never_opens_times_out_and_a_later_check_applies_it() {
+        let (dir, path, built, data_file, engine) = newer_watched_file("watched-timeout");
+        let as_engine: Arc<dyn OnPremiseAspectEngine> = engine.clone();
+        let Some(unreadable) = Unreadable::new(&path) else {
+            eprintln!("skipped: the file still opens for this user, so it cannot time out");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+
+        let limit = Duration::from_millis(300);
+        let started = Instant::now();
+        let watched = ServiceHandle::refresh_from_watched_file_within(
+            &as_engine,
+            &data_file,
+            &|| false,
+            limit,
+            Duration::from_millis(50),
+        );
+        let took = started.elapsed();
+        assert_eq!(watched.unwrap(), AutoUpdateStatus::Timeout);
+        assert!(took >= limit, "the wait ended after {took:?}");
+        assert_eq!(engine.refreshes.load(Ordering::SeqCst), 0);
+        assert_eq!(data_file.last_applied_modified(), Some(built));
+
+        drop(unreadable);
+        let checked = DataUpdateService::refresh_if_newer(&as_engine, &data_file, &path);
+        assert_eq!(
+            checked.unwrap(),
+            AutoUpdateStatus::Success,
+            "a later check refreshes from the file the watcher could not open"
+        );
+        assert_eq!(engine.refreshes.load(Ordering::SeqCst), 1);
+        assert!(data_file.last_applied_modified() > Some(built));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A wait for a watched file that the stop closure ends gives
+    /// NotNeeded, long before the limit, and applies nothing.
+    #[test]
+    fn a_stopped_wait_for_a_watched_file_is_not_needed() {
+        let (dir, path, built, data_file, engine) = newer_watched_file("watched-stopped");
+        let as_engine: Arc<dyn OnPremiseAspectEngine> = engine.clone();
+        let Some(unreadable) = Unreadable::new(&path) else {
+            eprintln!("skipped: the file still opens for this user, so it is not waited for");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopper = {
+            let stopped = Arc::clone(&stopped);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                stopped.store(true, Ordering::SeqCst);
+            })
+        };
+        let started = Instant::now();
+        let watched = ServiceHandle::refresh_from_watched_file_within(
+            &as_engine,
+            &data_file,
+            &|| stopped.load(Ordering::SeqCst),
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+        );
+        let took = started.elapsed();
+        stopper.join().unwrap();
+        assert_eq!(watched.unwrap(), AutoUpdateStatus::NotNeeded);
+        assert!(
+            took < Duration::from_secs(10),
+            "the wait took {took:?}, so the stop closure did not end it"
+        );
+        assert_eq!(engine.refreshes.load(Ordering::SeqCst), 0);
+        assert_eq!(data_file.last_applied_modified(), Some(built));
+        drop(unreadable);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

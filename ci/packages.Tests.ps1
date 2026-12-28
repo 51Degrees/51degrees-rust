@@ -55,7 +55,7 @@ BeforeAll {
         $to = New-TempFolder
         foreach ($file in @('Cargo.toml', '.gitmodules', 'ci/crates.txt',
                 'ci/packages.json', 'ci/copy-cxx-sources.ps1',
-                'ci/copy-owid-source.ps1',
+                'ci/copy-owid-source.ps1', 'ci/copy-translations.ps1',
                 'ci/record-derived-properties-commit.ps1')) {
             Copy-RepoFile $to $file
         }
@@ -156,7 +156,7 @@ BeforeAll {
             @('ci/publish-crates.sh', '.github/workflows/publish.yml',
               'docs/README.md', 'examples/Cargo.toml', 'README.md',
               'AGENTS.md', 'ci/copy-cxx-sources.ps1', 'ci/copy-owid-source.ps1',
-              'ci/record-derived-properties-commit.ps1')
+              'ci/copy-translations.ps1', 'ci/record-derived-properties-commit.ps1')
         foreach ($file in $files) {
             $full = Join-Path $repo $file
             $null = New-Item -ItemType Directory -Force (Split-Path $full)
@@ -229,7 +229,7 @@ AfterAll {
 Describe 'ci/check-packages.ps1' {
     It 'passes on this repository' {
         $result = Invoke-Check $script:Root
-        $result.Output | Should -BeLike '*matches the 26 crates*'
+        $result.Output | Should -BeLike '*matches the 30 crates*'
         $result.Failed | Should -BeFalse
     }
 
@@ -275,6 +275,19 @@ Describe 'ci/check-packages.ps1' {
         }
         (Invoke-Check $copy).Output | Should -BeLike ('*fodid has ExtraPaths*but it is ' +
             'built from Cargo.toml, ci/copy-owid-source.ps1, owid-rust,*')
+    }
+
+    It 'refuses the translation crate without the cxx submodule and the script that copies the translations' {
+        $copy = Copy-Workspace
+        Edit-Packages $copy {
+            param($packages)
+            ($packages | Where-Object Name -eq 'fiftyone-ip-intelligence-translation').ExtraPaths =
+                @('Cargo.toml')
+        }
+        $result = Invoke-Check $copy
+        $result.Failed | Should -BeTrue
+        $result.Output | Should -BeLike ('*fiftyone-ip-intelligence-translation has ExtraPaths ' +
+            'Cargo.toml, but it is built from Cargo.toml, ci/copy-translations.ps1, cxx,*')
     }
 
     It 'refuses the derived property crate without its submodule and the script that records its commit' {
@@ -375,7 +388,7 @@ Describe 'The release plan of the crates' {
         }
     }
 
-    It 'plans the -sys crates and every crate built on them when the cxx submodule moves' {
+    It 'plans the -sys crates, every crate built on them and the translation crate when the cxx submodule moves' {
         Move-Submodule $script:Repo 'cxx'
         $plan = Get-Plan $script:Repo
         $plan.Name | Should -Be @(
@@ -383,7 +396,10 @@ Describe 'The release plan of the crates' {
             'fiftyone-ip-intelligence-sys', 'fiftyone-native',
             'fiftyone-device-detection-onpremise',
             'fiftyone-ip-intelligence-onpremise', 'fiftyone-ip-intelligence',
-            'fiftyone-device-detection')
+            'fiftyone-device-detection',
+            'fiftyone-device-detection-property-keyed',
+            'fiftyone-device-detection-robots-txt',
+            'fiftyone-ip-intelligence-translation')
         $sys = @($plan | Where-Object Name -like '*-sys')
         $sys.Count | Should -Be 3
         foreach ($reason in $sys.Reason) {
@@ -405,12 +421,18 @@ Describe 'The release plan of the crates' {
             'fiftyone-ip-intelligence-sys', 'fiftyone-native',
             'fiftyone-device-detection-onpremise',
             'fiftyone-ip-intelligence-onpremise', 'fiftyone-ip-intelligence',
-            'fiftyone-device-detection')
+            'fiftyone-device-detection',
+            'fiftyone-device-detection-property-keyed',
+            'fiftyone-device-detection-robots-txt')
 
         git -C $script:Repo reset --quiet --hard $script:Start
         Add-Change $script:Repo @('ci/copy-owid-source.ps1')
         (Get-Plan $script:Repo).Name | Should -Be @('fodid', 'fodid-client',
             'fiftyone-fodid-core', 'fiftyone-fodid-cloud')
+
+        git -C $script:Repo reset --quiet --hard $script:Start
+        Add-Change $script:Repo @('ci/copy-translations.ps1')
+        (Get-Plan $script:Repo).Name | Should -Be @('fiftyone-ip-intelligence-translation')
     }
 
     It 'plans the derived property crate when its scripts move or the script that records their commit changes' {
@@ -427,7 +449,7 @@ Describe 'The release plan of the crates' {
         git -C $script:Repo tag '4.5.19'
         try {
             { Get-Plan $script:Repo } | Should -Throw ('*repository tag 4.5.19 is ' +
-                'above*of 26 crate(s)*ci/start-crate-tags.ps1 -Push*')
+                'above*of 30 crate(s)*ci/start-crate-tags.ps1 -Push*')
         } finally {
             git -C $script:Repo tag -d '4.5.19'
         }
@@ -516,8 +538,8 @@ Describe 'The release plan of the crates' {
     }
 
     It 'plans a crate with no tag at its FirstVersion, with every crate depending on it' {
-        $first = $script:Packages | Where-Object { $_.FirstVersion }
-        $first.Name | Should -Be 'fiftyone-fodid-core'
+        $first = $script:Packages | Where-Object Name -eq 'fiftyone-fodid-core'
+        $first.FirstVersion | Should -Not -BeNullOrEmpty
         git -C $script:Repo tag -d 'fiftyone-fodid-core/4.5.18'
         try {
             Add-Commit $script:Repo
@@ -670,6 +692,27 @@ Describe 'ci/check-version-bump.ps1' {
             $result.Output | Should -BeLike '*fodid 4.6.1 moves from 4.5, the major and minor of 4.5.18, its highest version on crates.io*'
             $result.Failure | Should -BeLike '*fodid 4.6.1 against crates.io*'
             $result.Failure | Should -Not -BeLike '*against its tags*'
+        } finally {
+            git -C $script:Repo tag -d 'fodid/4.6.0'
+        }
+    }
+
+    It 'works out the plan itself when run as common-ci runs it, with a version and no plan' {
+        git -C $script:Repo tag 'fodid/4.6.0'
+        try {
+            Add-Change $script:Repo @('fodid/src/lib.rs')
+            $registry = New-Registry
+            $registry['fodid'] = New-CrateRecord '4.5.18' -Yanked '4.6.0'
+            $lines = [Collections.Generic.List[string]]::new()
+            $failure = $null
+            try {
+                & $script:Script -RepoName $script:Repo -Version '4.6.1' -Registry $registry |
+                    ForEach-Object { $lines.Add("$_") }
+            } catch {
+                $failure = "$_"
+            }
+            $lines -join "`n" | Should -BeLike '*fodid 4.6.1 moves from 4.5, the major and minor of 4.5.18*'
+            $failure | Should -BeLike '*fodid 4.6.1 against crates.io*'
         } finally {
             git -C $script:Repo tag -d 'fodid/4.6.0'
         }
@@ -834,9 +877,13 @@ Describe 'ci/start-crate-tags.ps1' {
         $repo = New-PlanRepo -RepositoryTag
         $output = (& $script:Script -RepoPath $repo -Registry (New-Registry)) -join "`n"
 
+        # New-Registry leaves out every crate with a FirstVersion.
+        $first = @($script:Packages | Where-Object FirstVersion)
         $tags = Get-CrateTags $repo
-        $tags.Count | Should -Be ($script:Names.Count - 1)
-        $tags | Should -Not -Contain 'fiftyone-fodid-core/4.5.18'
+        $tags.Count | Should -Be ($script:Names.Count - $first.Count)
+        foreach ($name in $first.Name) {
+            $tags | Should -Not -Contain "$name/4.5.18"
+        }
         $tags | Should -Contain 'fodid/4.5.18'
         $output | Should -BeLike '*fiftyone-fodid-core is not on crates.io*FirstVersion 4.5.19*'
         $output | Should -BeLike '*git push --atomic origin refs/tags/*'
@@ -869,7 +916,9 @@ Describe 'ci/start-crate-tags.ps1' {
         git -C $repo tag '4.5.19'
         (Get-CratesBehindRelease $repo).Crates.Count | Should -Be $script:Names.Count
         $registry = New-Registry '4.5.19'
-        $registry['fiftyone-fodid-core'] = New-CrateRecord '4.5.19'
+        foreach ($package in ($script:Packages | Where-Object FirstVersion)) {
+            $registry[$package.Name] = New-CrateRecord '4.5.19'
+        }
         $null = & $script:Script -RepoPath $repo -Registry $registry
 
         $tags = Get-CrateTags $repo
@@ -887,7 +936,9 @@ Describe 'ci/start-crate-tags.ps1' {
         git -C $repo tag '4.5.19'
         git -C $repo tag 'fodid/4.5.20'
         $registry = New-Registry '4.5.19'
-        $registry['fiftyone-fodid-core'] = New-CrateRecord '4.5.19'
+        foreach ($package in ($script:Packages | Where-Object FirstVersion)) {
+            $registry[$package.Name] = New-CrateRecord '4.5.19'
+        }
         $output = [Collections.Generic.List[string]]::new()
         { & $script:Script -RepoPath $repo -Registry $registry |
             ForEach-Object { $output.Add("$_") } } | Should -Throw '*Nothing is tagged*'
@@ -964,7 +1015,15 @@ Describe 'ci/publish-planned-crates.ps1' {
         $registry = New-Registry
         $registry.Remove('fodid')
         $result = Invoke-Publish (Write-PublishPlan @('fodid')) $registry -DryRun
-        $result.Output | Should -BeLike '*git submodule update --init owid-rust*./ci/set-crate-versions.ps1*./ci/copy-owid-source.ps1*cargo publish -p fodid --allow-dirty*'
+        $result.Output | Should -BeLike '*git submodule update --init --recursive owid-rust*./ci/set-crate-versions.ps1*./ci/copy-owid-source.ps1*cargo publish -p fodid --allow-dirty*'
+    }
+
+    It 'checks out the submodule inside cxx that the translation crate copies its files from' {
+        $registry = New-Registry
+        $registry.Remove('fiftyone-ip-intelligence-translation')
+        $result = Invoke-Publish (Write-PublishPlan @('fiftyone-ip-intelligence-translation')) $registry -DryRun
+        $result.Output | Should -BeLike ('*git submodule update --init --recursive cxx*' +
+            './ci/copy-translations.ps1*cargo publish -p fiftyone-ip-intelligence-translation --allow-dirty*')
     }
 
     It 'refuses on a first attempt a planned version crates.io already has' {
@@ -1002,11 +1061,41 @@ Describe 'ci/publish-planned-crates.ps1' {
 
     It 'publishes every crate of the plan when crates.io has them all' {
         $registry = New-Registry
-        $registry['fiftyone-fodid-core'] = New-CrateRecord '4.5.19'
+        foreach ($package in ($script:Packages | Where-Object FirstVersion)) {
+            $registry[$package.Name] = New-CrateRecord '4.5.19'
+        }
         $result = Invoke-Publish (Write-PublishPlan $script:Order) $registry -DryRun
         $result.Failure | Should -BeNullOrEmpty
         $result.Output | Should -BeLike "Dry run, would publish $($script:Order.Count) crate(s)*"
         $result.Output | Should -Not -BeLike '*stops before*'
+    }
+
+    # common-ci's nightly publish runs from the folder above the checkout, so
+    # cargo, which ci/publish-crates.sh calls, has to be started in the
+    # repository. Stand-ins for cargo and curl record where cargo started and
+    # stop the publish there. Git Bash's paths on Windows differ from
+    # PowerShell's, so this runs where bash is the shell on the path.
+    It 'runs ci/publish-crates.sh in the repository, wherever it is started from' -Skip:$IsWindows {
+        $bin = New-TempFolder
+        $record = Join-Path $bin 'started-in.txt'
+        Set-Content (Join-Path $bin 'cargo') "#!/bin/bash`npwd -P >> '$record'`nexit 1`n" -NoNewline
+        Set-Content (Join-Path $bin 'curl') "#!/bin/bash`nexit 22`n" -NoNewline
+        chmod +x (Join-Path $bin 'cargo') (Join-Path $bin 'curl')
+        $saved = @($env:PATH, $env:CARGO_REGISTRY_TOKEN, $env:GITHUB_RUN_ATTEMPT)
+        $env:PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH"
+        $env:CARGO_REGISTRY_TOKEN = 'not-a-token'
+        $env:GITHUB_RUN_ATTEMPT = '1'
+        Push-Location (New-TempFolder)
+        try {
+            $result = Invoke-Publish (Write-PublishPlan @('fiftyone-caching')) (New-Registry)
+        } finally {
+            Pop-Location
+            $env:PATH, $env:CARGO_REGISTRY_TOKEN, $env:GITHUB_RUN_ATTEMPT = $saved
+        }
+        $result.Failure | Should -Not -BeNullOrEmpty
+        $started = @(Get-Content $record)
+        $started.Count | Should -BeGreaterThan 0
+        $started | ForEach-Object { $_ | Should -Be (& bash -c "cd '$script:Repo' && pwd -P") }
     }
 }
 
@@ -1132,6 +1221,48 @@ Describe 'The block ci/publish-planned-crates.ps1 prints for a publish by hand' 
         $result = Invoke-HandBlock $copy
         $result.Failure | Should -BeLike '*fodid-core*missing*'
         $result.Calls | Should -Be @('git fetch origin', "git checkout --detach $script:Head")
+    }
+
+    # Two people can share a computer and its temporary folder. The second run
+    # starts while the first is still using its plan, which is read only here,
+    # as one login's file is to another.
+    It 'publishes from two runs at once that share a temporary folder' {
+        $firstCopy = New-HandCopy
+        $secondCopy = New-HandCopy
+        $during = @{ Block = $script:Block; Cargo = $script:RealCargo }
+        $versions = Join-Path $firstCopy 'ci' 'set-crate-versions.ps1'
+        Move-Item $versions (Join-Path $firstCopy 'ci' 'real-set-crate-versions.ps1')
+        Set-Content -Path $versions -Value @'
+param($PlanFile)
+# The names Invoke-HandBlock reads, as this file has a script scope of its own.
+$script:Block = $during.Block
+$script:RealCargo = $during.Cargo
+Set-ItemProperty -LiteralPath $PlanFile -Name IsReadOnly -Value $true
+$during.Second = Invoke-HandBlock $secondCopy
+Set-ItemProperty -LiteralPath $PlanFile -Name IsReadOnly -Value $false
+& (Join-Path $PSScriptRoot 'real-set-crate-versions.ps1') -PlanFile $PlanFile
+'@
+        $shared = New-TempFolder
+        $names = @('TMPDIR', 'TMP', 'TEMP')
+        $saved = @{}
+        foreach ($name in $names) {
+            $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+            [Environment]::SetEnvironmentVariable($name, $shared)
+        }
+        try {
+            $first = Invoke-HandBlock $firstCopy
+        } finally {
+            foreach ($name in $names) {
+                [Environment]::SetEnvironmentVariable($name, $saved[$name])
+            }
+        }
+
+        $during.Second.Failure | Should -BeNullOrEmpty
+        $first.Failure | Should -BeNullOrEmpty
+        foreach ($run in @($first, $during.Second)) {
+            $run.Calls | Should -Contain 'cargo publish -p fiftyone-fodid-core --allow-dirty'
+        }
+        Get-ChildItem $shared -File | Should -BeNullOrEmpty
     }
 
     It 'stops before changing anything when no token is set' {
@@ -1388,6 +1519,241 @@ Describe 'ci/release-plan-filter.ps1' {
         $after = Set-Line $before '    "A <*' '    "B <a@example.com>",'
         Get-Kept $before $after | Should -Be @('fodid-client/src/lib.rs')
     }
+
+    It 'drops a manifest whose only change is in its dev-dependencies' {
+        $before = $script:Manifest + @(
+            ''
+            '[dev-dependencies]'
+            'serde_json = "1"'
+            ''
+            '[target.''cfg(unix)''.dev-dependencies]'
+            'libc = "0.2"'
+        )
+        $after = Set-Line $before 'serde_json = *' 'serde_json = { version = "1.0.100", features = ["std"] }'
+        Get-Kept $before $after | Should -Be @('fodid-client/src/lib.rs')
+        $after = Set-Line $before 'libc = *' 'libc = "0.2.150"'
+        Get-Kept $before $after | Should -Be @('fodid-client/src/lib.rs')
+        $after = $before + @('', '[dev-dependencies.tokio]', 'version = "1"')
+        Get-Kept $before $after | Should -Be @('fodid-client/src/lib.rs')
+        Get-Kept $script:Manifest $before | Should -Be @('fodid-client/src/lib.rs')
+        # A dotted key reaches [dev-dependencies] from the top of the file.
+        $dotted = @('dev-dependencies.tokio = "1"') + $script:Manifest
+        $after = Set-Line $dotted 'dev-dependencies.tokio = *' 'dev-dependencies.tokio = "1.40"'
+        Get-Kept $dotted $after | Should -Be @('fodid-client/src/lib.rs')
+    }
+
+    It 'keeps a manifest whose change reaches outside its dev-dependencies' {
+        $before = $script:Manifest + @('', '[dev-dependencies]', 'serde_json = "1"')
+        $after = Set-Line $before 'serde_json = *' 'serde_json = "1.0.100"'
+        $after = Set-Line $after 'fodid = *' 'fodid = { path = "../fodid", version = "=4.5.6" }'
+        Get-Kept $before $after |
+            Should -Be @('fodid-client/Cargo.toml', 'fodid-client/src/lib.rs')
+        # A dependency moved into the dev-dependencies leaves the crate's
+        # build.
+        $after = Set-Line $before '`[dependencies`]' '[dev-dependencies.fodid-move]'
+        $after = Set-Line $after 'fodid = *' 'path = "../fodid"'
+        Get-Kept $before $after |
+            Should -Be @('fodid-client/Cargo.toml', 'fodid-client/src/lib.rs')
+        # [build-dependencies] and [dependencies] under a target are built
+        # into the crate.
+        $after = $before + @('', '[build-dependencies]', 'cc = "1"')
+        Get-Kept $before $after |
+            Should -Be @('fodid-client/Cargo.toml', 'fodid-client/src/lib.rs')
+        $after = $before + @('', '[target.''cfg(unix)''.dependencies]', 'libc = "0.2"')
+        Get-Kept $before $after |
+            Should -Be @('fodid-client/Cargo.toml', 'fodid-client/src/lib.rs')
+    }
+}
+
+Describe 'ci/release-plan-filter.ps1 with Rust source' {
+    BeforeAll {
+        $script:Filter = Join-Path $script:Root 'ci/release-plan-filter.ps1'
+        $script:Crate = [pscustomobject]@{ Name = 'fodid-client'; Path = 'fodid-client' }
+        # Braces, quotes and '#' sit in strings, a raw string, characters and
+        # comments in the tests, where counting braces would end the module
+        # early.
+        $script:Source = @'
+//! A crate.
+
+pub fn add(a: u32, b: u32) -> u32 {
+    a + b
+}
+
+pub struct Counter<'a> {
+    name: &'a str,
+    count: u32,
+}
+
+impl<'a> Counter<'a> {
+    pub fn get(&self) -> u32 {
+        self.count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set(&mut self, count: u32) {
+        self.count = count;
+    }
+}
+
+#[cfg(test)]
+use std::collections::HashMap;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A closing brace here: }
+    /* And here, in a /* nested */ comment: } */
+    const OPEN: &str = "{ \" }";
+    const RAW: &str = r#"} " {"#;
+    const CLOSE: char = '}';
+    const QUOTE: char = '"';
+
+    #[test]
+    fn adds() {
+        assert_eq!(add(1, 2), 3);
+    }
+}
+'@
+        # A here-string and a quoted string over several lines take their line
+        # endings from this file as it is checked out, CRLF on Windows. The
+        # tests build their edits with "`n", so the source and each edit use
+        # LF on every platform.
+        $script:Source = $script:Source.Replace("`r`n", "`n")
+
+        # The files the filter keeps when fodid-client/src/lib.rs changes from
+        # $Before to $After. The file is stored as written, so no core.autocrlf
+        # setting changes its line endings.
+        function Get-KeptSource([string]$Before, [string]$After) {
+            $repo = New-TempFolder
+            git init --quiet $repo
+            Set-Content -Path (Join-Path $repo '.gitattributes') -Value '* -text'
+            $path = Join-Path $repo 'fodid-client/src/lib.rs'
+            $null = New-Item -ItemType Directory -Force (Split-Path $path)
+            Set-Content -Path $path -Value $Before -NoNewline
+            Add-Commit $repo 'Start'
+            git -C $repo tag 'fodid-client/4.5.18'
+            Set-Content -Path $path -Value $After -NoNewline
+            Add-Commit $repo 'Change'
+            return @(& $script:Filter -RepoPath $repo -Package $script:Crate `
+                -From 'fodid-client/4.5.18' -Files @('fodid-client/src/lib.rs'))
+        }
+
+        # $Text with $Old, which must be in it once, replaced by $New. $Old and
+        # $New use LF, as $script:Source does.
+        function Edit-Source([string]$Text, [string]$Old, [string]$New) {
+            $Old = $Old.Replace("`r`n", "`n")
+            $New = $New.Replace("`r`n", "`n")
+            ([regex]::Matches($Text, [regex]::Escape($Old))).Count | Should -Be 1 -Because $Old
+            return $Text.Replace($Old, $New)
+        }
+    }
+
+    It 'drops a Rust file whose only change is inside #[cfg(test)] items' {
+        $after = Edit-Source $script:Source 'assert_eq!(add(1, 2), 3);' 'assert_eq!(add(2, 2), 4);'
+        $after = Edit-Source $after 'self.count = count;' 'self.count = count + 0;'
+        $after = Edit-Source $after 'r#"} " {"#' 'r#"} " {}"#'
+        $after = Edit-Source $after 'use std::collections::HashMap;' 'use std::collections::HashSet;'
+        Get-KeptSource $script:Source $after | Should -Be @()
+    }
+
+    It 'drops a Rust file that gains or loses a whole #[cfg(test)] item' {
+        $before = $script:Source + "`n"
+        $after = $before + "`n#[cfg(test)]`nmod more_tests {`n    #[test]`n    fn runs() {}`n}`n"
+        Get-KeptSource $before $after | Should -Be @()
+        $after = Edit-Source $script:Source (
+            "`n`n    #[cfg(test)]`n    pub(crate) fn set(&mut self, count: u32) {`n" +
+            "        self.count = count;`n    }") ''
+        Get-KeptSource $script:Source $after | Should -Be @()
+    }
+
+    It 'keeps a Rust file whose code outside #[cfg(test)] items changes too' {
+        $after = Edit-Source $script:Source 'assert_eq!(add(1, 2), 3);' 'assert_eq!(add(2, 2), 4);'
+        $after = Edit-Source $after '    a + b' '    b + a'
+        Get-KeptSource $script:Source $after | Should -Be @('fodid-client/src/lib.rs')
+        $after = Edit-Source $script:Source 'assert_eq!(add(1, 2), 3);' 'assert_eq!(add(2, 2), 4);'
+        $after = Edit-Source $after '//! A crate.' '//! A crate that adds.'
+        Get-KeptSource $script:Source $after | Should -Be @('fodid-client/src/lib.rs')
+    }
+
+    It 'keeps a Rust file whose change is under any attribute but exactly #[cfg(test)]' {
+        foreach ($attribute in '#[cfg(any(test, unix))]', '#[cfg(not(test))]',
+            '#[cfg_attr(test, allow(dead_code))]') {
+            $before = $script:Source + "`n$attribute`nfn helper() -> u32 {`n    1`n}`n"
+            $after = Edit-Source $before "    1`n}" "    2`n}"
+            Get-KeptSource $before $after |
+                Should -Be @('fodid-client/src/lib.rs') -Because $attribute
+        }
+    }
+
+    It 'keeps a Rust file it cannot read reliably, whatever changed' {
+        $test = @('assert_eq!(add(1, 2), 3);', 'assert_eq!(add(2, 2), 4);')
+        $cases = [ordered]@{
+            'a string not closed' = @('    #[test]', "    const S: &str = `"x;`n    #[test]")
+            'a raw string not closed' = @('    #[test]', "    const R: &str = r#`"x`";`n    #[test]")
+            'a comment not closed' = @('    #[test]', "    /* x`n    #[test]")
+            'a brace that does not match' = @('    use super::*;', '    use super::*; }')
+            '#[cfg(test)] on a statement' = @('    a + b', "    #[cfg(test)]`n    let _ = 1;`n    a + b")
+            '#[cfg(test)] in a struct' = @('    count: u32,', "    #[cfg(test)]`n    count: u32,")
+            '#[cfg(test)] on a macro call' = @('#[cfg(test)]
+mod tests {', "#[cfg(test)]`nmacro_rules! tests {`n    () => {};`n}`n#[cfg(test)]`nmod tests {")
+            'an inner #![cfg(test)]' = @('//! A crate.', "//! A crate.`n#![cfg(test)]")
+            'an attribute not known on the module around the tests' = @('#[cfg(test)]
+mod tests {', "#[my_macro]`nmod outer {`n#[cfg(test)]`nmod tests {")
+        }
+        foreach ($case in $cases.GetEnumerator()) {
+            $before = Edit-Source $script:Source $case.Value[0] $case.Value[1]
+            if ($case.Key -ceq 'an attribute not known on the module around the tests') {
+                $before += "}`n"
+            }
+            $after = Edit-Source $before $test[0] $test[1]
+            Get-KeptSource $before $after |
+                Should -Be @('fodid-client/src/lib.rs') -Because $case.Key
+        }
+    }
+
+    It 'reads the modules and impl blocks around a test with only known attributes' {
+        $before = Edit-Source $script:Source '#[cfg(test)]
+mod tests {' "#[allow(dead_code)]`n#[cfg_attr(docsrs, doc(cfg(unix)))]`nmod outer {`n#![allow(unused)]`n#[cfg(test)]`nmod tests {"
+        $before += "}`n"
+        $after = Edit-Source $before 'assert_eq!(add(1, 2), 3);' 'assert_eq!(add(2, 2), 4);'
+        Get-KeptSource $before $after | Should -Be @()
+    }
+
+    It 'reads a Rust file with CRLF line endings as it reads one with LF' {
+        $before = $script:Source.Replace("`n", "`r`n")
+        $after = $before.Replace('assert_eq!(add(1, 2), 3);', 'assert_eq!(add(2, 2), 4);')
+        Get-KeptSource $before $after | Should -Be @()
+        $item = "`r`n`r`n    #[cfg(test)]`r`n    pub(crate) fn set(&mut self, count: u32) {`r`n" +
+            "        self.count = count;`r`n    }"
+        ([regex]::Matches($before, [regex]::Escape($item))).Count | Should -Be 1
+        Get-KeptSource $before $before.Replace($item, '') | Should -Be @()
+        $more = "`r`n#[cfg(test)]`r`nmod more_tests {`r`n    #[test]`r`n    fn runs() {}`r`n}`r`n"
+        Get-KeptSource ($before + "`r`n") ($before + "`r`n" + $more) | Should -Be @()
+        $after = $before.Replace('    a + b', '    b + a')
+        Get-KeptSource $before $after | Should -Be @('fodid-client/src/lib.rs')
+        # A change of line endings alone is a change to the file as written.
+        Get-KeptSource $script:Source $before | Should -Be @('fodid-client/src/lib.rs')
+    }
+
+    It 'keeps a Rust file that is not valid UTF-8, or is new' {
+        $repo = New-TempFolder
+        git init --quiet $repo
+        $path = Join-Path $repo 'fodid-client/src/lib.rs'
+        $null = New-Item -ItemType Directory -Force (Split-Path $path)
+        [IO.File]::WriteAllBytes($path, [byte[]](0x2F, 0x2F, 0xE9, 0x0A))
+        Add-Commit $repo 'Start'
+        git -C $repo tag 'fodid-client/4.5.18'
+        [IO.File]::WriteAllBytes($path, [byte[]](0x2F, 0x2F, 0xE8, 0x0A))
+        Add-Commit $repo 'Change'
+        @(& $script:Filter -RepoPath $repo -Package $script:Crate `
+            -From 'fodid-client/4.5.18' -Files @('fodid-client/src/lib.rs')) |
+            Should -Be @('fodid-client/src/lib.rs')
+        Add-Change $repo @('fodid-client/src/new.rs')
+        @(& $script:Filter -RepoPath $repo -Package $script:Crate `
+            -From 'fodid-client/4.5.18' -Files @('fodid-client/src/new.rs')) |
+            Should -Be @('fodid-client/src/new.rs')
+    }
 }
 
 Describe 'ci/release-plan-filter.ps1 with the workspace Cargo.toml' {
@@ -1470,5 +1836,82 @@ Describe 'ci/release-plan-filter.ps1 with the workspace Cargo.toml' {
             Should -Be @('Cargo.toml', 'fodid-client/src/lib.rs')
         $after = $root -replace '\["fodid-client"\]', '["fodid-client", "other"]'
         Get-KeptWorkspace $root $after | Should -Be @('fodid-client/src/lib.rs')
+    }
+}
+
+# The scripts common-ci's publish stages call by name, which the nightly
+# release candidate and nightly performance runs go through. Each takes the
+# repository's folder, as common-ci passes it. build-package.ps1 packages the
+# real workspace with cargo, so it is not run here.
+Describe 'The scripts common-ci calls' {
+    BeforeEach {
+        $script:Repo = New-PlanRepo
+    }
+
+    It 'labels the run with the highest version a crate last released when nothing changed' {
+        & (Join-Path $PSScriptRoot 'get-next-package-version.ps1') -RepoName $script:Repo -VariableName 'HookVersion'
+        $global:HookVersion | Should -Be '4.5.18'
+    }
+
+    It 'labels the run with the highest version the plan releases' {
+        Add-Change $script:Repo @('derived-properties/src/lib.rs')
+        & (Join-Path $PSScriptRoot 'get-next-package-version.ps1') -RepoName $script:Repo -VariableName 'HookVersion'
+        $global:HookVersion | Should -Be '4.5.19'
+    }
+
+    It 'says a release is needed, with exit code 0, exactly when the plan releases a crate' {
+        $script = Join-Path $PSScriptRoot 'package-update-required.ps1'
+        $pwsh = (Get-Process -Id $PID).Path
+        # In a process of its own, because the script ends with exit.
+        $output = & $pwsh -NoProfile -File $script -RepoName $script:Repo 2>&1
+        $LASTEXITCODE | Should -Be 1
+        ($output -join "`n") | Should -Match 'nothing to publish'
+        Add-Change $script:Repo @('derived-properties/src/lib.rs')
+        $output = & $pwsh -NoProfile -File $script -RepoName $script:Repo 2>&1
+        $LASTEXITCODE | Should -Be 0
+        ($output -join "`n") | Should -Match 'fiftyone-derived-properties'
+    }
+
+    It 'builds nothing ahead of packaging' {
+        & (Join-Path $PSScriptRoot 'build-package-requirements.ps1') -RepoName $script:Repo |
+            Should -Match 'nothing to build'
+    }
+
+    It 'patches the examples to each packaged crate, unpacked outside the repository' {
+        $folder = New-TempFolder
+        $examples = New-Item -ItemType Directory -Force (Join-Path $script:Repo 'examples')
+        $package = New-Item -ItemType Directory (Join-Path $folder 'package')
+        foreach ($crate in 'fiftyone-pipeline-core-4.5.19', 'fodid-4.5.18') {
+            $source = New-Item -ItemType Directory (Join-Path $folder $crate)
+            Set-Content (Join-Path $source 'Cargo.toml') '[package]'
+            Push-Location $folder
+            try {
+                tar -czf "package/$crate.crate" $crate
+            } finally {
+                Pop-Location
+            }
+        }
+        Push-Location $folder
+        try {
+            & (Join-Path $PSScriptRoot 'install-package.ps1') -RepoName $script:Repo | Out-Null
+        } finally {
+            Pop-Location
+        }
+        $config = Get-Content (Join-Path $examples 'packages.toml')
+        $config | Should -Contain '[patch.crates-io]'
+        $patches = @($config | Where-Object { $_ -match '^(\S+) = \{ path = "([^"]+)" \}$' } |
+            ForEach-Object { [pscustomobject]@{ Name = $Matches[1]; Path = $Matches[2] } })
+        $patches.Name | Should -Be @('fiftyone-pipeline-core', 'fodid')
+        foreach ($patch in $patches) {
+            $patch.Path | Should -Not -Match '\\'
+            Test-Path (Join-Path $patch.Path 'Cargo.toml') | Should -BeTrue
+            $patch.Path | Should -Not -BeLike "$($script:Repo.Replace('\', '/'))*"
+        }
+    }
+
+    It 'leaves the integration tests to cargo test when nothing was installed' {
+        $null = New-Item -ItemType Directory -Force (Join-Path $script:Repo 'examples')
+        & (Join-Path $PSScriptRoot 'run-integration-tests.ps1') -RepoName $script:Repo |
+            Should -Be 'Covered by cargo test in run-unit-tests.ps1'
     }
 }

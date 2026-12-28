@@ -44,7 +44,12 @@ if [ ! -f "$CRATES_FILE" ]; then
   echo "Crate list not found at $CRATES_FILE" >&2
   exit 1
 fi
-mapfile -t LISTED < <(grep -vE '^[[:space:]]*(#|$)' "$CRATES_FILE")
+# Read line by line rather than with mapfile, which the bash 3.2 that macOS
+# ships doesn't have.
+LISTED=()
+while IFS= read -r listed; do
+  LISTED+=("$listed")
+done < <(grep -vE '^[[:space:]]*(#|$)' "$CRATES_FILE")
 if [ "${#LISTED[@]}" -eq 0 ]; then
   echo "Crate list $CRATES_FILE names no crates" >&2
   exit 1

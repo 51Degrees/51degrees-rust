@@ -752,8 +752,8 @@ pub struct DataFileProperty {
     pub description: String,
     /// A URL with more about the property, or empty when it has none.
     pub url: String,
-    /// The id of the component the property belongs to, or 0 when the data
-    /// file names none.
+    /// The id of the component the property belongs to. A property whose
+    /// component isn't in the data file can't be read.
     pub component_id: u8,
     /// The order to display the property in among the others.
     pub display_order: u8,
@@ -1789,6 +1789,23 @@ impl Results {
     pub fn read_property_by_index(&self, index: c_int) -> Result<PropertyRead> {
         self.manager.check_property_index(index)?;
         Ok(property_read_from(self.read_collection_by_index(index)?))
+    }
+
+    /// [`Self::read_property_by_index`] with the text the property's value
+    /// is parsed from, for a plain property, being the text of its most
+    /// probable value as [`Self::values_weighted`] writes it. A weighted
+    /// property, or one with no value, gives no text.
+    pub fn read_property_and_text_by_index(
+        &self,
+        index: c_int,
+    ) -> Result<(PropertyRead, Option<String>)> {
+        self.manager.check_property_index(index)?;
+        let items = self.read_collection_by_index(index)?;
+        let text = match items.first() {
+            Some((value_type, text, _)) if !is_weighted_type(*value_type) => Some(text.clone()),
+            _ => None,
+        };
+        Ok((property_read_from(items), text))
     }
 
     /// Why the property at `index`, as [`Manager::required_property_index`]

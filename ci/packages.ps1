@@ -4,10 +4,12 @@
 # version, and adds what is particular to the crates here.
 #
 # common-ci is found in the folder common-ci inside this repository, where
-# the workflows check it out, then in a checkout of common-ci beside this
-# repository.
+# the workflows check it out, then around this repository, where common-ci's
+# own workflows run its scripts with this repository checked out inside it,
+# then in a checkout of common-ci beside this repository.
 $releasePlan = @(
     (Join-Path $PSScriptRoot '..' 'common-ci'),
+    (Join-Path $PSScriptRoot '..' '..'),
     (Join-Path $PSScriptRoot '..' '..' 'common-ci')) |
     ForEach-Object { Join-Path $_ 'steps' 'release-plan.ps1' } |
     Where-Object { Test-Path $_ } |
@@ -125,5 +127,18 @@ function Read-ReleasePlan([string]$Path) {
     return [pscustomobject]@{
         Releases = @($plan.Releases | ForEach-Object { [pscustomobject]$_ })
         Versions = $plan.Versions
+    }
+}
+
+# Writes each crate's version from the plan and copies in the sources git
+# does not hold, the OWID source, the C sources, the translations and the
+# derived-properties commit, as a crate is packaged and published from them.
+# build-package.ps1 and publish-package.ps1 both run it, so a crate is
+# published from the tree it was packaged and tested from.
+function Initialize-CrateSources([string]$RepoPath, [string]$PlanFile) {
+    & (Join-Path $PSScriptRoot 'set-crate-versions.ps1') -PlanFile $PlanFile -Root $RepoPath
+    foreach ($copy in 'copy-owid-source.ps1', 'copy-cxx-sources.ps1', 'copy-translations.ps1',
+            'record-derived-properties-commit.ps1') {
+        & (Join-Path $PSScriptRoot $copy) -RepoRoot $RepoPath
     }
 }

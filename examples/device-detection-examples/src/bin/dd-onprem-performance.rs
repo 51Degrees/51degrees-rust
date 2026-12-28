@@ -480,10 +480,11 @@ mod tests {
             eprintln!("skipping: bundled User-Agent file not found");
             return;
         };
-        let json_output = std::env::temp_dir()
-            .join("dd-onprem-performance-results")
-            .join("results.json");
-        let _ = std::fs::remove_file(&json_output);
+        let folder = std::env::temp_dir().join(format!(
+            "dd-onprem-performance-results-{}",
+            std::process::id()
+        ));
+        let json_output = folder.join("results.json");
 
         run(ExampleOptions {
             data_file,
@@ -503,6 +504,7 @@ mod tests {
             parsed["HigherIsBetter"]["DetectionsPerSecond"].is_number(),
             "the results file should carry the graph metric, got: {written}"
         );
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// The flag and its value must not be mistaken for the data-file and

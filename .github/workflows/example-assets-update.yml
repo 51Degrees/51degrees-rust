@@ -10,9 +10,21 @@ name: Example Assets Update
 
 on:
   workflow_dispatch:
+    inputs:
+      dryrun:
+        type: boolean
+        default: false
+      # The common-ci branch or commit the steps run from, empty for main, so
+      # a dry run can show what a common-ci change does before it reaches
+      # main.
+      common-ci-ref:
+        type: string
+        default: ''
+  # The language repositories' example asset updates start 5 minutes apart
+  # on Mondays, in one order from 03:00 UTC: dotnet, java, node, php, python,
+  # rust. cxx and go have no web examples, so they have no update.
   schedule:
-    # 03:00 every Monday.
-    - cron: '0 3 * * 1'
+    - cron: '25 3 * * 1'
 
 jobs:
   Example_Assets_Update:
@@ -20,4 +32,6 @@ jobs:
     with:
       repo-name: ${{ github.event.repository.name }}
       org-name: ${{ github.event.repository.owner.login }}
+      dryrun: ${{ inputs.dryrun || false }}
+      common-ci-ref: ${{ inputs.common-ci-ref || '' }}
     secrets: inherit

@@ -34,25 +34,29 @@
 //! fetch is remembered for the shorter negative lifetime, and keys already
 //! held answer for at most one further lifetime whilst refreshes keep
 //! failing, because taking a directory offline is how an agent withdraws a
-//! stolen key.
+//! stolen key. An entry's age is measured on a clock that setting the
+//! system's time doesn't move.
 //!
 //! No more than `MAXIMUM_FETCHES_RUNNING` fetches run at once, because the
-//! sender chooses the address and each fetch holds a thread.
+//! sender chooses the address and each fetch holds a thread. The built-in
+//! client looks a host name up on another thread, which
+//! `MAXIMUM_LOOKUPS_RUNNING` bounds.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::TimeDelta;
 use fiftyone_caching::{Cache, LruCache, PutCache};
+use fiftyone_pipeline_core::FlowData;
 
 use crate::constants::MAXIMUM_FETCHES_RUNNING;
-use crate::fetcher::{DirectoryEntry, Fetcher};
-use crate::pending::{lock, Pending};
+use crate::fetcher::{document_key, loggable, DirectoryEntry, Fetcher};
+use crate::pending::{lock, Pending, Place};
+use crate::request_text::RequestText;
 use crate::signature_agent::SignatureAgentEntry;
-use crate::Clock;
 
 /// A fetch of one key directory that requests can wait on.
 type PendingEntry = Pending<Arc<DirectoryEntry>>;
@@ -74,7 +78,6 @@ pub(crate) enum Lookup {
 pub(crate) struct CacheTimes {
     pub(crate) lifetime: TimeDelta,
     pub(crate) negative_lifetime: TimeDelta,
-    pub(crate) wait_budget: Duration,
     pub(crate) fetch_timeout: Duration,
 }
 
@@ -85,36 +88,42 @@ pub(crate) struct DirectoryCache {
     /// at once reads back the one slot and only one fetch starts.
     adding: Mutex<()>,
     fetcher: Arc<Fetcher>,
-    clock: Clock,
     times: CacheTimes,
     /// The fetches running now, shared by every slot.
     running: Arc<AtomicUsize>,
 }
 
 impl DirectoryCache {
-    pub(crate) fn new(fetcher: Arc<Fetcher>, clock: Clock, size: usize, times: CacheTimes) -> Self {
+    pub(crate) fn new(fetcher: Arc<Fetcher>, size: usize, times: CacheTimes) -> Self {
         DirectoryCache {
             // One shard, so the cache holds exactly the number of
             // directories the builder was given.
             slots: LruCache::new(size.max(1), 1),
             adding: Mutex::new(()),
             fetcher,
-            clock,
             times,
             running: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    /// Find the directory for an agent.
-    pub(crate) fn lookup(&self, agent: &SignatureAgentEntry) -> Lookup {
+    /// Find the directory for an agent, waiting for a fetch until
+    /// `wait_end`, the end of the request's wait budget. `data` is the
+    /// request's flow data, whose pipeline gives the text of a log entry.
+    pub(crate) fn lookup(
+        &self,
+        agent: &SignatureAgentEntry,
+        wait_end: Instant,
+        data: &FlowData,
+    ) -> Lookup {
         if let Some(inline) = &agent.inline_directory {
             // The agent carried the directory in the header itself, so there
             // is nothing to fetch and nothing to cache.
-            return Lookup::Resolved(Arc::new(self.fetcher.read_inline(&agent.value, inline)));
+            let fetcher = self.fetcher.for_request(RequestText::new(data));
+            return Lookup::Resolved(Arc::new(fetcher.read_inline(&agent.value, inline)));
         }
         let url = agent.key_url.as_deref().unwrap_or_default();
         let slot = self.slot(url, &agent.agent_type);
-        match slot.resolve(&self.clock, &self.times) {
+        match slot.resolve(&self.times, wait_end, data) {
             Some(entry) => Lookup::Resolved(entry),
             None => Lookup::Pending,
         }
@@ -126,7 +135,7 @@ impl DirectoryCache {
     /// agent's address under the wrong type must not cache a failure that
     /// answers the real agent.
     fn slot(&self, url: &str, agent_type: &str) -> Arc<Slot> {
-        let key = format!("{agent_type} {url}");
+        let key = document_key(url, agent_type);
         if let Some(slot) = self.slots.get(&key) {
             return slot;
         }
@@ -140,7 +149,6 @@ impl DirectoryCache {
                 url: url.to_owned(),
                 agent_type: agent_type.to_owned(),
                 fetch_timeout: self.times.fetch_timeout,
-                clock: Arc::clone(&self.clock),
                 running: Arc::clone(&self.running),
             }),
             state: Mutex::new(SlotState::default()),
@@ -156,86 +164,72 @@ struct Loader {
     url: String,
     agent_type: String,
     fetch_timeout: Duration,
-    clock: Clock,
     running: Arc<AtomicUsize>,
 }
 
 impl Loader {
     /// Start the fetch that completes `pending`. A fetch that cannot start,
     /// because too many are running or no thread can be had, completes it
-    /// with a failure dated the earliest time there is, so the entry counts
-    /// as old at once and the next request tries again.
-    fn start(self: &Arc<Self>, pending: &Arc<PendingEntry>) {
-        let Some(place) = RunningFetch::claim(&self.running) else {
+    /// with a failure that has no date, so the entry counts as old at once and
+    /// the next request tries again. `data` is the flow data of the request
+    /// that starts it, which the log entries are about.
+    fn start(self: &Arc<Self>, pending: &Arc<PendingEntry>, data: &FlowData) {
+        // Worked out only where an entry is written.
+        let logged_url = || loggable(&data.error_log_text(&self.url));
+        let Some(place) = Place::claim(&self.running, MAXIMUM_FETCHES_RUNNING) else {
+            // Completed before it is logged, so a logger that panics does not
+            // leave it pending.
+            pending.complete(Arc::new(DirectoryEntry::failed(
+                None,
+                format!("{MAXIMUM_FETCHES_RUNNING} fetches were already running"),
+            )));
             log::debug!(
                 "The key directory at '{}' was not fetched because \
                  {MAXIMUM_FETCHES_RUNNING} fetches are already running.",
-                self.url
+                logged_url()
             );
-            pending.complete(Arc::new(DirectoryEntry::failed(
-                DateTime::<Utc>::MIN_UTC,
-                format!("{MAXIMUM_FETCHES_RUNNING} fetches were already running"),
-            )));
             return;
         };
         let loader = Arc::clone(self);
         let target = Arc::clone(pending);
+        let request = RequestText::new(data);
         let spawned = thread::Builder::new()
             .name(FETCH_THREAD_NAME.to_owned())
             .spawn(move || {
-                target.complete(Arc::new(loader.load()));
+                target.complete(Arc::new(loader.load(request)));
                 drop(place);
             });
         if let Err(error) = spawned {
             pending.complete(Arc::new(DirectoryEntry::failed(
-                DateTime::<Utc>::MIN_UTC,
+                None,
                 format!("the fetch could not be started: {error}"),
             )));
+            log::debug!(
+                "The key directory at '{}' was not fetched because the fetch could not be \
+                 started: {error}.",
+                logged_url()
+            );
         }
     }
 
     /// Fetch the directory. Anything at all that goes wrong becomes an entry
     /// saying the directory could not be had, which reads as Unverified
     /// rather than as evidence against the agent.
-    fn load(&self) -> DirectoryEntry {
+    fn load(&self, request: RequestText) -> DirectoryEntry {
+        let fetcher = self.fetcher.for_request(request);
         let started = Instant::now();
         let deadline = started.checked_add(self.fetch_timeout).unwrap_or(started);
         catch_unwind(AssertUnwindSafe(|| {
-            self.fetcher.fetch(&self.url, &self.agent_type, deadline)
+            fetcher.fetch(&self.url, &self.agent_type, deadline)
         }))
-        .unwrap_or_else(|_| DirectoryEntry::failed((self.clock)(), "the fetch did not complete"))
-    }
-}
-
-/// One of the places among the fetches allowed to run at once, given back
-/// when it is dropped, which is when the fetch thread ends or could not be
-/// started.
-struct RunningFetch(Arc<AtomicUsize>);
-
-impl RunningFetch {
-    /// Take a place, or `None` where every place is taken.
-    fn claim(running: &Arc<AtomicUsize>) -> Option<Self> {
-        let mut count = running.load(Ordering::SeqCst);
-        loop {
-            if count >= MAXIMUM_FETCHES_RUNNING {
-                return None;
-            }
-            match running.compare_exchange_weak(
-                count,
-                count + 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return Some(RunningFetch(Arc::clone(running))),
-                Err(actual) => count = actual,
-            }
-        }
-    }
-}
-
-impl Drop for RunningFetch {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        .unwrap_or_else(|_| {
+            let reason = "the fetch did not complete";
+            // The logger may be what panicked, and may again for this line.
+            catch_unwind(AssertUnwindSafe(|| {
+                fetcher.failed(&self.url, &self.agent_type, reason)
+            }))
+            .unwrap_or_else(|_| DirectoryEntry::failed(Some(self.fetcher.now()), reason))
+        })
     }
 }
 
@@ -256,69 +250,68 @@ struct SlotState {
 
 impl Slot {
     /// The directory to answer with, or `None` where the fetch had not
-    /// finished when the wait budget ran out.
-    fn resolve(&self, clock: &Clock, times: &CacheTimes) -> Option<Arc<DirectoryEntry>> {
-        let current = self.current_or_start();
+    /// finished by `wait_end`.
+    fn resolve(
+        &self,
+        times: &CacheTimes,
+        wait_end: Instant,
+        data: &FlowData,
+    ) -> Option<Arc<DirectoryEntry>> {
+        let current = self.current_or_start(data);
         let Some(entry) = current.get() else {
-            return self.wait(&current, clock, times);
+            return self.wait(&current, times, wait_end);
         };
         self.remember(&entry);
-        let now = clock();
         let limit = if entry.is_success() {
             shorter(times.lifetime, entry.max_age)
         } else {
             times.negative_lifetime
         };
-        if now.signed_duration_since(entry.fetched_at) < limit {
-            return Some(self.answer(entry, clock, times));
+        if entry.is_younger_than(limit, self.loader.fetcher.now()) {
+            return Some(self.answer(entry, times));
         }
-        self.start_refresh(&current);
-        if entry.is_success() {
-            // Answer from what is already known whilst the fresh copy is
-            // fetched. A directory that fails to resolve must not throw away
-            // a key already held.
-            return Some(entry);
-        }
-        if let Some(known) = self.usable_known(clock, times) {
+        self.start_refresh(&current, data);
+        // Answer from keys already held, while they are less than two
+        // lifetimes old, as the fresh copy is fetched. A directory that fails
+        // to resolve must not throw away a key already held, and older keys
+        // wait for that copy.
+        if let Some(known) = self.usable_known(times) {
             return Some(known);
         }
-        let latest = self.current_or_start();
-        self.wait(&latest, clock, times)
+        let latest = self.current_or_start(data);
+        self.wait(&latest, times, wait_end)
     }
 
     fn wait(
         &self,
         pending: &Arc<PendingEntry>,
-        clock: &Clock,
         times: &CacheTimes,
+        wait_end: Instant,
     ) -> Option<Arc<DirectoryEntry>> {
         // Keys already held answer at once, which serves every request that
         // arrives whilst a refresh of a stale directory runs.
-        if let Some(known) = self.usable_known(clock, times) {
+        if let Some(known) = self.usable_known(times) {
             return Some(known);
         }
-        let entry = pending.wait(times.wait_budget)?;
+        let entry = pending.wait(wait_end.saturating_duration_since(Instant::now()))?;
         self.remember(&entry);
-        Some(self.answer(entry, clock, times))
+        Some(self.answer(entry, times))
     }
 
-    fn answer(
-        &self,
-        entry: Arc<DirectoryEntry>,
-        clock: &Clock,
-        times: &CacheTimes,
-    ) -> Arc<DirectoryEntry> {
+    fn answer(&self, entry: Arc<DirectoryEntry>, times: &CacheTimes) -> Arc<DirectoryEntry> {
         if entry.is_success() {
             return entry;
         }
-        self.usable_known(clock, times).unwrap_or(entry)
+        self.usable_known(times).unwrap_or(entry)
     }
 
     /// The keys last read, where they are less than two lifetimes old.
-    fn usable_known(&self, clock: &Clock, times: &CacheTimes) -> Option<Arc<DirectoryEntry>> {
+    fn usable_known(&self, times: &CacheTimes) -> Option<Arc<DirectoryEntry>> {
         let known = lock(&self.state).last_success.clone()?;
         let limit = times.lifetime.checked_add(&times.lifetime)?;
-        (clock().signed_duration_since(known.fetched_at) < limit).then_some(known)
+        known
+            .is_younger_than(limit, self.loader.fetcher.now())
+            .then_some(known)
     }
 
     fn remember(&self, entry: &Arc<DirectoryEntry>) {
@@ -329,7 +322,7 @@ impl Slot {
 
     /// The current fetch, starting the first one where there is none. The
     /// thread is started after the lock is let go.
-    fn current_or_start(&self) -> Arc<PendingEntry> {
+    fn current_or_start(&self, data: &FlowData) -> Arc<PendingEntry> {
         let (pending, start) = {
             let mut state = lock(&self.state);
             match &state.current {
@@ -342,14 +335,14 @@ impl Slot {
             }
         };
         if start {
-            self.loader.start(&pending);
+            self.loader.start(&pending, data);
         }
         pending
     }
 
     /// Start a fresh fetch in place of `observed`, unless another request
     /// already has.
-    fn start_refresh(&self, observed: &Arc<PendingEntry>) {
+    fn start_refresh(&self, observed: &Arc<PendingEntry>, data: &FlowData) {
         let fresh = {
             let mut state = lock(&self.state);
             match &state.current {
@@ -362,7 +355,7 @@ impl Slot {
             }
         };
         if let Some(pending) = fresh {
-            self.loader.start(&pending);
+            self.loader.start(&pending, data);
         }
     }
 }

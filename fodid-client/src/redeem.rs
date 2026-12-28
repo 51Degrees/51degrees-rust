@@ -256,7 +256,9 @@ impl RedeemResult {
     /// as on every outcome other than a success and from a server that
     /// predates the Value, it is
     /// [`HUMAN_CONFIDENCE_NOT_RETURNED`](crate::HUMAN_CONFIDENCE_NOT_RETURNED).
-    /// `None` only when there is a Value.
+    /// `None` only when there is a Value. The license key, the sealed result,
+    /// and the transaction are left out of it where
+    /// [`DidClient::redeem`](crate::DidClient::redeem) made the call.
     pub fn human_confidence_null_reason(&self) -> Option<&str> {
         self.human_confidence.null_reason.as_deref()
     }
@@ -314,7 +316,10 @@ impl RedeemResult {
         self.status
     }
 
-    /// The response body as received.
+    /// The response body as received, with the license key left out where
+    /// [`DidClient::redeem`](crate::DidClient::redeem) made the call. The
+    /// sealed result and the transaction are left out of each null reason in
+    /// it.
     pub fn body(&self) -> &str {
         &self.body
     }
