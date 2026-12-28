@@ -43,15 +43,18 @@
 //! 1. Takes the evidence, whether or not the server lists its key as
 //!    accepted, apart from the reserved names `resource`, `license`, `licence`
 //!    and `values`, the web request key `server.http-request`, and the keys the
-//!    [specification](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
-//!    lists as left out of the request. Those are the Cookie header, a cookie
-//!    whose name does not start `51D_`, `request-path` and `request-query`,
-//!    the `Request-Method` header, the keys in
+//!    [specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
+//!    lists as left out of the request. Those are the `Cookie`,
+//!    `Authorization`, `Proxy-Authorization`, and `Request-Method` headers, a
+//!    cookie whose name does not start `51D_`, `request-path` and
+//!    `request-query`, the keys in
 //!    [`fiftyone_pipeline_core::constants::EVIDENCE_NEVER_PASSED_ON`],
-//!    `server.request-scheme` and the `Forwarded`, `X-Origin-Proto`, and
-//!    `X-Forwarded-Proto` headers where the service does not list them,
 //!    and, unless an element in the pipeline accepts the key, `id.email`,
-//!    `id.salt` and a query value whose name does not start `51D_`. It strips
+//!    `id.salt` and a query value whose name does not start `51D_`. Where the
+//!    service does not list them, `server.request-scheme` and the `Forwarded`,
+//!    `X-Origin-Proto`, and `X-Forwarded-Proto` headers are left out too. The
+//!    `Referer` header is sent up to its first `?`, as
+//!    [`fiftyone_pipeline_core::passed_on_value`] gives it. It strips
 //!    each key's prefix following the evidence precedence rules, so
 //!    `query.user-agent` becomes `user-agent` and a query value beats a header
 //!    value of the same name in any letter case. Each name is sent as the

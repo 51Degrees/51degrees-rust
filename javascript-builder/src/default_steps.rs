@@ -61,7 +61,7 @@ fn url_encode(text: &str) -> String {
 }
 
 /// Every `query.` evidence value whose key an element in the pipeline accepts,
-/// as [Process](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#process)
+/// as [Process](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/javascript-builder.md#process)
 /// says, apart from the session id and sequence, the keys in
 /// [`EVIDENCE_NEVER_PASSED_ON`], and apart from a sealed Human
 /// Confidence result and the page id sent with it, which a package never puts
@@ -312,6 +312,8 @@ mod tests {
     /// accepts every key, and a name that only starts or ends like one stays.
     #[test]
     fn parameters_leave_out_the_evidence_never_passed_on() {
+        // Every key is checked before the test fails, so it names each one.
+        let mut given = Vec::new();
         let element = JavaScriptBuilderElement::new();
         for key in [
             "query.signature",
@@ -324,13 +326,14 @@ mod tests {
             "query.request-query",
         ] {
             for spelling in [key.to_owned(), key.to_uppercase()] {
-                assert_eq!(parameters(&[(&spelling, "value")]), [], "{spelling}");
+                given.extend(parameters(&[(&spelling, "value")]));
             }
             let data =
                 flow_data_accepting(EvidenceKeyFilterWhitelist::new([key]), &[(key, "value")]);
             let context = JavaScriptBuilderContext::new(&element, &data);
-            assert_eq!(get_parameters(&context), [], "{key}");
+            given.extend(get_parameters(&context));
         }
+        assert_eq!(given, []);
         for name in ["hosts", "a.host", "signature-input-2", "request"] {
             let key = format!("query.{name}");
             assert_eq!(
