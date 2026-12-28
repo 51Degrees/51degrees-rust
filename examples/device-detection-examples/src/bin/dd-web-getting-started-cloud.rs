@@ -40,7 +40,7 @@ use axum::response::Html;
 use axum::routing::get;
 use axum::Router;
 use fiftyone_device_detection::{
-    CloudEngineState, DeviceDetectionPipelineBuilder, DEVICE_DATA_KEY,
+    CloudEngineState, DeviceDetectionPipelineBuilder, BROWSER_DERIVED_DATA_KEY, DEVICE_DATA_KEY,
 };
 use fiftyone_pipeline_core::FlowElement;
 use fiftyone_pipeline_web::{response_headers, WebIntegrationOptions, WebPipeline};
@@ -108,16 +108,24 @@ pub fn build_app(
         builder = builder.endpoint(endpoint);
     }
     // WebPipeline wants the application's own elements in order. The facade has
-    // already wired them (share-usage, the cloud request engine and the cloud
-    // device engine), so its flow_elements are handed straight across; the web
-    // layer then adds the sequence, set-headers, JSON and JavaScript elements.
+    // already wired them (share-usage, the cloud request engine, the
+    // browserderived engine and the cloud device engine). All but the
+    // browserderived engine are handed across, and the web layer then adds the
+    // sequence, set-headers, JSON and JavaScript elements.
+    // The browser tests count as done only once the page holds a sealed
+    // HumanConfidence, and the package never sends that to the page. With the
+    // browserderived engine, the client script would run them again and call
+    // the JSON endpoint on every page view.
     // The facade's pipeline is dropped at the end of this statement, because a
     // usage sharing element can be in only one pipeline at a time.
     let elements: Vec<Arc<dyn FlowElement>> = builder
         .build()
         .context("building the cloud device-detection pipeline")?
         .flow_elements()
-        .to_vec();
+        .iter()
+        .filter(|element| element.data_key() != BROWSER_DERIVED_DATA_KEY.name())
+        .cloned()
+        .collect();
     let web = WebPipeline::build(elements, WebIntegrationOptions::default())
         .context("assembling the web pipeline")?;
     let state = FiftyOneState::from_web_pipeline(&web);

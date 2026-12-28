@@ -33,8 +33,9 @@ use fiftyone_pipeline_core::{Error, Pipeline, PipelineBuilder, Result};
 
 const NO_INNER: &str = "No Inner Exception.";
 
-/// The builders .NET's package gives that make an element, in the order
-/// this crate adds them, as at .NET's rc, whose cloud request engine package
+/// The builders that make an element, in the order this crate adds them.
+/// .NET's package at its rc gives all but
+/// `BrowserDerivedCloudEngineBuilder`, and its cloud request engine package
 /// adds `DerivedCloudEngineBuilder`. .NET's also gives four translation
 /// engine builders, which the fiftyone-ip-intelligence-translation crate has
 /// and this crate does not, and its abstract builder classes, which make
@@ -49,6 +50,7 @@ fn expected_builders() -> Vec<&'static str> {
         names.extend([
             "CloudRequestEngineBuilder",
             "DerivedCloudEngineBuilder",
+            "BrowserDerivedCloudEngineBuilder",
             "IpiCloudEngineBuilder",
         ]);
     }

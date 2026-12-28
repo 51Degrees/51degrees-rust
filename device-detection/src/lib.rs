@@ -175,7 +175,8 @@ pub use fiftyone_device_detection_cloud::{
 
 #[cfg(feature = "cloud")]
 pub use fiftyone_cloud_request_engine::{
-    CloudEngineState, CloudRequestEngine, CloudRequestEngineBuilder,
+    BrowserDerivedCloudEngine, BrowserDerivedCloudEngineBuilder, BrowserDerivedData,
+    CloudEngineState, CloudRequestEngine, CloudRequestEngineBuilder, BROWSER_DERIVED_DATA_KEY,
 };
 
 pub mod configuration;
@@ -252,8 +253,8 @@ impl DeviceDetectionPipelineBuilder {
     /// Obtain a resource key from
     /// <https://51degrees.com/configure?utm_source=code&utm_medium=comment&utm_campaign=51degrees-rust&utm_content=device-detection-src-lib.rs&utm_term=cloud>.
     /// The returned [`DeviceDetectionCloudPipelineBuilder`] assembles a
-    /// [`CloudRequestEngine`] followed by a [`DeviceDetectionCloudEngine`], with
-    /// share usage on.
+    /// [`CloudRequestEngine`], a [`BrowserDerivedCloudEngine`] and a
+    /// [`DeviceDetectionCloudEngine`], with share usage on.
     ///
     /// # Example
     ///
@@ -628,9 +629,11 @@ impl DeviceDetectionOnPremisePipelineBuilder {
 /// Builds an `Arc<`[`Pipeline`]`>` around the cloud device-detection engine.
 ///
 /// The pipeline is a [`CloudRequestEngine`] (which makes the HTTP call to the
-/// 51Degrees cloud) followed by a [`DeviceDetectionCloudEngine`] (which turns
-/// the response into a [`DeviceDataBase`]). Share usage is enabled by default
-/// with the `share-usage` feature.
+/// 51Degrees cloud), a [`BrowserDerivedCloudEngine`] (which adds the browser
+/// tests to the flow data as JavaScript Properties for the client script)
+/// and a [`DeviceDetectionCloudEngine`] (which turns the response into a
+/// [`DeviceDataBase`]). Share usage is enabled by default with the
+/// `share-usage` feature.
 #[cfg(feature = "cloud")]
 pub struct DeviceDetectionCloudPipelineBuilder {
     resource_key: String,
@@ -721,9 +724,9 @@ impl DeviceDetectionCloudPipelineBuilder {
     /// this makes a network call and returns an error if the cloud is
     /// unavailable. Supply a cached state to construct the pipeline offline.
     /// Element order is: the sequence element when usage sharing is on, the
-    /// cloud request engine, the cloud device engine (or, in
-    /// [`hardware_profile`](Self::hardware_profile) mode, the hardware-profile
-    /// engine), then usage sharing when it is on.
+    /// cloud request engine, the `browserderived` cloud engine, the cloud
+    /// device engine (or, in [`hardware_profile`](Self::hardware_profile)
+    /// mode, the hardware-profile engine), then usage sharing when it is on.
     pub fn build(self) -> Result<std::sync::Arc<Pipeline>> {
         use std::sync::Arc;
 
@@ -740,6 +743,13 @@ impl DeviceDetectionCloudPipelineBuilder {
             pipeline_builder = pipeline_builder.add_element(Arc::new(SequenceElement::new()));
         }
         pipeline_builder = pipeline_builder.add_element(request_engine.clone());
+        // Needed for the browser tests that come with HumanConfidence. They
+        // are JavaScript Properties of browserderived. A web pipeline built
+        // from this one lists them and runs them in its client script.
+        let browser_derived = BrowserDerivedCloudEngine::builder()
+            .cloud_request_engine(request_engine.clone())
+            .build()?;
+        pipeline_builder = pipeline_builder.add_element(Arc::new(browser_derived));
 
         // Select the result engine: a multi-profile hardware lookup or the
         // standard single-device detection. Both read the request engine's JSON.
@@ -821,7 +831,9 @@ mod tests {
             .iter()
             .map(|element| element.type_name())
             .collect();
-        assert_eq!(names.len(), 4, "{names:?}");
+        // The sequence element, the cloud request engine, the browserderived
+        // engine, the device engine and usage sharing.
+        assert_eq!(names.len(), 5, "{names:?}");
         assert_eq!(
             names.first().copied(),
             Some("fiftyone_pipeline_engines_fiftyone::sequence_element::SequenceElement")

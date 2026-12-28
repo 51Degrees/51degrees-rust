@@ -8,6 +8,22 @@ This crate is part of the [51Degrees](https://51degrees.com/?utm_source=github&u
 device detection and IP intelligence, available both on-premise from a local
 data file and from the 51Degrees cloud.
 
+## In the cloud
+
+`DeviceDetectionPipelineBuilder::cloud` builds a pipeline with three
+engines: the cloud request engine, the `browserderived` cloud engine and the
+device detection cloud engine.
+
+The `browserderived` engine is there for the browser tests that come with
+HumanConfidence. It adds them to the flow data as JavaScript Properties,
+working only from the request engine's response. No extra request is sent.
+Build a web pipeline from these elements and the tests are listed for its
+client script to run.
+
+When a pipeline is made from a configuration file, name
+`BrowserDerivedCloudEngineBuilder` after the cloud request engine to get the
+same engine.
+
 ## From a configuration file
 
 A pipeline can also be made from a configuration file written for the .NET

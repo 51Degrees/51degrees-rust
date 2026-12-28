@@ -40,9 +40,14 @@
 //!
 //! On [`fiftyone_pipeline_core::FlowElement::process`] the engine:
 //!
-//! 1. Takes every evidence value, whether or not the server lists its key as
+//! 1. Takes the evidence, whether or not the server lists its key as
 //!    accepted, apart from the reserved names `resource`, `license`, `licence`
-//!    and `values` and the web request key `server.http-request`, and strips
+//!    and `values`, the web request key `server.http-request`, and the keys the
+//!    [specification](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
+//!    lists as left out of the request. Those are the Cookie header, a cookie
+//!    whose name does not start `51D_`, `request-path` and `request-query`,
+//!    and, unless an element in the pipeline accepts the key, `id.email`,
+//!    `id.salt` and a query value whose name does not start `51D_`. It strips
 //!    each key's prefix following the evidence precedence rules, so
 //!    `query.user-agent` becomes `user-agent` and a query value beats a header
 //!    value of the same name in any letter case. Each name is sent as the
@@ -227,6 +232,16 @@
 //! a request that carries a sealed result gives `Medium` and no source, and
 //! any other request gives both Properties no value with the reason.
 //!
+//! ## The browser tests as Element Data
+//!
+//! Add a [`BrowserDerivedCloudEngine`] after the engine to get the
+//! `browserderived` member of the response as [`BrowserDerivedData`], under
+//! [`BROWSER_DERIVED_DATA_KEY`]. The browser tests are the Properties in it
+//! that have the JavaScript type in the accessible Properties metadata.
+//! Each test is held as a JavaScript value. In a web Pipeline the JSON
+//! Builder lists the tests, and the package's own client script runs them
+//! and sends the answers with its next request.
+//!
 //! ## Testing
 //!
 //! The HTTP transport is abstracted behind [`CloudHttpClient`], so the engine
@@ -290,6 +305,7 @@
 #![warn(missing_docs)]
 
 pub mod aspect;
+mod browser_derived;
 #[cfg(all(feature = "cloudflare", target_arch = "wasm32", target_os = "unknown"))]
 pub mod cloudflare;
 pub mod configuration;
@@ -305,6 +321,10 @@ mod response;
 mod state;
 mod transaction;
 
+pub use browser_derived::{
+    BrowserDerivedCloudEngine, BrowserDerivedCloudEngineBuilder, BrowserDerivedData,
+    BROWSER_DERIVED_DATA_KEY, BROWSER_DERIVED_ELEMENT_DATA_KEY,
+};
 pub use constants::{
     CLOUD_ENDPOINT_VARIABLE, CLOUD_URI_DEFAULT, ELEMENT_DATA_KEY, EVIDENCE_KEYS_FILENAME,
     FAILURES_TO_ENTER_RECOVERY_DEFAULT, FAILURES_WINDOW_SECONDS_DEFAULT, JSON_RESPONSE_KEY,

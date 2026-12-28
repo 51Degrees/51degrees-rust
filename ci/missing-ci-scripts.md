@@ -74,21 +74,31 @@ fail the job), so the behaviour of the nightly run is not identical to the old
 common-ci no longer carries a `rust` folder, so this repo's copy is the only
 one.
 
-## The remaining gap (Phase 2, deferred)
+## Phase 2
 
-Fully aligning with the organisation standard would mean:
+The repository now has the full `ci/` verb set and a `ci/options.json`, so
+common-ci's shared workflows drive most of its CI:
 
-- Providing the complete `ci/` verb set (`build-project.ps1`,
-  `run-unit-tests.ps1`, `run-integration-tests.ps1`, `setup-environment.ps1`,
-  `fetch-assets.ps1`, `run-performance-tests.ps1`) and a `ci/options.json`
-  build matrix.
-- Replacing the bespoke `nightly-performance.yml` with a thin
-  `nightly-pipeline.yml` that `uses:` the common reusable workflows, letting
-  common-ci drive build, test, performance and publish uniformly with the other
-  languages.
+- `nightly-pipeline.yml` builds the pull requests through common-ci's
+  nightly-pull-requests, and `pull-requests.yml` does the same by hand.
+- `release-pull-request.yml` builds the release pull request through
+  common-ci's release-pull-request.
+- `nightly-release-candidate.yml` and `nightly-performance.yml` call
+  common-ci's workflows, which run the publish stages. Those call
+  `ci/get-next-package-version.ps1`, `ci/package-update-required.ps1`,
+  `ci/build-package-requirements.ps1`, `ci/build-package.ps1` and
+  `ci/install-package.ps1`, the same scripts every other language has, and
+  `ci/run-integration-tests.ps1` tests the examples against the packaged
+  crates. `ci/run-performance-tests.ps1` runs the performance examples on the
+  entry that sets `RunPerformance`, in the performance nightly and in the
+  pull request builds.
 
-This is a much larger change that alters how the Rust repo is built and tested
-in CI across the whole organisation, and it carries open-ended maintenance until
-the shared workflows fully accommodate a Cargo-workspace consumer. It is
-recorded here as a direction, not scheduled work. Weigh that cost explicitly
-before starting it.
+`publish.yml` publishes through common-ci's nightly-publish too, when the
+Nightly Pipeline calls it each night or a person runs it.
+`ci/check-version-bump.ps1` refuses a major or minor move,
+`ci/build-package.ps1` keeps the plan and the commit with the packages, and
+`ci/publish-package.ps1` publishes the crates from that commit. The push to
+crates.io stays in a job of `publish.yml`, as dotnet's does for nuget.org,
+because crates.io trusted publishing gives a token only to a job of this
+repository's workflows. `pull-request.yml` also stays, and builds each pull
+request and each push to main as it happens.

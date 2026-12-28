@@ -45,3 +45,6 @@ Thumbs.db
 # writes before packaging. The submodule itself records the commit in the
 # repository.
 /derived-properties/SOURCE.txt
+
+# Written by ci/install-package.ps1 in common-ci's publish stages.
+examples/packages.toml

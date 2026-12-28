@@ -33,9 +33,10 @@ use fiftyone_device_detection::{Error, Pipeline, PipelineBuilder, Result};
 
 const NO_INNER: &str = "No Inner Exception.";
 
-/// The builders .NET's package gives that make an element, in the order
-/// this crate adds them, as at .NET's rc, whose cloud request engine package
-/// adds `DerivedCloudEngineBuilder`. .NET's also gives
+/// The builders that make an element, in the order this crate adds them.
+/// .NET's package at its rc has all of these except
+/// `BrowserDerivedCloudEngineBuilder`. Its cloud request engine package adds
+/// `DerivedCloudEngineBuilder`. .NET's also gives
 /// `AppleProfileEngineBuilder`, whose engine the crates do not have, and its
 /// abstract builder classes, which make nothing.
 fn expected_builders() -> Vec<&'static str> {
@@ -48,6 +49,7 @@ fn expected_builders() -> Vec<&'static str> {
         names.extend([
             "CloudRequestEngineBuilder",
             "DerivedCloudEngineBuilder",
+            "BrowserDerivedCloudEngineBuilder",
             "DeviceDetectionCloudEngineBuilder",
             "HardwareProfileCloudEngineBuilder",
         ]);

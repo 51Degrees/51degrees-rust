@@ -21,9 +21,10 @@
  * ********************************************************************* */
 
 //! A result worked out on a thread of its own, which any number of requests
-//! can wait on for a limited time.
+//! can wait on for a limited time, and the count that bounds such threads.
 
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// A result that is being worked out, or has been.
@@ -82,6 +83,38 @@ impl<T: Clone> Pending<T> {
     }
 }
 
+/// One of the places among the threads of one kind allowed to run at once,
+/// given back when it is dropped, which is when the thread ends or could not
+/// be started.
+pub(crate) struct Place(Arc<AtomicUsize>);
+
+impl Place {
+    /// Take a place, or `None` where `limit` places are taken.
+    pub(crate) fn claim(running: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
+        let mut count = running.load(Ordering::SeqCst);
+        loop {
+            if count >= limit {
+                return None;
+            }
+            match running.compare_exchange_weak(
+                count,
+                count + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(Place(Arc::clone(running))),
+                Err(actual) => count = actual,
+            }
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Lock a mutex, carrying on with what it holds where a holder panicked,
 /// because everything this crate keeps behind a lock is a complete value at
 /// every point it can be seen.
@@ -93,7 +126,6 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::thread;
 
     use super::*;

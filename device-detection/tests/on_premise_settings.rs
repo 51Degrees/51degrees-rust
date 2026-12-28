@@ -29,17 +29,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fiftyone_device_detection::{
-    DeviceData, DeviceDetectionOnPremisePipelineBuilder, DeviceDetectionPipelineBuilder, Evidence,
-    PerformanceProfile, Pipeline, DEVICE_DATA_KEY,
+    DeviceData, DeviceDetectionOnPremiseEngine, DeviceDetectionOnPremisePipelineBuilder,
+    DeviceDetectionPipelineBuilder, Evidence, PerformanceProfile, Pipeline, DEVICE_DATA_KEY,
 };
 
 /// A desktop Chrome on Windows User-Agent.
 const DESKTOP_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-/// A User-Agent the Lite file matches in more components with a difference
-/// of 10 than with none.
-const NOTHING_TO_MATCH: &str = "nothing to match";
 
 /// The data file `_51DEGREES_DD_PATH` names, or else the Lite file found from
 /// this crate's directory upwards.
@@ -72,8 +68,8 @@ fn builder(path: &PathBuf) -> DeviceDetectionOnPremisePipelineBuilder {
         .share_usage(false)
 }
 
-/// The match method, device id and difference for a User-Agent.
-fn detect(pipeline: &Arc<Pipeline>, user_agent: &str) -> (String, String, i64) {
+/// The match method and device id for a User-Agent.
+fn detect(pipeline: &Arc<Pipeline>, user_agent: &str) -> (String, String) {
     let mut data = pipeline.create_flow_data_with(
         Evidence::builder()
             .add("header.user-agent", user_agent)
@@ -84,8 +80,21 @@ fn detect(pipeline: &Arc<Pipeline>, user_agent: &str) -> (String, String, i64) {
     (
         device.method().value().unwrap().clone(),
         device.device_id().value().unwrap().clone(),
-        *device.difference().value().unwrap(),
     )
+}
+
+/// The Hash engine a pipeline runs.
+fn engine(pipeline: &Pipeline) -> Arc<DeviceDetectionOnPremiseEngine> {
+    pipeline
+        .flow_elements()
+        .iter()
+        .find_map(|element| {
+            Arc::clone(element)
+                .into_any()?
+                .downcast::<DeviceDetectionOnPremiseEngine>()
+                .ok()
+        })
+        .expect("the pipeline runs the Hash engine")
 }
 
 #[test]
@@ -97,7 +106,7 @@ fn the_matching_settings_reach_the_engine() {
     let defaults = builder(&path).build().unwrap();
     assert_eq!(detect(&defaults, DESKTOP_USER_AGENT).0, "PREDICTIVE");
     assert_eq!(detect(&defaults, "").1, "0-0-0-0");
-    assert_eq!(detect(&defaults, NOTHING_TO_MATCH).2, 0);
+    assert_eq!(engine(&defaults).hash_options().difference, None);
 
     let performance = builder(&path)
         .use_performance_graph(true)
@@ -110,9 +119,11 @@ fn the_matching_settings_reach_the_engine() {
     assert!(builder(&path).use_predictive_graph(false).build().is_err());
 
     let unmatched = builder(&path).allow_unmatched(true).build().unwrap();
-    let (_, device_id, _) = detect(&unmatched, "");
+    let (_, device_id) = detect(&unmatched, "");
     assert!(device_id.split('-').all(|id| id != "0"), "{device_id}");
 
+    // Whether a difference changes a detection depends on what the data file
+    // holds, so this reads the difference the engine opens the file with.
     let loose = builder(&path).difference(10).build().unwrap();
-    assert!(detect(&loose, NOTHING_TO_MATCH).2 > 0);
+    assert_eq!(engine(&loose).hash_options().difference, Some(10));
 }

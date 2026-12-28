@@ -376,13 +376,45 @@ mod tests {
         if options.data_file.file_name().and_then(|n| n.to_str()) == asn_file {
             // The ASN file's properties are listed under their component, the
             // first values of each read from the data file and the rest counted.
-            assert!(
-                printed.contains("\tProperty - Asn [Category: "),
-                "{printed}"
+            // Which numbers come first depends on the data file's release, so
+            // the Asn line is compared with the first values and the count the
+            // engine itself gives for the same file, and each value shown has
+            // to be an Autonomous System Number.
+            let engine = IpIntelligenceOnPremiseEngine::builder(&options.data_file)
+                .performance_profile(PerformanceProfile::LowMemory)
+                .auto_update(false)
+                .file_system_watcher(false)
+                .build()
+                .expect("the engine builds from the same data file");
+            let count = engine.property_value_count("Asn").unwrap_or_default();
+            assert!(count > SHOWN_VALUES, "the ASN file has {count} Asn values");
+            let first: Vec<String> = engine
+                .property_value_range("Asn", 0..SHOWN_VALUES)
+                .expect("the Asn values can be read")
+                .unwrap_or_default()
+                .iter()
+                .map(|value| value.name.clone())
+                .collect();
+            assert_eq!(first.len(), SHOWN_VALUES);
+            for value in &first {
+                let number = value.strip_prefix("AS").unwrap_or_default();
+                assert!(number.parse::<u32>().is_ok(), "{value} is not an ASN");
+            }
+            let expected = format!(
+                "\t\tPossible values ({count}): {} + {} more ...\n",
+                first.join(", "),
+                count - SHOWN_VALUES
             );
-            assert!(printed.contains("\t\tPossible values ("), "{printed}");
-            assert!(printed.contains("): AS0, AS1, AS1000, "), "{printed}");
-            assert!(printed.contains(" more ...\n"), "{printed}");
+            let asn = printed
+                .find("\tProperty - Asn [Category: ")
+                .map(|at| &printed[at..])
+                .expect("the Asn property is listed");
+            let values = asn
+                .lines()
+                .nth(2)
+                .map(|line| format!("{line}\n"))
+                .unwrap_or_default();
+            assert_eq!(values, expected, "{printed}");
             assert!(printed.contains("Country: needs the Enterprise data file"));
             assert!(printed.contains("utm_term=enterprise-data-file"));
         }

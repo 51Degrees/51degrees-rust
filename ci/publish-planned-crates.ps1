@@ -87,7 +87,15 @@ if ($ready.Count -gt 0) {
         Write-Output ("Dry run, would publish $($ready.Count) crate(s) with " +
             "ci/publish-crates.sh: $($ready -join ', ')")
     } else {
-        bash (Join-Path $PSScriptRoot 'publish-crates.sh') @ready
+        # cargo works on the workspace of the folder it starts in, and
+        # common-ci's nightly publish starts in the folder above the
+        # checkout.
+        Push-Location $RepoPath
+        try {
+            bash (Join-Path $PSScriptRoot 'publish-crates.sh') @ready
+        } finally {
+            Pop-Location
+        }
     }
 }
 if ($null -ne $refuse) {
@@ -141,9 +149,15 @@ if ($submodules.Count -gt 0) {
     $commands += "    git submodule update --init $($submodules -join ' ')"
 }
 $commands += @(
-    "    `$plan = Join-Path ([IO.Path]::GetTempPath()) 'release-plan.json'"
-    "    Set-Content `$plan '$json'"
-    "    ./ci/set-crate-versions.ps1 -PlanFile `$plan"
+    # A file of the run's own, as people who share a computer can share its
+    # temporary folder.
+    "    `$plan = (New-TemporaryFile).FullName"
+    "    try {"
+    "        Set-Content `$plan '$json'"
+    "        ./ci/set-crate-versions.ps1 -PlanFile `$plan"
+    "    } finally {"
+    "        Remove-Item `$plan"
+    "    }"
 )
 $commands += @($scripts | ForEach-Object { "    ./$_" })
 $commands += @(

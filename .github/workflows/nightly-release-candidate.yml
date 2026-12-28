@@ -1,0 +1,27 @@
+name: Nightly Release Candidate
+
+# Builds rc, the next release, packages its crates, and tests the examples
+# against those packages on every entry in ci/options.json, every night,
+# through common-ci's shared workflow. Nothing is published. See common-ci
+# .github/workflows/nightly-release-candidate.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      common-ci-ref:
+        type: string
+        default: ''
+  schedule:
+    - cron: '25 19 * * *'
+
+jobs:
+  ReleaseCandidate:
+    name: Nightly Release Candidate
+    uses: 51Degrees/common-ci/.github/workflows/nightly-release-candidate.yml@main
+    with:
+      repo-name: ${{ github.event.repository.name }}
+      org-name: ${{ github.event.repository.owner.login }}
+      common-ci-ref: ${{ inputs.common-ci-ref || '' }}
+      # Each entry restores the data files the tests read from common-ci's one
+      # shared copy, through ci/fetch-assets.ps1, rather than downloading them.
+      cache-assets: true
+    secrets: inherit

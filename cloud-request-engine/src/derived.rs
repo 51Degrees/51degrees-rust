@@ -456,7 +456,7 @@ fn is_property_value(name: &str, value: &Value) -> bool {
 }
 
 /// A Value of the response as a [`PropertyValue`], or `None` for an object.
-fn property_value(value: &Value) -> Option<PropertyValue> {
+pub(crate) fn property_value(value: &Value) -> Option<PropertyValue> {
     match value {
         Value::Bool(value) => Some(PropertyValue::Bool(*value)),
         Value::Number(number) => number

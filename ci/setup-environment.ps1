@@ -19,17 +19,18 @@ Write-Output "::group::Check out the cxx submodule"
 git -C $RepoName submodule update --init --recursive
 Write-Output "::endgroup::"
 
-# fetch-assets.ps1, which common-ci runs first, has copied the two data files
-# the tests read into the data repository from the fetched assets. Nothing
-# here downloads them, and the tests skip without them, so a missing one
-# stops the build here.
-foreach ($file in "device-detection/51Degrees-LiteV4.1.hash",
-    "ip-intelligence/51Degrees-IPIV4AsnIpiV41.ipi") {
-    $path = Join-Path $RepoName "cxx/data/$file"
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-        throw "$path is missing. fetch-assets.ps1 copies it from the fetched assets."
-    }
-}
+# The fodid crate compiles in the OWID source from the owid-rust submodule,
+# which git ignores once copied, so it is put in place here. Every common-ci
+# stage that compiles the workspace runs this script first, apart from Build,
+# where build-package.ps1 copies it. Its Test stage starts from a fresh clone
+# and runs nothing else that copies it.
+Write-Output "::group::Copy the OWID source into fodid"
+& "$PSScriptRoot/copy-owid-source.ps1" -RepoRoot (Resolve-Path $RepoName).Path
+Write-Output "::endgroup::"
+
+# The data files the tests read are not needed here. common-ci's Pre Build
+# runs this script before any are fetched, and fetch-assets.ps1, which the
+# test stages run first, stops the build when one is missing.
 
 # Any compiler or documentation warning fails the build, which is the rule
 # pull-request.yml sets and which the crates are written to meet.

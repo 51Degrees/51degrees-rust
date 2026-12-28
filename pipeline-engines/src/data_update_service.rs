@@ -1146,6 +1146,25 @@ impl ServiceHandle {
         data_file: &AspectEngineDataFile,
         stop: &dyn Fn() -> bool,
     ) -> DataUpdateResult {
+        Self::refresh_from_watched_file_within(
+            engine,
+            data_file,
+            stop,
+            Duration::from_secs(WATCHED_FILE_OPEN_LIMIT_MINUTES * 60),
+            Duration::from_millis(WATCHED_FILE_OPEN_RETRY_MILLISECONDS),
+        )
+    }
+
+    /// As [`Self::refresh_from_watched_file`], waiting up to `limit` for the
+    /// file to open and `retry` between tries, so a test can reach the
+    /// timeout and the shutdown paths in a short time.
+    fn refresh_from_watched_file_within(
+        engine: &Arc<dyn OnPremiseAspectEngine>,
+        data_file: &AspectEngineDataFile,
+        stop: &dyn Fn() -> bool,
+        limit: Duration,
+        retry: Duration,
+    ) -> DataUpdateResult {
         let Some(path) = data_file.data_file_path() else {
             return Ok(AutoUpdateStatus::NotNeeded);
         };
@@ -1159,12 +1178,7 @@ impl ServiceHandle {
             return Ok(AutoUpdateStatus::NotNeeded);
         }
         data_file.set_last_watched_modified(modified);
-        if !wait_until_readable(
-            path,
-            Duration::from_secs(WATCHED_FILE_OPEN_LIMIT_MINUTES * 60),
-            Duration::from_millis(WATCHED_FILE_OPEN_RETRY_MILLISECONDS),
-            stop,
-        ) {
+        if !wait_until_readable(path, limit, retry, stop) {
             // A wait the shutdown ended applied no update, and is not a
             // timeout, because the limit did not pass.
             return Ok(if stop() {
@@ -3258,6 +3272,177 @@ mod tests {
             "a later check refreshes from the file the watcher could not apply"
         );
         assert_eq!(engine.refreshes.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Keeps a file that exists from opening for reading until it is
+    /// dropped. Permissions 000 on Linux and macOS, and a handle open with no
+    /// sharing on Windows.
+    struct Unreadable {
+        #[cfg(unix)]
+        path: PathBuf,
+        #[cfg(windows)]
+        _held: std::fs::File,
+    }
+
+    impl Unreadable {
+        /// `None` when the file still opens, as it does for root, so the
+        /// test cannot reach the wait.
+        fn new(path: &Path) -> Option<Self> {
+            #[cfg(unix)]
+            let unreadable = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+                Unreadable {
+                    path: path.to_owned(),
+                }
+            };
+            #[cfg(windows)]
+            let unreadable = {
+                use std::os::windows::fs::OpenOptionsExt;
+                Unreadable {
+                    _held: std::fs::File::options()
+                        .read(true)
+                        .share_mode(0)
+                        .open(path)
+                        .unwrap(),
+                }
+            };
+            if std::fs::File::open(path).is_ok() {
+                return None;
+            }
+            Some(unreadable)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    /// A watched data file newer than the one applied, in a folder of its
+    /// own, with an engine whose refresh works and counts.
+    fn newer_watched_file(
+        name: &str,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        DateTime<Utc>,
+        Arc<AspectEngineDataFile>,
+        Arc<FailsUntilAllowed>,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "fiftyone-update-service-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("device.dat");
+        std::fs::write(&path, b"version 1").unwrap();
+        let built = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let data_file = Arc::new(AspectEngineDataFile::new(
+            crate::DataFileConfiguration::builder(&path)
+                .file_system_watcher_enabled(true)
+                .build(),
+        ));
+        data_file.set_last_applied_modified(DateTime::<Utc>::from(built));
+        let engine = Arc::new(FailsUntilAllowed {
+            filter: fiftyone_pipeline_core::EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+            data_files: vec![Arc::clone(&data_file)],
+            allowed: std::sync::atomic::AtomicBool::new(true),
+            refreshes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        std::fs::write(&path, b"version 2").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(built + NEWER)
+            .unwrap();
+        (dir, path, DateTime::<Utc>::from(built), data_file, engine)
+    }
+
+    /// A watched file that exists but does not open within the limit gives
+    /// a timeout, applies nothing and records nothing as applied, so a
+    /// programmatic check refreshes from it once it opens.
+    #[test]
+    fn a_watched_file_that_never_opens_times_out_and_a_later_check_applies_it() {
+        let (dir, path, built, data_file, engine) = newer_watched_file("watched-timeout");
+        let as_engine: Arc<dyn OnPremiseAspectEngine> = engine.clone();
+        let Some(unreadable) = Unreadable::new(&path) else {
+            eprintln!("skipped: the file still opens for this user, so it cannot time out");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+
+        let limit = Duration::from_millis(300);
+        let started = Instant::now();
+        let watched = ServiceHandle::refresh_from_watched_file_within(
+            &as_engine,
+            &data_file,
+            &|| false,
+            limit,
+            Duration::from_millis(50),
+        );
+        let took = started.elapsed();
+        assert_eq!(watched.unwrap(), AutoUpdateStatus::Timeout);
+        assert!(took >= limit, "the wait ended after {took:?}");
+        assert_eq!(engine.refreshes.load(Ordering::SeqCst), 0);
+        assert_eq!(data_file.last_applied_modified(), Some(built));
+
+        drop(unreadable);
+        let checked = DataUpdateService::refresh_if_newer(&as_engine, &data_file, &path);
+        assert_eq!(
+            checked.unwrap(),
+            AutoUpdateStatus::Success,
+            "a later check refreshes from the file the watcher could not open"
+        );
+        assert_eq!(engine.refreshes.load(Ordering::SeqCst), 1);
+        assert!(data_file.last_applied_modified() > Some(built));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A wait for a watched file that the stop closure ends gives
+    /// NotNeeded, long before the limit, and applies nothing.
+    #[test]
+    fn a_stopped_wait_for_a_watched_file_is_not_needed() {
+        let (dir, path, built, data_file, engine) = newer_watched_file("watched-stopped");
+        let as_engine: Arc<dyn OnPremiseAspectEngine> = engine.clone();
+        let Some(unreadable) = Unreadable::new(&path) else {
+            eprintln!("skipped: the file still opens for this user, so it is not waited for");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopper = {
+            let stopped = Arc::clone(&stopped);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                stopped.store(true, Ordering::SeqCst);
+            })
+        };
+        let started = Instant::now();
+        let watched = ServiceHandle::refresh_from_watched_file_within(
+            &as_engine,
+            &data_file,
+            &|| stopped.load(Ordering::SeqCst),
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+        );
+        let took = started.elapsed();
+        stopper.join().unwrap();
+        assert_eq!(watched.unwrap(), AutoUpdateStatus::NotNeeded);
+        assert!(
+            took < Duration::from_secs(10),
+            "the wait took {took:?}, so the stop closure did not end it"
+        );
+        assert_eq!(engine.refreshes.load(Ordering::SeqCst), 0);
+        assert_eq!(data_file.last_applied_modified(), Some(built));
+        drop(unreadable);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

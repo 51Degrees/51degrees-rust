@@ -274,15 +274,22 @@ Example binaries live in `<crate>/src/bin/*.rs` (run with `--bin`), not in an
 Pull requests go to `rc`, not `main`, and stay drafts until they have been
 reviewed, because the nightly merges any pull request into `rc` that is not a
 draft and has no review requested. When a release is wanted, one pull request
-merges `rc` into `main`, and the "Only rc into main" check fails a pull request
-into `main` from any other branch.
+merges `rc` into `main`. The Nightly Pipeline then publishes the crates that
+changed, that night, or someone starts Publish on `main` sooner. The "Only rc
+into main" check fails a pull request into `main` from any other branch.
 
 ## Releasing to crates.io
 
-Releases are automated, and every push to `main` publishes the crates that
-changed. Each crate has its own version, tagged `<crate>/<version>` (for
-example `fodid/4.5.19`), and no version is committed.
-`.github/workflows/publish.yml` runs `ci/get-release-plan.ps1`, which applies
+Releases go out from the Nightly Pipeline each night, or when a person starts
+Publish on `main` by hand. Either way `publish.yml` publishes the crates that
+changed on `main` through common-ci's nightly-publish, as the other languages
+do, and only `main` publishes. common-ci refuses a release less than a week
+after the newest release of any crate, from the date the
+`_51DEGREES_WEEKLY_RELEASES_FROM` variable sets, unless a person runs
+`publish.yml` with `allow-early-release`. Each crate has its own version,
+tagged `<crate>/<version>` (for example `fodid/4.5.19`), and no version is
+committed.
+`ci/build-package.ps1` runs `ci/get-release-plan.ps1`, which applies
 common-ci's `steps/release-plan.ps1` to `ci/packages.json`. A crate is
 released at its last tag plus one patch when a file that counts changed since
 that tag, under its folder or a path named in its `ExtraPaths`, and every
@@ -293,7 +300,9 @@ submodule, the submodule and the script in `ci/` that copies it in, or, for
 commit. common-ci's plan leaves out its ignore list, being a change only to
 Markdown, `docs`, `tests`, `test`, `examples` or LICENSE files, and calls
 `ci/release-plan-filter.ps1`, which leaves out a change to a crate's
-`Cargo.toml` only in the keys that describe it on crates.io, and a change to
+`Cargo.toml` only in the keys that describe it on crates.io or in its
+`[dev-dependencies]`, a change to a Rust source file only inside items marked
+exactly `#[cfg(test)]` (a file it cannot read reliably counts), and a change to
 the workspace `Cargo.toml` outside `[workspace.package]` and
 `[workspace.dependencies]` or only in their descriptive keys, a dotted key
 counting in the table it reaches as TOML reads it. A change only
@@ -358,10 +367,15 @@ of one, or stops with an error when the project's requirements allow none.
 Crates that share nothing beneath them, such as `fodid` and
 `fiftyone-device-detection`, can still come from different releases.
 
-Authentication uses crates.io **Trusted Publishing**, where the publish workflow
-exchanges the run's GitHub OIDC identity for a short-lived token, so no API
-token is stored. Each crate has this repository and `publish.yml` registered as
-a trusted publisher (one-time setup in `ci/setup-trusted-publishing.sh`).
+Authentication uses crates.io **Trusted Publishing**, where the Package job of
+`publish.yml` exchanges the run's GitHub OIDC identity for a short-lived token,
+so no API token is stored. crates.io matches the workflow file the run started
+from, so each crate has this repository registered as a trusted publisher
+twice, with `publish.yml` for a run by hand and with `nightly-pipeline.yml`
+for the nightly (one-time setup in `ci/setup-trusted-publishing.sh`).
+`ci/build-package.ps1` keeps the plan and the commit with the packages, and
+`ci/publish-package.ps1` publishes the crates from that commit, with that
+plan, once the tests of the packages have passed on every platform.
 
 The OWID library the `fodid` crates build on is not a crates.io dependency.
 Its source is compiled into `fodid` as a private module from the `owid-rust`
@@ -413,16 +427,22 @@ submodule is checked out and from that file otherwise.
   `ci/measure-wasm-size.sh` over the separate `ci/wasm-size` workspace, which
   gives the module size in `ip-intelligence-translation/README.md`.
 - No test or example run downloads a data file from the data repository's
-  links. `pull-request.yml`, `examples.yml`, `nightly-performance.yml`,
+  links. `pull-request.yml`, `examples.yml`,
   `dotnet-comparison.yml`, `release-timing.yml` and both jobs of
   `publish.yml` take the free data files from the one shared copy of the
   assets that common-ci's Nightly Shared Assets workflow downloads each day,
   through `.github/actions/fetched-data-files`. That action runs common-ci's
   `fetch-assets` action, which restores them, and copies each asset into
-  `cxx/data` under the name the data repository gives it. A file that is
+  `cxx/data` under the name the data repository gives it. The builds that
+  run through common-ci's workflows, the release candidate, the performance
+  nightly and the pull request builds, take them through
+  `ci/fetch-assets.ps1` instead, from the same shared copy. It also copies
+  the licensed `TAC-HashV41.hash` and `51Degrees-EnterpriseIpiV41.ipi`, which
+  the performance graphs measure. A file that is
   missing fails the job. `ci/run-examples-on-free-data.ps1`,
-  `ci/setup-environment.ps1` and `ci/run-performance-tests.ps1` check the
-  files are there in CI rather than downloading them.
+  `ci/fetch-assets.ps1` and `ci/run-performance-tests.ps1` check the
+  files are there in CI rather than downloading them. `ci/setup-environment.ps1`
+  doesn't, because common-ci's Pre Build runs it before anything is fetched.
   The licensed data files are not kept in the Actions cache or an artifact.
   Each job that reads one restores it from the shared copy through
   common-ci's fetch step, decrypted with `CACHE_ENCRYPTION_KEY`, and no cache
@@ -435,8 +455,9 @@ submodule is checked out and from that file otherwise.
   `rc` through common-ci's nightly checks and merges each one that passes.
   That covers `owid-rust` as well as `cxx`, so a push to the main branch of
   SWAN-community/owid-rust reaches `fodid` through the next update pull
-  request once its checks pass, and is published with the next merge of `rc`
-  into `main`. It sets `cache-assets: true`, so each build restores the
+  request once its checks pass, and is published by the first Publish run on
+  `main`, nightly or by hand, after the next merge of `rc` into `main`. It sets
+  `cache-assets: true`, so each build restores the
   shared copy of the assets before it runs `ci/fetch-assets.ps1`, which takes
   the Lite and ASN files through common-ci's `steps/fetch-assets.ps1` and
   copies them into `cxx/data`. Beside the
@@ -486,11 +507,12 @@ submodule is checked out and from that file otherwise.
   session in Chrome and one in Firefox through the drivers the suite uses,
   because the first session of a browser on a fresh runner can take longer
   than the suite allows one WebDriver command. Runs on every PR.
-- `publish.yml` publishes the crates that changed on push to `main`, then a
-  `verify-published` job builds and tests `examples/` against the
+- `publish.yml`, called by the Nightly Pipeline or started by hand on `main`,
+  publishes the crates that changed through common-ci's nightly-publish, then
+  a `verify-published` job builds and tests `examples/` against the
   just-released crates.io packages. That job runs whenever a crate is tagged
-  at the commit, so a rerun whose plan is empty, after a GitHub release
-  failed, still checks the release.
+  at the commit, so running the failed Package job again, after a GitHub
+  release failed, still checks the release.
 - `release-plan.yml` checks `ci/packages.json` against the manifests and runs
   the Pester tests of the release scripts (`ci/packages.Tests.ps1`) on Linux,
   Windows and macOS, then prints the crates a release would publish, on every
@@ -512,21 +534,41 @@ submodule is checked out and from that file otherwise.
   `parity/allowed-differences.json` does not list with its reason. See
   [parity/README.md](parity/README.md). It runs on pushes to `main` and on
   pull requests into `main` and `release/**`.
-- `nightly-performance.yml` is the nightly (and on-demand) on-premise
-  throughput run that feeds the documentation performance graphs. Its adapter,
+- `nightly-release-candidate.yml` calls common-ci's nightly-release-candidate
+  each night on rc. It packages the crates with the scripts common-ci's
+  publish stages call (`ci/get-next-package-version.ps1`,
+  `ci/package-update-required.ps1`, `ci/build-package-requirements.ps1`,
+  `ci/build-package.ps1` and `ci/install-package.ps1`) and runs
+  `ci/run-integration-tests.ps1` on every entry in `ci/options.json`, which
+  runs the workspace's tests, clippy and the documentation build, then tests
+  the examples against those packages. Nothing is published.
+- `nightly-performance.yml` calls common-ci's nightly-performance each night
+  on rc, on the entry in `ci/options.json` that sets `RunPerformance`, and
+  feeds the documentation performance graphs. Its adapter,
   `ci/run-performance-tests.ps1`, runs the performance examples against this
-  checkout's crates through `ci/test-examples-against-source.ps1`. Each
-  example writes its own results JSON, and common-ci provides the steps that
-  validate and compare it (`steps/publish-performance-results.ps1` and
-  `steps/compare-performance.ps1`). It also runs the JavaScript builder's
-  minification performance test, `javascript-builder/tests/performance.rs`,
-  in release, which fails when minifying adds more than its budget to a
-  render. That step comes after the night's figures are uploaded and before
-  the comparison, because the comparison switches the checkout to the images
-  branch and removes every file from it. The comparison runs whatever the
-  test's result. See
+  checkout's crates through `ci/test-examples-against-source.ps1` and writes
+  one results file for the entry, with each metric prefixed by its product,
+  as java does. In CI the examples read the Enterprise files,
+  `TAC-HashV41.hash` and `51Degrees-EnterpriseIpiV41.ipi`, which
+  `ci/fetch-assets.ps1` puts in `cxx/data` from the shared copy and the
+  adapter names in `_51DEGREES_DD_PATH` and `_51DEGREES_IPI_PATH`, so the
+  graphs measure Enterprise. A local run without them reads the free files.
+  common-ci compares and draws the results. The
+  graph history starts again under those names from the move onto common-ci,
+  and the documentation's nightly benchmarks page names the new graphs. As in
+  the other languages, common-ci's pull request builds also run the adapter
+  on that entry, without comparing or drawing anything.
+  A second job runs the JavaScript builder's minification performance test,
+  `javascript-builder/tests/performance.rs`, in release, which fails when
+  minifying adds more than its budget to a render. It is a job of its own, so
+  its result and the night's graphs do not hold each other up.
+- `pull-requests.yml` builds the pull requests into rc by hand through
+  common-ci's nightly-pull-requests, as the Nightly Pipeline does each night.
+  `release-pull-request.yml` builds the release pull request, rc into main,
+  on every entry in `ci/options.json` through common-ci's
+  release-pull-request. `pull-request.yml` builds both as well. See
   [ci/missing-ci-scripts.md](ci/missing-ci-scripts.md) for how this relates to
-  the org-standard reusable-workflow contract and the planned direction.
+  the org-standard reusable-workflow contract.
 
 ## Conventions and gotchas
 

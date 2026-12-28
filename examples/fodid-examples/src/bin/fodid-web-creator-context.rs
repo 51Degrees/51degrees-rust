@@ -80,7 +80,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use examples_web_shared::serve_css;
-use fiftyone_cloud_request_engine::CloudRequestEngine;
+use fiftyone_cloud_request_engine::{BrowserDerivedCloudEngine, CloudRequestEngine};
 use fiftyone_fodid_cloud::FodIdCloudEngine;
 use fiftyone_pipeline_core::FlowElement;
 use fiftyone_pipeline_engines_fiftyone::ShareUsageElement;
@@ -187,6 +187,16 @@ fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
             .build()
             .context("building the cloud request engine")?,
     );
+    // The browser tests reach the page as JavaScript Properties of
+    // browserderived. Where the call requests HumanConfidence, the service
+    // makes the 51Did only on the call that carries their answers, so without
+    // this engine the page never runs them and gets no 51Did on this route.
+    // The device detection web example leaves this engine out, but this page
+    // needs a new 51Did on every view, so a call back on each view is expected.
+    let browser_tests = BrowserDerivedCloudEngine::builder()
+        .cloud_request_engine(request_engine.clone())
+        .build()
+        .context("building the browserderived engine")?;
     let identifiers = FodIdCloudEngine::builder()
         .cloud_request_engine(request_engine.clone())
         .build()
@@ -196,6 +206,7 @@ fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
     let elements: Vec<Arc<dyn FlowElement>> = vec![
         Arc::new(ShareUsageElement::with_defaults()),
         request_engine,
+        Arc::new(browser_tests),
         Arc::new(identifiers),
     ];
     // A flow data is not safe to use from two threads at once. The two

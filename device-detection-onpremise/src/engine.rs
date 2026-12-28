@@ -2068,6 +2068,35 @@ mod tests {
         );
     }
 
+    /// Every property the data file holds has a typed accessor, so a
+    /// property added to the data file without its accessor fails here
+    /// rather than being readable only by name. The PropertyGenerator
+    /// leaves JavascriptBandwidth out of the accessors, so it is left out
+    /// here too.
+    #[test]
+    fn each_property_of_the_data_file_has_a_typed_accessor() {
+        let Some(path) = data_file() else {
+            eprintln!("no Hash data file found; skipping the typed accessors");
+            return;
+        };
+        let (engine, data) = engine_and_data(&path);
+        let reader = engine.detection_reader(&data).expect("detection succeeds");
+        let missing: Vec<&String> = reader
+            .property_names()
+            .iter()
+            .filter(|name| *name != "javascriptbandwidth")
+            .filter(|name| {
+                !TYPED_PROPERTY_NAMES
+                    .iter()
+                    .any(|typed| typed.to_lowercase() == **name)
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the data file's properties without a typed accessor in DeviceData: {missing:?}"
+        );
+    }
+
     /// Names in an order that is not the data file's.
     const NAMES_OUT_OF_ORDER: [&str; 3] = ["PlatformName", "IsMobile", "BrowserName"];
 

@@ -1,0 +1,30 @@
+name: Release Pull Request
+
+# Builds and tests the release pull request, rc into main, on every entry in
+# ci/options.json, through common-ci's shared workflow, and never merges it.
+# pull-request.yml builds it too, as it builds every pull request. See common-ci
+# .github/workflows/release-pull-request.yml.
+on:
+  pull_request:
+    branches: [main]
+
+# A push to rc while the release is open builds it again, in place of the
+# build of the older rc.
+concurrency:
+  group: release-pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  Release:
+    name: Release Pull Request
+    uses: 51Degrees/common-ci/.github/workflows/release-pull-request.yml@main
+    with:
+      repo-name: ${{ github.event.repository.name }}
+      org-name: ${{ github.event.repository.owner.login }}
+      cache-assets: true
+      skip-compare-performance: true
+      # The native sources are compiled from scratch on every platform,
+      # because there is no cargo cache here, so allow longer than the
+      # two hour default before a build is called hung.
+      build-test-timeout-minutes: 180
+    secrets: inherit

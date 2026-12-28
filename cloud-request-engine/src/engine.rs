@@ -32,8 +32,10 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use fiftyone_caching::PutCache;
-use fiftyone_pipeline_core::constants::EVIDENCE_HTTP_REQUEST_KEY;
-use fiftyone_pipeline_core::redact::{hide_with, mask, redact, redact_with, HIDDEN};
+use fiftyone_pipeline_core::constants::{
+    EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_REQUEST_KEY, EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR,
+};
+use fiftyone_pipeline_core::redact::{hide_with, leave_out, mask, redact, redact_with, HIDDEN};
 use fiftyone_pipeline_core::{
     Error, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, EvidencePrefix, FlowData,
     FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result, TypedKey,
@@ -537,10 +539,11 @@ impl CloudRequestEngine {
     /// The page id in [`PAGE_EVIDENCE`](crate::PAGE_EVIDENCE) is only for
     /// the engine, so it is never sent. Where the request carries a sealed
     /// result, evidence that strips to `transaction` or `challenge` is left
-    /// out, and the transaction kept for the page is taken, whether or not it
-    /// is used, so it is used once. The call then redeems only where the
-    /// engine has a License Key and the page has a transaction kept: it sends
-    /// that transaction as `transaction`, and names `derived.HumanConfidence`
+    /// out. Where no element in the pipeline accepts the sealed result, the
+    /// transaction kept for the page stays kept. Otherwise it is taken, whether
+    /// or not it is used, so it is used once. The call then redeems only where
+    /// the engine has a License Key and the page has a transaction kept: it
+    /// sends that transaction as `transaction`, and names `derived.HumanConfidence`
     /// and `derived.HumanConfidenceSource` in the Requested Properties,
     /// added only to the call and never to the list the missing-property
     /// check compares. Otherwise the sealed result is left out of the call,
@@ -554,10 +557,22 @@ impl CloudRequestEngine {
         let page_field = strip_prefix(transaction::PAGE_EVIDENCE);
         form.retain(|(name, _)| !name.eq_ignore_ascii_case(&page_field));
         if !sealed {
-            leave_out_stray_sealed_result(form);
+            leave_out_stray_sealed_result(data, form);
             return SealedCall::None;
         }
         leave_out_transactions(form);
+        if !data
+            .evidence_key_filter()
+            .include(human_confidence::SEALED_RESULT_EVIDENCE)
+        {
+            // No element in the pipeline accepts the sealed result, so the
+            // call does not carry it, nothing redeems it, and the page's
+            // transaction stays kept.
+            form.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
+            });
+            return SealedCall::NotSent(human_confidence::NOTHING_REDEEMS);
+        }
         let transaction = data
             .evidence()
             .get(transaction::PAGE_EVIDENCE)
@@ -620,15 +635,22 @@ impl CloudRequestEngine {
     }
 
     /// The message for a sealed result whose json call was not answered,
-    /// the first case that applies: no License Key, no transaction kept for
-    /// the page, then the request failed, or no request made where
-    /// `failed` is false because a recovery period held it back.
+    /// the first case that applies: no element in the pipeline accepts it,
+    /// once the keys the service lists are known, no License Key, no
+    /// transaction kept for the page, then the request failed, or no request
+    /// made where `failed` is false because a recovery period held it back.
     fn unanswered_message(&self, data: &FlowData, failed: bool) -> &'static str {
         let kept = data
             .evidence()
             .get(transaction::PAGE_EVIDENCE)
             .is_some_and(|page| self.transactions.holds(page));
-        if self.license_key.is_none() {
+        if self.evidence_filter.get().is_some()
+            && !data
+                .evidence_key_filter()
+                .include(human_confidence::SEALED_RESULT_EVIDENCE)
+        {
+            human_confidence::NOTHING_REDEEMS
+        } else if self.license_key.is_none() {
             human_confidence::NO_LICENSE_KEY
         } else if !kept {
             human_confidence::NO_TRANSACTION
@@ -643,9 +665,9 @@ impl CloudRequestEngine {
     /// `from` names.
     ///
     /// The credentials lead the body, followed by the asked-for property list
-    /// when there is one. Every evidence value then has its prefix stripped, so
-    /// `query.user-agent` becomes `user-agent`, apart from the reserved names
-    /// and the web request key. When two evidence values map to the same
+    /// when there is one. Every evidence value [`is_sent`] lets through then has
+    /// its prefix stripped, so `query.user-agent` becomes `user-agent`, apart
+    /// from the reserved names. When two evidence values map to the same
     /// stripped key in any letter case, the one whose prefix ranks first is
     /// written, as [`request_precedence`] ranks them. A request names each
     /// field as the winning key spells it, and the body a stored response is
@@ -679,10 +701,11 @@ impl CloudRequestEngine {
         // The entries give each key in lowercase, which every match below
         // uses, and as first spelled, which names the field sent.
         let accepted = self.accepted();
+        let used = data.evidence_key_filter();
         let mut entries: Vec<EvidenceEntry<'_>> = data
             .evidence()
             .entries()
-            .filter(|entry| !is_web_request_key(entry.key()))
+            .filter(|entry| is_sent(entry.key(), used))
             .filter(|entry| from == FormEvidence::All || accepted.include(entry.key()))
             .collect();
 
@@ -883,9 +906,10 @@ const CREDENTIAL_FIELDS: [&str; 3] = [
 /// Which evidence a form body is built from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FormEvidence {
-    /// Every evidence value, which is what a request sends.
+    /// Every evidence value [`is_sent`] lets through, which is what a request
+    /// sends.
     All,
-    /// Only the evidence the service lists as accepted, with each name in
+    /// Only those the service lists as accepted, with each name in
     /// lowercase, which is what a stored response is found by, as the
     /// [caching specification](https://github.com/51Degrees/specifications/blob/d72eb074feb014a22e67d19802e1158a27658664/pipeline-specification/features/caching.md#generation-of-keys)
     /// asks.
@@ -921,12 +945,13 @@ fn leave_out_transactions(form: &mut Vec<(String, String)>) {
 /// reaches the call as `humanconfidence` from any other evidence, being a
 /// header, a cookie, `server.` or no prefix, is left out, and so are the
 /// request's own `transaction` and `challenge`, so the remote server is
-/// never asked to redeem with a transaction the request chose. A blank one
-/// is left out too, and changes nothing else.
-fn leave_out_stray_sealed_result(form: &mut Vec<(String, String)>) {
-    let stray = form.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
-            && !human_confidence::is_blank(value)
+/// never asked to redeem with a transaction the request chose. That holds
+/// whether or not the call carries the evidence the value is under. A blank
+/// one is left out too, and changes nothing else.
+fn leave_out_stray_sealed_result(data: &FlowData, form: &mut Vec<(String, String)>) {
+    let stray = data.evidence().entries().any(|entry| {
+        strip_prefix(entry.key()).eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
+            && !human_confidence::is_blank(entry.value())
     });
     form.retain(|(name, _)| !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD));
     if stray {
@@ -974,7 +999,10 @@ fn is_reserved_field(field: &str) -> bool {
 const PER_REQUEST_FIELDS: [&str; 4] = ["session-id", "sequence", "ja4", "h2"];
 
 /// Whether the flow data carries any of [`PER_REQUEST_FIELDS`], under any
-/// prefix and in any letter case.
+/// prefix and in any letter case. Every key in the evidence counts, also one
+/// the request leaves out, as the
+/// [caching specification](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/features/caching.md)
+/// says.
 fn carries_per_request_evidence(data: &FlowData) -> bool {
     data.evidence().entries().any(|entry| {
         let field = strip_prefix(entry.key());
@@ -1068,6 +1096,51 @@ fn is_web_request_key(key: &str) -> bool {
     key.eq_ignore_ascii_case(EVIDENCE_HTTP_REQUEST_KEY)
 }
 
+/// The evidence a request leaves out, matched as the whole key or after a
+/// `.`.
+const NEVER_SENT: [&str; 3] = ["header.cookie", "request-query", "request-path"];
+
+/// The evidence a request leaves out unless an element in the pipeline
+/// accepts that exact key, matched as the whole key or after a `.`. The
+/// service needs it to create a 51Did from a hashed email.
+const SENT_IF_ACCEPTED: [&str; 2] = ["id.email", "id.salt"];
+
+/// Whether a lowercase evidence key is one of `names`, as the whole key or
+/// after a `.`.
+fn is_named(key: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| {
+        key.strip_suffix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with(EVIDENCE_SEPARATOR))
+    })
+}
+
+/// Whether a request carries the evidence under `key`, in a pipeline whose
+/// elements accept the keys `used` includes, by the
+/// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
+///
+/// They leave out the web request, the keys in [`NEVER_SENT`], the keys in
+/// [`SENT_IF_ACCEPTED`] that no element accepts, the cookies whose names do
+/// not start `51D_`, and the parameters whose names do not start `51D_` and
+/// that no element accepts. Every other key is sent, whether or not the
+/// service lists it. They are the rules usage sharing applies whatever its
+/// configuration, apart from the keys sent where accepted. Keys are compared
+/// without regard to case. The evidence gives them in lowercase, and a key in
+/// another case is lowered first.
+fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
+    let key = key.to_lowercase();
+    if is_web_request_key(&key) || is_named(&key, &NEVER_SENT) {
+        return false;
+    }
+    if is_named(&key, &SENT_IF_ACCEPTED) && !used.include(&key) {
+        return false;
+    }
+    match key.split_once(EVIDENCE_SEPARATOR) {
+        Some((EVIDENCE_COOKIE_PREFIX, _)) => is_answer_key(&key),
+        Some((EVIDENCE_QUERY_PREFIX, _)) => is_answer_key(&key) || used.include(&key),
+        _ => true,
+    }
+}
+
 /// Whether the cloud response carries the property that `asked` names.
 ///
 /// A name is `product.property`, matching the response's shape of one object per
@@ -1112,11 +1185,13 @@ fn carries_identifier(json: &str) -> bool {
 
 /// Whether a response body was made for one visitor and so is never stored in
 /// the response cache or served from it: one that carries 51Did values (see
-/// [`carries_identifier`]), one that carries the browser tests, whose script
-/// holds a run issued for this request alone, or one that carries a sealed
-/// Human Confidence result. A body that is not a JSON object cannot be
-/// checked, so it counts as made for one visitor.
-fn made_for_one_visitor(json: &str) -> bool {
+/// [`carries_identifier`]), one that carries the browser tests (see
+/// [`carries_browser_tests`]), or one that carries a sealed Human Confidence
+/// result. The scripts of the browser tests hold a run issued for this
+/// request alone. A body that is not a JSON object cannot be checked and is
+/// treated as made for one visitor. `accessible` is the request engine's
+/// accessible Properties, or `None` if they have not been read yet.
+fn made_for_one_visitor(json: &str, accessible: Option<&LicensedProducts>) -> bool {
     if carries_identifier(json) {
         return true;
     }
@@ -1124,23 +1199,83 @@ fn made_for_one_visitor(json: &str) -> bool {
     else {
         return true;
     };
-    let member = |object: &serde_json::Map<String, serde_json::Value>, name: &str| {
-        object
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.clone())
-    };
     let section = |name: &str| match member(&root, name) {
         Some(serde_json::Value::Object(object)) => Some(object),
         _ => None,
     };
     let browser_tests = section(BROWSER_TESTS_SECTION)
-        .and_then(|s| member(&s, BROWSER_TESTS_PROPERTY))
-        .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+        .is_some_and(|tests| carries_browser_tests(&root, tests, accessible));
     let sealed = section(HUMAN_CONFIDENCE_SECTION)
-        .and_then(|s| member(&s, HUMAN_CONFIDENCE_PROPERTY))
+        .and_then(|s| member(s, HUMAN_CONFIDENCE_PROPERTY))
         .is_some_and(|v| v.as_str().is_some_and(is_sealed_human_confidence));
     browser_tests || sealed
+}
+
+/// Finds the member `name` of a JSON object, in any letter case.
+fn member<'a>(
+    object: &'a serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    object
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value)
+}
+
+/// True if `tests`, the `browserderived` member of a response, holds a
+/// JavaScript Property that is not empty. The
+/// [caching rule](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/caching.md)
+/// says how to tell one. A Property is JavaScript if the response's
+/// `javascriptProperties` lists it as `browserderived.` and its name, or if
+/// `accessible` gives it the JavaScript type. Both checks ignore letter
+/// case. If `accessible` has no type for it and the response has no
+/// `javascriptProperties`, any Property that is not empty counts. Null
+/// reason entries are not Properties.
+fn carries_browser_tests(
+    root: &serde_json::Map<String, serde_json::Value>,
+    tests: &serde_json::Map<String, serde_json::Value>,
+    accessible: Option<&LicensedProducts>,
+) -> bool {
+    let listed: Option<Vec<&str>> = member(root, JAVASCRIPT_PROPERTIES_MEMBER)
+        .and_then(serde_json::Value::as_array)
+        .map(|paths| paths.iter().filter_map(serde_json::Value::as_str).collect());
+    let typed: &[crate::CloudPropertyMetaData] = accessible
+        .and_then(|products| {
+            products
+                .products
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(BROWSER_TESTS_SECTION))
+        })
+        .map(|(_, product)| product.properties.as_slice())
+        .unwrap_or_default();
+    tests
+        .iter()
+        .filter(|(name, value)| !crate::aspect::is_reason_entry(name) && is_not_empty(value))
+        .any(|(name, _)| {
+            let path = format!("{BROWSER_TESTS_SECTION}.{name}");
+            let type_of = typed
+                .iter()
+                .find(|property| property.name.eq_ignore_ascii_case(name))
+                .map(|property| property.value_type.as_str())
+                .filter(|value_type| !value_type.is_empty());
+            listed
+                .iter()
+                .flatten()
+                .any(|listed| listed.eq_ignore_ascii_case(&path))
+                || type_of.is_some_and(|value_type| {
+                    value_type.eq_ignore_ascii_case(crate::browser_derived::JAVASCRIPT_TYPE)
+                })
+                || (type_of.is_none() && listed.is_none())
+        })
+}
+
+/// True if a response value is neither null nor empty text.
+fn is_not_empty(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::String(text) => !text.is_empty(),
+        _ => true,
+    }
 }
 
 /// Whether a response's HumanConfidence is a sealed result, being text that
@@ -1160,10 +1295,12 @@ fn is_sealed_human_confidence(value: &str) -> bool {
         .any(|known| value.eq_ignore_ascii_case(known.as_str()))
 }
 
-/// The response member that carries the browser tests, and the property in
-/// it that holds their script.
+/// Name of the response member with the browser tests.
 const BROWSER_TESTS_SECTION: &str = "browserderived";
-const BROWSER_TESTS_PROPERTY: &str = "browsertestsjavascript";
+
+/// Name of the response member listing the JavaScript Properties. Each
+/// entry is the element and the Property name joined by a dot.
+const JAVASCRIPT_PROPERTIES_MEMBER: &str = "javascriptProperties";
 
 /// The response member that carries Human Confidence, and the property in it
 /// that holds the Value, or the sealed result where the service sealed it.
@@ -1386,11 +1523,14 @@ impl CloudRequestEngine {
                 // A stray sealed result is not sent, so it is not part of the
                 // request a stored response is found by either.
                 let mut accepted = self.build_content(data, FormEvidence::Accepted);
-                leave_out_stray_sealed_result(&mut accepted);
+                leave_out_stray_sealed_result(data, &mut accepted);
                 cache_key(&accepted)
             });
         if let (Some(cache), Some(key)) = (&self.response_cache, &cache_key) {
-            if let Some(body) = cache.get(key).filter(|body| !made_for_one_visitor(body)) {
+            if let Some(body) = cache
+                .get(key)
+                .filter(|body| !made_for_one_visitor(body, self.public_properties().ok()))
+            {
                 // The body validated when it was stored, so re-validating it
                 // reproduces the same JSON and warnings a live response would,
                 // without a network call.
@@ -1407,6 +1547,7 @@ impl CloudRequestEngine {
                     // first response after a cold start may well be this one.
                     // A live response logs its warnings as it is validated, so
                     // a cached one is logged here to match.
+                    parsed.json = hide_in_response(parsed.json, &self.secrets.hidden);
                     parsed.warnings = mask_warnings(parsed.warnings, &self.secrets);
                     log_cloud_warnings(&parsed.warnings);
                     self.add_missing_values_warning(&mut parsed);
@@ -1422,8 +1563,8 @@ impl CloudRequestEngine {
             }
         }
 
-        // The request sends every evidence value, including evidence the
-        // service does not list, because what the service uses changes over time.
+        // The request sends evidence the service does not list too, because
+        // what the service uses changes over time.
         let mut form = self.build_content(data, FormEvidence::All);
         let call = self.human_confidence_fields(data, &mut form, sealed.is_some());
         let unanswered = match &call {
@@ -1479,6 +1620,7 @@ impl CloudRequestEngine {
                 return Err(error);
             }
         };
+        parsed.json = hide_in_response(parsed.json, &self.secrets.hidden);
         self.add_missing_values_warning(&mut parsed);
         if transaction_sent {
             let properties = human_confidence::from_response(&parsed.json);
@@ -1490,7 +1632,7 @@ impl CloudRequestEngine {
         // Store the successful response so the next identical request is a hit,
         // unless it was made for this request's visitor alone.
         if let (Some(cache), Some(key)) = (&self.response_cache, cache_key) {
-            if !made_for_one_visitor(&parsed.json) {
+            if !made_for_one_visitor(&parsed.json, self.public_properties().ok()) {
                 cache.put(key, parsed.json.clone());
             }
         }
@@ -1796,9 +1938,9 @@ impl CloudRequestEngineBuilder {
     /// request that carries no `id.usage` evidence asks for no 51Did, so in a
     /// pipeline that asks for one on some requests the cache still serves the
     /// others, while each request that asks for one reaches the cloud. A
-    /// response carrying the browser tests, whose script holds a run issued
-    /// for that request, or a sealed Human Confidence result, is treated the
-    /// same way.
+    /// response with a non-empty JavaScript Property of `browserderived` (a
+    /// browser test issued for that request) or with a sealed Human
+    /// Confidence result is treated the same way.
     ///
     /// A request carrying a session id, a sequence, a JA4 or HTTP/2 settings,
     /// under any prefix, is neither served from the cache nor stored in it.
@@ -2372,6 +2514,69 @@ impl Secrets {
     }
 }
 
+/// The response `json` with each of `secrets`, being the License Key, left
+/// out of every string in it, at any depth and in any letter case.
+///
+/// A property's value, or the reason it has none, can be sent to the page, and
+/// [What a package never exposes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes)
+/// lets no part of a License Key go there. A response without a secret is
+/// returned as it came.
+fn hide_in_response(json: String, secrets: &[String]) -> String {
+    // Serializers escape symbols and not letters or digits, so a secret is
+    // looked for by its longest run of those before anything is parsed.
+    let runs: Vec<String> = secrets
+        .iter()
+        .filter_map(|secret| {
+            secret
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .max_by_key(|run| run.len())
+        })
+        .filter(|run| !run.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if runs.is_empty() {
+        return json;
+    }
+    let lower = json.to_ascii_lowercase();
+    if !runs.iter().any(|run| lower.contains(run.as_str())) {
+        return json;
+    }
+    let Ok(mut answer) = serde_json::from_str::<serde_json::Value>(&json) else {
+        return json;
+    };
+    if hide_in_value(&mut answer, secrets) {
+        answer.to_string()
+    } else {
+        json
+    }
+}
+
+/// Leave `secrets` out of every string in `value`, and say whether there was
+/// one to leave out.
+fn hide_in_value(value: &mut serde_json::Value, secrets: &[String]) -> bool {
+    let mut changed = false;
+    match value {
+        serde_json::Value::Object(members) => {
+            for member in members.values_mut() {
+                changed |= hide_in_value(member, secrets);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                changed |= hide_in_value(item, secrets);
+            }
+        }
+        serde_json::Value::String(text) => {
+            if let Cow::Owned(hidden) = leave_out(text, secrets) {
+                *text = hidden;
+                changed = true;
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
 /// The credentials an engine holds, as the redaction takes them. Either key
 /// may be absent, and the License Key is included because it is sent on the
 /// data request and the service can repeat it back.
@@ -2778,7 +2983,7 @@ mod tests {
     fn a_page_scripts_answer_is_accepted_under_query_or_cookie() {
         for key in [
             "query.51d_q7hx2b",
-            "cookie.51d_browsertests",
+            "cookie.51d_w4tl8n",
             "Query.51D_Q7Hx2b",
             "COOKIE.51D_x",
             "query.51d_",
@@ -2807,8 +3012,8 @@ mod tests {
         assert_eq!(accepted.named_keys(), Some(Vec::new()));
         let _ = accepted.set(EvidenceKeyFilterWhitelist::new(["header.user-agent"]));
         assert!(accepted.include("header.user-agent"));
-        assert!(accepted.include("cookie.51d_browsertests"));
-        assert_eq!(accepted.order("cookie.51d_browsertests"), Some(0));
+        assert!(accepted.include("cookie.51d_w4tl8n"));
+        assert_eq!(accepted.order("cookie.51d_w4tl8n"), Some(0));
         assert!(!accepted.include("query.other"));
         assert_eq!(accepted.order("query.other"), None);
         assert_eq!(
@@ -2858,6 +3063,35 @@ mod tests {
             "http-request",
         ] {
             assert!(!is_web_request_key(key), "{key} is not the web request key");
+        }
+    }
+
+    /// As for the reserved names, the keys are given here in letters the
+    /// evidence would never hold.
+    #[test]
+    fn what_a_request_leaves_out_matches_in_any_letter_case() {
+        let used = EvidenceKeyFilterWhitelist::new(["query.id.email", "query.tac"]);
+        for key in [
+            "Header.COOKIE",
+            "Cookie.Session",
+            "SERVER.Request-Path",
+            "Request-QUERY",
+            "Header.ID.Email",
+            "ID.Salt",
+            "Query.Password",
+            "Server.HTTP-Request",
+        ] {
+            assert!(!is_sent(key, &used), "{key} is left out");
+        }
+        for key in [
+            "Cookie.51d_ProfileIds",
+            "Query.51D_BT7",
+            "Query.TAC",
+            "Query.ID.EMAIL",
+            "Header.X-Test",
+            "Server.Request-Method",
+        ] {
+            assert!(is_sent(key, &used), "{key} is sent");
         }
     }
 
@@ -3161,47 +3395,112 @@ mod tests {
 
     #[test]
     fn a_body_with_the_browser_tests_or_a_sealed_value_is_for_one_visitor() {
-        assert!(made_for_one_visitor(
-            r#"{"device":{},"browserderived":{"browsertestsjavascript":"run()"}}"#
+        let unread = |body: &str| made_for_one_visitor(body, None);
+        // No accessible Properties have been read and the responses list no
+        // JavaScript Properties. Any browserderived Property counts here.
+        assert!(unread(
+            r#"{"device":{},"browserderived":{"q7hx2bjavascript":"run()"}}"#
         ));
-        assert!(made_for_one_visitor(
-            r#"{"BrowserDerived":{"BrowserTestsJavaScript":"run()"}}"#
-        ));
-        assert!(made_for_one_visitor(
+        assert!(unread(r#"{"BrowserDerived":{"Q7Hx2bJavaScript":"run()"}}"#));
+        assert!(unread(
             r#"{"derived":{"humanconfidence":"sealed","humanconfidencesource":"Active"}}"#
         ));
-        assert!(made_for_one_visitor(
+        assert!(unread(
             r#"{"Derived":{"HumanConfidence":"sealed","HumanConfidenceSource":"Passive"}}"#
         ));
-        assert!(made_for_one_visitor(
+        assert!(unread(
             r#"{"derived":{"humanconfidence":"x9Qk2.sealed","humanconfidencesource":"Passive"}}"#
         ));
-        assert!(made_for_one_visitor(r#"{"fodid":{"idprobglobal":"x"}}"#));
-        assert!(made_for_one_visitor("not json"));
-        assert!(!made_for_one_visitor(
+        assert!(unread(r#"{"fodid":{"idprobglobal":"x"}}"#));
+        assert!(unread("not json"));
+        assert!(!unread(
             r#"{"derived":{"humanconfidence":"Medium","humanconfidencesource":"Passive"}}"#
         ));
-        assert!(!made_for_one_visitor(
+        assert!(!unread(
             r#"{"derived":{"humanconfidence":"High","humanconfidencesource":"Active"}}"#
         ));
         for value in ["HIGH", "high"] {
             let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
-            assert!(!made_for_one_visitor(&body), "{value}");
+            assert!(!unread(&body), "{value}");
         }
         for value in ["Unknown", "unknown"] {
             let body = format!(r#"{{"derived":{{"humanconfidence":"{value}"}}}}"#);
-            assert!(made_for_one_visitor(&body), "{value}");
+            assert!(unread(&body), "{value}");
         }
-        assert!(!made_for_one_visitor(
+        assert!(!unread(
             r#"{"derived":{"humanconfidence":null,"humanconfidencenullreason":"none"}}"#
         ));
-        assert!(!made_for_one_visitor(
-            r#"{"derived":{"humanconfidence":" "}}"#
+        assert!(!unread(r#"{"derived":{"humanconfidence":" "}}"#));
+        assert!(!unread(
+            r#"{"browserderived":{"q7hx2bjavascript":"","q7hx2bjavascriptnullreason":"off"}}"#
         ));
-        assert!(!made_for_one_visitor(
-            r#"{"browserderived":{"browsertestsjavascript":"","browsertestsjavascriptnullreason":"off"}}"#
+        assert!(!unread(r#"{"browserderived":{"q7hx2bjavascript":null}}"#));
+        assert!(!unread(r#"{"device":{"ismobile":true}}"#));
+    }
+
+    /// Accessible Properties with a `browserderived` product that lists
+    /// each name and its type.
+    fn accessible(properties: &[(&str, &str)]) -> LicensedProducts {
+        let properties: Vec<String> = properties
+            .iter()
+            .map(|(name, value_type)| format!(r#"{{"Name":"{name}","Type":"{value_type}"}}"#))
+            .collect();
+        LicensedProducts::parse(&format!(
+            r#"{{"Products":{{"browserderived":{{"Properties":[{}]}}}}}}"#,
+            properties.join(",")
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_body_with_a_javascript_property_of_browserderived_is_for_one_visitor() {
+        let typed = accessible(&[("Q7Hx2b", "JavaScript"), ("W4tLabel", "String")]);
+        let untyped = accessible(&[]);
+        // The accessible Properties say text, which leaves
+        // javascriptProperties as the only way to make it JavaScript.
+        let text_typed = accessible(&[("K2Mz9P", "String"), ("W4tLabel", "String")]);
+        // The type comes from the accessible Properties alone, where the
+        // name is in a different letter case from the response.
+        assert!(made_for_one_visitor(
+            r#"{"browserderived":{"Q7HX2B":"run()"}}"#,
+            Some(&typed)
         ));
-        assert!(!made_for_one_visitor(r#"{"device":{"ismobile":true}}"#));
+        // Listed in the response's javascriptProperties and nowhere else.
+        assert!(made_for_one_visitor(
+            r#"{"browserderived":{"k2mz9p":"run()","w4tlabel":"x"},
+                "javascriptProperties":["browserderived.k2mz9p"]}"#,
+            Some(&text_typed)
+        ));
+        // Same again, with javascriptProperties in a different letter case.
+        assert!(made_for_one_visitor(
+            r#"{"browserderived":{"k2mz9p":"run()"},
+                "javascriptProperties":["BrowserDerived.K2Mz9P"]}"#,
+            Some(&text_typed)
+        ));
+        // No type in the accessible Properties, and no javascriptProperties
+        // in the response.
+        assert!(made_for_one_visitor(
+            r#"{"browserderived":{"k2mz9p":"run()"}}"#,
+            Some(&untyped)
+        ));
+        // Text in the accessible Properties, and not listed anywhere.
+        assert!(!made_for_one_visitor(
+            r#"{"browserderived":{"w4tlabel":"x"}}"#,
+            Some(&typed)
+        ));
+        // The one Property javascriptProperties lists is a different one,
+        // and it is empty.
+        assert!(!made_for_one_visitor(
+            r#"{"browserderived":{"k2mz9p":"x","q7hx2bjavascript":""},
+                "javascriptProperties":["browserderived.q7hx2bjavascript"]}"#,
+            Some(&untyped)
+        ));
+        // A JavaScript Property on another element is not a browser test.
+        assert!(!made_for_one_visitor(
+            r#"{"device":{"q7hx2bjavascript":"run()"},
+                "javascriptProperties":["device.q7hx2bjavascript"]}"#,
+            Some(&typed)
+        ));
     }
 
     #[test]

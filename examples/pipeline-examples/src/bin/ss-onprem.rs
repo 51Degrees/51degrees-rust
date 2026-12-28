@@ -303,15 +303,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runs_with_default_options() {
-        run(&ExampleOptions::default()).expect("the on-premise example should run");
+    fn runs_with_the_default_table() {
+        let path = std::env::temp_dir().join(format!(
+            "starsigns-onprem-default-test-{}.csv",
+            std::process::id()
+        ));
+        write_default_data_file(&path).unwrap();
+
+        run(&ExampleOptions {
+            data_file: Some(path.clone()),
+            ..ExampleOptions::default()
+        })
+        .expect("the on-premise example should run");
+
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
     fn reads_boundaries_from_a_written_file() {
         // Write a data file to a unique temporary path, then load it and check a
         // known date resolves correctly through the engine.
-        let path = std::env::temp_dir().join("starsigns-onprem-test.csv");
+        let path =
+            std::env::temp_dir().join(format!("starsigns-onprem-test-{}.csv", std::process::id()));
         write_default_data_file(&path).unwrap();
 
         let engine = Arc::new(OnPremiseStarSignEngine::new(path.clone()).unwrap());
@@ -338,7 +351,10 @@ mod tests {
     /// thread-safety specification's Element Data section requires.
     #[test]
     fn its_element_data_is_read_only_once_processed() {
-        let path = std::env::temp_dir().join("starsigns-onprem-read-only-test.csv");
+        let path = std::env::temp_dir().join(format!(
+            "starsigns-onprem-read-only-test-{}.csv",
+            std::process::id()
+        ));
         write_default_data_file(&path).unwrap();
         let pipeline = Pipeline::builder()
             .add_element(Arc::new(

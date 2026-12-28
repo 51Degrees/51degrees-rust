@@ -35,7 +35,10 @@
 //! matches with `304 Not Modified` to the JavaScript endpoint's `GET` (or
 //! `HEAD`) and `412 Precondition Failed` to the JSON endpoint's `POST`, so
 //! that request is not processed, as the web integration specification
-//! requires. Otherwise they process the pipeline and call [`serve_javascript`]
+//! requires. There is no such answer while an element does not know
+//! the evidence keys it accepts, or where the evidence lacks an accepted value
+//! of the request.
+//! Otherwise they process the pipeline and call [`serve_javascript`]
 //! / [`serve_json`]. All of it runs in one task on the blocking thread pool,
 //! through [`crate::process::process_unless_then`], because when a builder
 //! left no data, serving builds the body again, which for the script means
@@ -119,6 +122,7 @@ async fn serve(
     endpoint: Endpoint,
 ) -> Response {
     let (parts, _) = request.into_parts();
+    let added = state.added_evidence(&parts);
     let peer_addr = parts
         .extensions
         .get::<ConnectInfo<SocketAddr>>()
@@ -136,6 +140,7 @@ async fn serve(
         &state,
         captured,
         Some(parts.method),
+        added,
         move |flow_data, request| serve_if_none_match(flow_data, request, &precondition_options),
         move |flow_data, request| match endpoint {
             Endpoint::JavaScript => serve_javascript(&flow_data, request, &options),
