@@ -36,10 +36,11 @@
 //! - Any entries in a top-level `warnings` array are returned so the caller can
 //!   log them.
 
-use fiftyone_pipeline_core::redact::{hide_with, redact};
 use fiftyone_pipeline_core::Error;
 
+use crate::engine::Secrets;
 use crate::http::CloudHttpResponse;
+use crate::json::with_own_digits;
 
 /// The result of validating a cloud response that did not raise an error.
 ///
@@ -83,24 +84,21 @@ pub fn validate_response(
     url: &str,
     check_for_error_messages: bool,
 ) -> Result<ParsedResponse, Error> {
-    validate_hiding(response, url, check_for_error_messages, &[])
+    validate_hiding(response, url, check_for_error_messages, &Secrets::default())
 }
 
-/// As [`validate_response`], with each of `hidden` left out whole of the
-/// warnings and the error message before anything else cleans them.
-///
-/// The shape rules of [`fiftyone_pipeline_core::redact`] mask a value that
-/// looks like a key to its last four characters, after which the whole value
-/// is no longer there to be found. So a License Key, a sealed result or a
-/// transaction, no part of which may reach a message, is taken out first.
+/// As [`validate_response`], with `secrets` taken out of the warnings and the
+/// error message. A License Key, a sealed result, and a transaction are taken
+/// out whole, and then the shape rules of [`fiftyone_pipeline_core::redact`]
+/// mask what else looks like a key.
 pub(crate) fn validate_hiding(
     response: &CloudHttpResponse,
     url: &str,
     check_for_error_messages: bool,
-    hidden: &[String],
+    secrets: &Secrets,
 ) -> Result<ParsedResponse, Error> {
     let (outcome, warnings) =
-        validate_keeping_warnings(response, url, check_for_error_messages, hidden);
+        validate_keeping_warnings(response, url, check_for_error_messages, secrets);
     outcome.map(|json| ParsedResponse { json, warnings })
 }
 
@@ -111,12 +109,12 @@ pub(crate) fn validate_keeping_warnings(
     response: &CloudHttpResponse,
     url: &str,
     check_for_error_messages: bool,
-    hidden: &[String],
+    secrets: &Secrets,
 ) -> (Result<String, Error>, Vec<String>) {
-    // Each known value is taken out whole, and only then are the shape rules
-    // applied, so they can't first mask one to its last four characters.
-    let clean = |text: &str| hide_with(text, hidden).into_owned();
-    let retry_after = parse_retry_after(response.retry_after.as_deref());
+    // Takes each known value out whole, and then applies the shape rules.
+    let clean = |text: &str| secrets.clean(text);
+    let retry_after = parse_retry_after(response.retry_after.as_deref())
+        .filter(|&seconds| !secrets.hides_number(seconds));
     let body = response.body.as_str();
     let mut messages: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -135,6 +133,12 @@ pub(crate) fn validate_keeping_warnings(
                     !map.is_empty()
                 };
 
+                // A number in either list is written with its own digits.
+                let map = if has_errors || map.contains_key("warnings") {
+                    serde_json::from_str(&with_own_digits(body)).unwrap_or(map)
+                } else {
+                    map
+                };
                 if let Some(errors) = map.get("errors").and_then(|v| v.as_array()) {
                     messages.extend(errors.iter().filter_map(json_value_to_message));
                 }
@@ -162,9 +166,12 @@ pub(crate) fn validate_keeping_warnings(
         }
     }
 
-    // The address carries the resource key on the discovery request, so it is
-    // cleaned once here and the cleaned form is what every message below uses.
-    let url = redact(url);
+    // Every value is left out of the messages, and the engine's credentials are
+    // left out of the address.
+    if !messages.is_empty() {
+        messages = vec![clean(&messages.join("; "))];
+    }
+    let url = secrets.clean_own(url);
     // No explicit error, but also no data: report the empty-response message.
     if messages.is_empty() && !has_data {
         messages.push(format!("No data in response from cloud service at '{url}'"));
@@ -184,9 +191,7 @@ pub(crate) fn validate_keeping_warnings(
     if messages.is_empty() {
         (Ok(response.body.clone()), warnings)
     } else {
-        // The service repeats the resource key back inside its own error text,
-        // so the joined message is cleaned whatever it was built from.
-        let mut message = clean(&messages.join("; "));
+        let mut message = messages.remove(0);
         // An invalid or missing resource key is the most common cause of a cloud
         // error, so point the reader at the configurator to create a valid one.
         if message.to_lowercase().contains("resource key") {

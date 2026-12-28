@@ -26,13 +26,13 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use chrono::{DateTime, TimeDelta, Utc};
-use fiftyone_pipeline_core::{Evidence, Pipeline};
+use fiftyone_pipeline_core::{Evidence, FlowData, Pipeline};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::Value;
 
@@ -632,7 +632,11 @@ fn each_stored_document_is_aged_on_the_clock_that_never_goes_back() {
             inline_directory: None,
         };
         let answered = || {
-            let found = cache.lookup(&agent, Instant::now() + Duration::from_secs(30));
+            let found = cache.lookup(
+                &agent,
+                Instant::now() + Duration::from_secs(30),
+                &no_request(),
+            );
             matches!(found, Lookup::Resolved(entry) if entry.is_success())
         };
         let calls = || client.calls.load(Ordering::SeqCst);
@@ -724,9 +728,11 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
             inline_directory: None,
         };
         let calls_after_a_request = || {
-            let Lookup::Resolved(entry) =
-                cache.lookup(&agent, Instant::now() + Duration::from_secs(30))
-            else {
+            let Lookup::Resolved(entry) = cache.lookup(
+                &agent,
+                Instant::now() + Duration::from_secs(30),
+                &no_request(),
+            ) else {
                 panic!("{case}: the fetch should have finished");
             };
             assert!(!entry.is_success(), "{case}");
@@ -736,6 +742,16 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
         assert!((1..=1 + added).contains(&first), "{case}: {first}");
         assert_eq!(calls_after_a_request(), first + added, "{case}");
     }
+}
+
+/// The flow data of a request with no evidence, in a pipeline that is never
+/// dropped.
+fn no_request() -> FlowData {
+    static HARNESS: OnceLock<Harness> = OnceLock::new();
+    HARNESS
+        .get_or_init(|| Harness::new(|builder| builder))
+        .pipeline
+        .create_flow_data()
 }
 
 /// A host the logger panics for.
@@ -1170,7 +1186,7 @@ fn look_up(cache: &DirectoryCache, url: &str, budget: Duration) -> Lookup {
         key_url: Some(url.to_owned()),
         inline_directory: None,
     };
-    cache.lookup(&agent, Instant::now() + budget)
+    cache.lookup(&agent, Instant::now() + budget, &no_request())
 }
 
 /// A fetch refused at the limit, whose line the logger panics for, is settled,
@@ -1418,7 +1434,7 @@ fn an_address_is_escaped_in_a_debug_message() {
             key_url: Some(url),
             inline_directory: None,
         };
-        cache.lookup(&agent, Instant::now());
+        cache.lookup(&agent, Instant::now(), &no_request());
     };
     for i in 0..MAXIMUM_FETCHES_RUNNING {
         look_up(format!("https://a{i}.test/"));

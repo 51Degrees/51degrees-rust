@@ -39,6 +39,7 @@ use crate::constants::{
 use crate::element::{remember_once, LoggedKeys};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
+use crate::request_text::RequestText;
 use crate::signature_base::{
     build_authority, build_signature_base, needs_another_form, trim_white_space, BaseFailure,
     ComponentResolver,
@@ -121,11 +122,14 @@ pub(crate) struct Fetcher {
     max_response_bytes: usize,
     /// The documents whose failure was written as a warning, each as its
     /// `document_key`.
-    failures_logged: Mutex<LoggedKeys>,
+    failures_logged: Arc<Mutex<LoggedKeys>>,
     /// The same for the agent cards that registries list.
-    card_failures_logged: Mutex<LoggedKeys>,
+    card_failures_logged: Arc<Mutex<LoggedKeys>>,
     /// Whether a directory that could not be read is logged here.
     logs_failures: bool,
+    /// The request the documents are fetched for, absent where the address is
+    /// one the element was configured with or a registry lists.
+    request: Option<RequestText>,
 }
 
 impl Fetcher {
@@ -138,9 +142,10 @@ impl Fetcher {
                 env!("CARGO_PKG_VERSION")
             ),
             max_response_bytes,
-            failures_logged: Mutex::default(),
-            card_failures_logged: Mutex::default(),
+            failures_logged: Arc::default(),
+            card_failures_logged: Arc::default(),
             logs_failures: true,
+            request: None,
         }
     }
 
@@ -164,9 +169,35 @@ impl Fetcher {
             timer: Arc::clone(&self.timer),
             user_agent: self.user_agent.clone(),
             max_response_bytes: self.max_response_bytes,
-            failures_logged: Mutex::default(),
-            card_failures_logged: Mutex::default(),
+            failures_logged: Arc::default(),
+            card_failures_logged: Arc::default(),
             logs_failures: false,
+            request: None,
+        }
+    }
+
+    /// The same fetcher for the documents one request names, whose log
+    /// entries are written as the elements of the request's pipeline give them.
+    /// What has been warned of is shared with this one.
+    pub(crate) fn for_request(&self, request: RequestText) -> Self {
+        Fetcher {
+            client: Arc::clone(&self.client),
+            timer: Arc::clone(&self.timer),
+            user_agent: self.user_agent.clone(),
+            max_response_bytes: self.max_response_bytes,
+            failures_logged: Arc::clone(&self.failures_logged),
+            card_failures_logged: Arc::clone(&self.card_failures_logged),
+            logs_failures: self.logs_failures,
+            request: Some(request),
+        }
+    }
+
+    /// `text` as a log entry of this fetcher has it. The elements are asked
+    /// about it first, and then it is escaped and cut.
+    fn written(&self, text: &str) -> String {
+        match &self.request {
+            Some(request) => loggable(&request.written(text)),
+            None => loggable(text),
         }
     }
 
@@ -389,8 +420,8 @@ impl Fetcher {
                 self.failure_level(&self.failures_logged, url, agent_type, &failure),
                 "The key directory at '{}' could not be read because {}. The request reports \
                  the Unverified status, which is not evidence against the agent.",
-                loggable(url),
-                loggable(&failure.reason)
+                self.written(url),
+                self.written(&failure.reason)
             );
         }
         let HttpFailure {
@@ -427,7 +458,7 @@ impl Fetcher {
             log::debug!(
                 "The key directory at '{}' carried key times in milliseconds where the \
                  standard uses seconds, so the times were divided by 1,000.",
-                loggable(url)
+                self.written(url)
             );
         }
     }

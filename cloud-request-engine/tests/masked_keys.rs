@@ -307,3 +307,31 @@ fn a_resource_key_the_service_repeats_shows_its_last_four_characters() {
         );
     }
 }
+
+/// The key is matched with some of its characters escaped for JSON and others
+/// percent-encoded.
+#[test]
+fn a_license_key_escaped_in_a_warning_is_left_out_whole() {
+    let _serial = start();
+    process(
+        FakeCloud {
+            evidence_keys: r#"["header.user-agent"]"#,
+            data: (
+                200,
+                r#"{"device":{},"warnings":["the license '\u004CICENCEKEY012%33456789' expires"]}"#
+                    .to_owned(),
+            ),
+        },
+        &[("header.user-agent", "UA")],
+    );
+    let logged = take_logged();
+
+    assert_none_shows(&logged, "ICENCEKEY");
+    assert_none_shows(&logged, "6789");
+    assert!(
+        logged
+            .iter()
+            .any(|record| record.contains("the license '(hidden)' expires")),
+        "{logged:?}"
+    );
+}

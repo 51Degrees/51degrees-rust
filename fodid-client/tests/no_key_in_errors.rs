@@ -30,7 +30,10 @@
 use std::sync::{Arc, Mutex};
 
 use fodid::{Creator, Crypto, FodId};
-use fodid_client::{DidClient, DidHttpClient, DidHttpRequest, DidHttpResponse, LocalBoxFuture};
+use fodid_client::{
+    DidClient, DidHttpClient, DidHttpRequest, DidHttpResponse, HttpMethod, HumanConfidenceClient,
+    LocalBoxFuture,
+};
 
 /// The only key-shaped value written anywhere in this repository. It is not a
 /// real resource key and the service refuses it.
@@ -398,6 +401,335 @@ fn no_licence_key_sealed_result_or_transaction_reaches_an_error_or_a_log() {
     }
     for record in records() {
         assert_none_of_the_three(&record, "a log record");
+    }
+}
+
+/// Each License Key a call sends is left out of its error, in any letter case.
+#[test]
+fn each_license_key_is_left_out_of_an_error() {
+    let refused = |key: &str| (400, format!(r#"{{"errors":["Refused {key}."]}}"#));
+    let failed = |key: &str| (500, format!("Refused {key}."));
+    let bad_entry = |key: &str| {
+        (
+            200,
+            format!(r#"[{{"startsAt":"Refused {key}.","publicKey":"a"}}]"#),
+        )
+    };
+    for sent in ["FIRSTKEY1", "secondkey2", "FIRSTKEY1,SECONDKEY2"] {
+        for ((status, body), call) in [
+            (refused(sent), Call::Verify),
+            (refused(sent), Call::Redeem),
+            (failed(sent), Call::Verify),
+            (failed(sent), Call::Redeem),
+            (failed(sent), Call::Keys),
+            (bad_entry(sent), Call::Keys),
+        ] {
+            let client = DidClient::builder(NOT_A_KEY)
+                .license_key("FIRSTKEY1,SECONDKEY2")
+                .endpoint("https://cloud.example.test/api/v4/")
+                .http_client(Scripted::answering(status, body))
+                .build()
+                .expect("the client builds");
+            let (shown, debugged) = failure(client, call);
+            for text in [shown, debugged] {
+                assert!(text.contains("Refused (hidden)."), "{text}");
+                let text = text.to_lowercase();
+                assert!(!text.contains("firstkey1") && !text.contains("secondkey2"));
+            }
+        }
+    }
+}
+
+/// A License Key with symbols, made up.
+const SYMBOLS: &str = "Lk9/QxV2+mTz7=Rw4Pd";
+
+/// [`SYMBOLS`] as JSON can write it: an escaped symbol, an escaped letter,
+/// two kinds of JSON escape, percent-encoded, and both kinds at once.
+const WRITTEN: [&str; 5] = [
+    r"Lk9/QxV2\u002BmTz7=Rw4Pd",
+    r"\u004Ck9/QxV2+mTz7=Rw4P\u0064",
+    r"Lk9\/QxV2\u002BmTz7=Rw4Pd",
+    "Lk9%2fQxV2%2BmTz7%3dRw4Pd",
+    r"Lk9%2fQxV2\u002BmTz7\u003dRw4Pd",
+];
+
+fn assert_no_part_of(text: &str, value: &str) {
+    for part in parts(value) {
+        assert!(!text.contains(part), "'{part}' of a value is in: {text}");
+    }
+}
+
+/// Every call of the two clients that sends `license`, answered by
+/// `transport`, as its error's two forms or everything its result shows.
+fn shown_by_every_call(license: &str, transport: &Arc<Scripted>) -> Vec<String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a current-thread runtime starts");
+    let endpoint = "https://cloud.example.test/api/v4/";
+    let client = DidClient::builder(NOT_A_KEY)
+        .license_key(license)
+        .endpoint(endpoint)
+        .http_client(transport.clone())
+        .build()
+        .expect("the client builds");
+    let human = HumanConfidenceClient::builder(license)
+        .endpoint(endpoint)
+        .http_client(transport.clone())
+        .build()
+        .expect("the client builds");
+    let encoded = a_51did();
+    let mut shown = vec![format!("{client:?} {human:?}")];
+    runtime.block_on(async {
+        match client.redeem_encoded(&encoded, "sealed", None).await {
+            Ok(result) => shown.push(format!("{result:?} {}", result.body())),
+            Err(error) => shown.push(format!("{error} {error:?}")),
+        }
+        match client.verify_encoded_detailed(&encoded).await {
+            Ok(answer) => shown.push(format!("{answer:?} {}", answer.body())),
+            Err(error) => shown.push(format!("{error} {error:?}")),
+        }
+        match human.redeem("sealed", None).await {
+            Ok(result) => shown.push(format!("{result:?} {}", result.body())),
+            Err(error) => shown.push(format!("{error} {error:?}")),
+        }
+        match client.public_keys().await {
+            Ok(keys) => shown.push(format!("{keys:?}")),
+            Err(error) => shown.push(format!("{error} {error:?}")),
+        }
+    });
+    shown
+}
+
+/// The License Key is matched whichever of its characters are escaped, in a body
+/// with an errors list and in one without.
+#[test]
+fn a_license_key_with_escaped_characters_is_left_out_of_an_error() {
+    for written in WRITTEN {
+        for status in [400, 401, 500] {
+            for body in [
+                format!(r#"{{"message":"Refused {written}."}}"#),
+                format!(r#"{{"errors":["Refused {written}."]}}"#),
+                format!("<p>Refused {written}.</p>"),
+            ] {
+                let transport = Scripted::answering(status, body);
+                for text in shown_by_every_call(SYMBOLS, &transport).iter().skip(1) {
+                    assert!(text.contains("Refused (hidden)."), "{text}");
+                    assert_no_part_of(text, SYMBOLS);
+                }
+            }
+        }
+    }
+}
+
+/// The License Key is left out of each value, name, reason, and raw body of an
+/// answer that worked.
+#[test]
+fn the_license_key_is_left_out_of_a_result() {
+    for written in WRITTEN {
+        for status in [200, 503] {
+            let transport = Scripted::answering(
+                status,
+                format!(
+                    r#"{{"valid":true,"status":"{written}","context":"{written}",
+                        "factors":{{"{written}":"verified"}},
+                        "humanConfidenceNullReason":"Not with {written}."}}"#
+                ),
+            );
+            let shown = shown_by_every_call(SYMBOLS, &transport);
+            assert!(shown[1].contains(r#""factors":{"(hidden)":"verified"}"#));
+            for text in shown {
+                assert_no_part_of(&text, SYMBOLS);
+            }
+        }
+    }
+}
+
+/// A 400 that says the 51Did is not valid is an answer too.
+#[test]
+fn the_license_key_is_left_out_of_an_invalid_answer() {
+    let transport = Scripted::answering(400, format!(r#"{{"valid":false,"a":"{}"}}"#, WRITTEN[1]));
+    let shown = shown_by_every_call(SYMBOLS, &transport);
+    assert!(
+        shown[2].contains(r#"{"valid":false,"a":"(hidden)"}"#),
+        "{}",
+        shown[2]
+    );
+}
+
+/// A License Key of digits alone, written as a number.
+#[test]
+fn a_license_key_written_as_a_number_is_hidden() {
+    let key = "918273645546372819019";
+    for (status, body) in [
+        (
+            200,
+            format!(r#"{{"valid":true,"status":"success","account":{key}}}"#),
+        ),
+        (400, format!(r#"{{"errors":[{key},"refused"]}}"#)),
+        (500, format!(r#"{{"account":{key}}}"#)),
+    ] {
+        let transport = Scripted::answering(status, body);
+        for text in shown_by_every_call(key, &transport) {
+            assert_no_part_of(&text, key);
+        }
+    }
+}
+
+/// The error of each client's redeem call that sends `sealed`, with
+/// `transport` answering it.
+fn redeem_errors(license: &str, transport: &Arc<Scripted>, sealed: &str) -> [String; 2] {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a current-thread runtime starts");
+    let endpoint = "https://cloud.example.test/api/v4/";
+    let client = DidClient::builder(NOT_A_KEY)
+        .license_key(license)
+        .endpoint(endpoint)
+        .http_client(transport.clone())
+        .build()
+        .expect("the client builds");
+    let human = HumanConfidenceClient::builder(license)
+        .endpoint(endpoint)
+        .http_client(transport.clone())
+        .build()
+        .expect("the client builds");
+    let redeemed = runtime.block_on(client.redeem_encoded(&a_51did(), sealed, None));
+    let confirmed = runtime.block_on(human.redeem(sealed, None));
+    [
+        redeemed.expect_err("the call is refused").to_string(),
+        confirmed.expect_err("the call is refused").to_string(),
+    ]
+}
+
+/// The License Key alone is hidden for every sealed result that overlaps it.
+#[test]
+fn the_error_is_the_same_for_every_sealed_result_that_overlaps_the_license_key() {
+    for (status, body) in [
+        (
+            400,
+            format!(r#"{{"errors":["The key is {LICENCE} here"]}}"#),
+        ),
+        (500, format!(r#"{{"message":"The key is {LICENCE} here"}}"#)),
+    ] {
+        let transport = Scripted::answering(status, body);
+        for count in 1..=LICENCE.len() {
+            let letters = "z".repeat(count);
+            for sealed in [
+                format!("The key is {}", &LICENCE[..count]),
+                format!("The key is {letters}"),
+                format!("{} here", &LICENCE[LICENCE.len() - count..]),
+                format!("{letters} here"),
+            ] {
+                for text in redeem_errors(LICENCE, &transport, &sealed) {
+                    assert_no_part_of(&text, LICENCE);
+                    assert!(text.contains("The key is (hidden) here"), "{text}");
+                }
+            }
+        }
+    }
+}
+
+/// What is written in place of the License Key is not searched for the
+/// sealed result.
+#[test]
+fn a_sealed_result_that_is_a_piece_of_the_placeholder_is_not_found_in_it() {
+    for transport in [
+        Scripted::answering(400, format!(r#"{{"errors":["Refused {LICENCE}."]}}"#)),
+        Scripted::answering(500, format!(r#"{{"message":"Refused {LICENCE}."}}"#)),
+        Scripted::failing(format!("Refused {LICENCE}.")),
+    ] {
+        // The last two reach past what is written, and are not in the answer.
+        for sealed in ["hidden", "(hidden)", "(hid", "dd", "n).", "d (hid"] {
+            for text in redeem_errors(LICENCE, &transport, sealed) {
+                assert_no_part_of(&text, LICENCE);
+                assert!(text.contains("Refused (hidden)."), "{text}");
+            }
+        }
+    }
+}
+
+/// A short sealed result is left out of the message, and changes nothing else of
+/// the error.
+#[test]
+fn a_short_sealed_result_changes_only_the_message() {
+    for (sealed, message) in [("5", "no route (hidden)0"), ("r", "no (hidden)oute 50")] {
+        let transport = Scripted::failing(format!("no route 50 for {LICENCE}"));
+        for text in redeem_errors(LICENCE, &transport, sealed) {
+            let rest = if sealed == "r" { "fo(hidden)" } else { "for" };
+            assert_eq!(text, format!("transport: {message} {rest} (hidden)"));
+        }
+        let transport = Scripted::answering(500, "busy".to_owned());
+        for text in redeem_errors(LICENCE, &transport, sealed) {
+            assert!(
+                text.contains("redeem endpoint answered 500: busy"),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// The message is the same whatever follows a masked key, for every sealed
+/// result.
+#[test]
+fn a_masked_license_key_is_hidden_whatever_characters_follow_it() {
+    for shown in ["w4Pd", "w4Pe", "zzzz"] {
+        let transport = Scripted::failing(format!("no route for x************{shown}, sorry"));
+        for sealed in ["w4Pd", "x************w4Pd", "none"] {
+            for text in redeem_errors(LICENCE, &transport, sealed) {
+                assert_eq!(text, "transport: no route for x(hidden), sorry");
+            }
+        }
+    }
+}
+
+/// The key is left out of the error of a failed request in every form, one
+/// already masked included.
+#[test]
+fn every_form_of_a_license_key_is_left_out_of_a_failed_request() {
+    let masked = fodid_client::redact::mask(SYMBOLS);
+    for written in WRITTEN.into_iter().chain([masked.as_str()]) {
+        let transport = Scripted::failing(format!("no route for license={written}"));
+        for text in shown_by_every_call(SYMBOLS, &transport).iter().skip(1) {
+            assert!(text.contains("no route for license=(hidden)"), "{text}");
+            assert_no_part_of(text, SYMBOLS);
+        }
+    }
+    let transport = Scripted::failing("connection refused".to_owned());
+    for text in shown_by_every_call(SYMBOLS, &transport).iter().skip(1) {
+        assert!(text.starts_with("transport: connection refused"), "{text}");
+    }
+}
+
+#[test]
+fn the_debug_form_of_a_request_leaves_out_its_values() {
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let request = DidHttpRequest {
+        method: HttpMethod::Post,
+        url: format!("https://cloud.example.test/api/v4/id/verify/{NOT_A_KEY}"),
+        form: vec![
+            pair("license", LICENCE),
+            pair("sealedResult", SEALED_RESULT),
+            pair("transaction", TRANSACTION),
+            pair("51did", "the-51did"),
+        ],
+        user_agent: "agent".to_owned(),
+        headers: vec![pair("X-51D-License-Key", LICENCE)],
+    };
+    for text in [format!("{request:?}"), format!("{request:#?}")] {
+        assert_none_of_the_three(&text, "a request");
+        assert!(!text.contains(NOT_A_KEY), "{text}");
+        assert!(text.contains("the-51did") && text.contains("X-51D-License-Key"));
+    }
+}
+
+#[test]
+fn an_answer_without_the_license_key_keeps_every_byte() {
+    let body = r#"{ "valid" : true, "status":"succe\u0073s", "n":1.50, "big":918273645546372819019,
+        "path":"a\/b", "part":"Lk9/QxV2" }"#;
+    let transport = Scripted::answering(200, body.to_owned());
+    let shown = shown_by_every_call(SYMBOLS, &transport);
+    for text in &shown[1..4] {
+        assert!(text.ends_with(body), "{text}");
     }
 }
 

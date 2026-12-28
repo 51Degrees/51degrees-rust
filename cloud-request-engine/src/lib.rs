@@ -197,8 +197,15 @@
 //! the sealed result is not sent and the Properties are `Medium` and no
 //! source. Every read gives the same Properties and makes no request, such
 //! a request is neither stored in nor served from the response cache, and
-//! the sealed result, the transaction and the License Key are never logged
-//! and are masked in every error message and warning.
+//! the sealed result, the transaction, and the License Key are left out of
+//! every error message and warning of the engine, and out of every entry the
+//! pipeline logs about an error or a warning of any element, the error that
+//! processing returns, and the messages the JSON builder writes. A match of the
+//! sealed result or the transaction that overlaps the License Key, or a run
+//! of 12 or more `*`, isn't left out, and the License Key or the run is. With
+//! several engines in a pipeline, the License Keys of all of them are found
+//! first, with the value of any `license` parameter in the text. The data key
+//! that names the element in an entry or an error is written as it is.
 //!
 //! On a page, naming `HumanConfidence` makes the client script run the
 //! 51Degrees browser tests and send their answers with one more request, so
@@ -315,6 +322,7 @@ mod derived;
 mod engine;
 mod http;
 mod human_confidence;
+mod json;
 mod properties;
 mod recovery;
 mod response;

@@ -60,6 +60,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -424,17 +425,41 @@ impl FlowData {
             panic!(
                 "An error cannot be added to a flow data that has finished \
                  processing: {}",
-                error.source
+                self.written_error(&error.source)
             );
         }
         if should_log {
             log::error!(
                 "An error occurred in element '{}': {}",
                 error.element_data_key,
-                error.source
+                self.written_error(&error.source)
             );
         }
         self.errors.push(error);
+    }
+
+    /// A copy of the error of any element, of the same kind, with each text it
+    /// holds as [`FlowData::error_log_text`] gives it. Its display is what the
+    /// pipeline logs, and its [`Error::message`] is what the JSON builder
+    /// writes. A number, a reason and the data key each error of an aggregate
+    /// is recorded under are copied as they are.
+    pub fn written_error(&self, error: &Error) -> Error {
+        error.with_texts(&|text| self.error_log_text(&text))
+    }
+
+    /// A text about the request, such as a warning, as the elements of the
+    /// pipeline let it be written. For an error, use
+    /// [`FlowData::written_error`]. See [`FlowElement::error_log_text`].
+    pub fn error_log_text(&self, error: &impl std::fmt::Display) -> String {
+        self.pipeline()
+            .flow_elements()
+            .iter()
+            .fold(error.to_string(), |text, element| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    element.error_log_text(text.clone(), self)
+                }))
+                .unwrap_or(text)
+            })
     }
 
     /// Record a message for the caller about something that was wrong with the
@@ -454,14 +479,19 @@ impl FlowData {
         if self.finished {
             panic!(
                 "A warning cannot be added to a flow data that has finished \
-                 processing: {message}"
+                 processing: {}",
+                self.error_log_text(&message)
             );
         }
         match element {
             Some(element) => {
-                log::warn!("{message} (from {})", short_type_name(element.type_name()))
+                log::warn!(
+                    "{} (from {})",
+                    self.error_log_text(&message),
+                    short_type_name(element.type_name())
+                )
             }
-            None => log::warn!("{message}"),
+            None => log::warn!("{}", self.error_log_text(&message)),
         }
         let element_data_key = element.map(|element| element.data_key().to_owned());
         self.warnings

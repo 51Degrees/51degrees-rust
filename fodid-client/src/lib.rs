@@ -189,6 +189,7 @@ mod client;
 mod error;
 mod http;
 mod human_confidence;
+mod json;
 mod key;
 mod outcome;
 pub mod redact;

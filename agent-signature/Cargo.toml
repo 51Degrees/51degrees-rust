@@ -67,6 +67,8 @@ fiftyone-agent-signature-test-helpers = { path = "test-helpers" }
 # is a crawler's and gets HumanConfidence Low.
 fiftyone-device-detection-shared = { path = "../device-detection-shared" }
 fiftyone-derived-properties = { path = "../derived-properties" }
+# The cloud request engine, to show what the log entries leave out beside it.
+fiftyone-cloud-request-engine = { path = "../cloud-request-engine" }
 
 [package.metadata.docs.rs]
 all-features = true

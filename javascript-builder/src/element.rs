@@ -414,18 +414,19 @@ impl JavaScriptBuilderElement {
     /// The callback URL, or `None` when a part is missing or the URL is not
     /// valid. A URL that is not valid is logged at error level the first time
     /// only, with anything in the host value before its last `@` replaced by
-    /// `***`.
-    fn build_url(&self, protocol: &str, host: &str) -> Option<String> {
+    /// `***`, as [`FlowData::error_log_text`] gives it.
+    fn build_url(&self, data: &FlowData, protocol: &str, host: &str) -> Option<String> {
         match callback_url(protocol, host, &self.endpoint) {
             CallbackUrl::Valid(url) => Some(url),
             CallbackUrl::Missing => None,
             CallbackUrl::Invalid(url) => {
                 if !self.invalid_url_logged.swap(true, Ordering::Relaxed) {
-                    log::error!(
+                    let message = format!(
                         "The generated URL {url:?} is not valid, so the JavaScript has no \
                          callback URL. Check the JavaScript builder's protocol, host and \
                          endpoint, and the protocol and host evidence. This is reported once."
                     );
+                    log::error!("{}", data.error_log_text(&message));
                 }
                 None
             }
@@ -496,7 +497,7 @@ impl JavaScriptBuilderElement {
         let session_id = steps.get_session_id(&context);
         let sequence = steps.get_sequence(&context);
 
-        let url = self.build_url(&protocol, &host);
+        let url = self.build_url(data, &protocol, &host);
         let update_enabled = url.as_ref().is_some_and(|u| !u.is_empty());
 
         let has_delayed_properties = json_object.contains(DELAY_EXECUTION_MARKER);
@@ -528,11 +529,12 @@ impl JavaScriptBuilderElement {
             }
         };
         if !outcome.errors.is_empty() && !self.minify_error_logged.swap(true, Ordering::Relaxed) {
-            log::error!(
+            let message = format!(
                 "Errors occurred when minifying the JavaScript, so it is served unminified. \
                  This is reported once. {}",
                 outcome.errors.join(" ")
             );
+            log::error!("{}", data.error_log_text(&message));
         }
 
         outcome.content

@@ -52,6 +52,7 @@ use fiftyone_pipeline_engines::{
 };
 
 use crate::aspect::{aspect_response, aspect_values, AspectResponse, AspectValue};
+use crate::engine::sealed_error_log_text;
 use crate::human_confidence::{has_request_engine, human_confidence, SealedHumanConfidence};
 use crate::CloudRequestEngine;
 
@@ -504,6 +505,17 @@ impl FlowElement for DerivedCloudEngine {
     fn properties_loaded(&self) -> bool {
         self.ensure_metadata();
         self.has_loaded_properties()
+    }
+
+    /// The text without any sealed result or transaction in the evidence,
+    /// where the pipeline has no cloud request engine. One that is there
+    /// gives the text itself, finding the License Key first.
+    fn error_log_text(&self, text: String, data: &FlowData) -> String {
+        if has_request_engine(data) {
+            text
+        } else {
+            sealed_error_log_text(&text, data)
+        }
     }
 }
 

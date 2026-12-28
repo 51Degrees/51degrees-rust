@@ -265,24 +265,27 @@ pub fn get_javascript_properties<S: JsonBuilderSteps + ?Sized>(
 ///
 /// Each error is written as its message alone, without the words naming
 /// its kind, as .NET and Java write it (see
-/// [`fiftyone_pipeline_core::Error::message`]).
+/// [`fiftyone_pipeline_core::Error::message`]), as
+/// [`fiftyone_pipeline_core::FlowData::written_error`] gives it. The errors
+/// in the flow data stay as they are.
 pub fn add_errors<S: JsonBuilderSteps + ?Sized>(
     _steps: &S,
     context: &JsonBuilderContext<'_>,
     all_properties: &mut JsonObject,
 ) {
-    let errors: Vec<JsonValue> = context
-        .data()
+    let data = context.data();
+    let errors: Vec<JsonValue> = data
         .errors()
         .iter()
-        .map(|error| JsonValue::String(error.source.message().into_owned()))
+        .map(|error| JsonValue::String(data.written_error(&error.source).message().into_owned()))
         .collect();
     if !errors.is_empty() {
         all_properties.insert(ERRORS_KEY, JsonValue::Array(errors));
     }
 }
 
-/// The default of [`JsonBuilderSteps::add_warnings`].
+/// The default of [`JsonBuilderSteps::add_warnings`]. Each warning is written
+/// as [`fiftyone_pipeline_core::FlowData::error_log_text`] gives it.
 pub fn add_warnings<S: JsonBuilderSteps + ?Sized>(
     _steps: &S,
     context: &JsonBuilderContext<'_>,
@@ -305,7 +308,7 @@ pub fn add_warnings<S: JsonBuilderSteps + ?Sized>(
     messages.extend(
         warnings
             .iter()
-            .map(|warning| JsonValue::String(warning.message.clone())),
+            .map(|warning| JsonValue::String(context.data().error_log_text(&warning.message))),
     );
     all_properties.insert(WARNINGS_KEY, JsonValue::Array(messages));
 }

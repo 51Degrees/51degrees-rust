@@ -34,7 +34,10 @@ use fiftyone_cloud_request_engine::{
 };
 use fiftyone_javascript_builder::{JavaScriptBuilderElement, JAVASCRIPT_BUILDER_DATA_KEY};
 use fiftyone_json_builder::JsonBuilderElement;
-use fiftyone_pipeline_core::{Evidence, Pipeline};
+use fiftyone_pipeline_core::{
+    Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
+    PropertyMetaData,
+};
 
 struct CapturingLogger {
     entries: Mutex<Vec<(ThreadId, log::Level, String)>>,
@@ -561,4 +564,64 @@ fn the_reference_form_logs_a_warning_when_the_products_are_not_known() {
     let from = mark();
     let _ = JavaScriptBuilderElement::builder().set_shared_cloud_request_engine(Arc::new(engine));
     assert_eq!(records_since(from), Vec::new());
+}
+
+/// An element that leaves a value of its own out of what is logged.
+struct HidingElement(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for HidingElement {
+    fn process(&self, _data: &mut FlowData) -> fiftyone_pipeline_core::Result<()> {
+        Ok(())
+    }
+    fn data_key(&self) -> &str {
+        "hiding"
+    }
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+    fn error_log_text(&self, text: String, _data: &FlowData) -> String {
+        text.replace("PRIVATE", "-").replace("minifying", "-")
+    }
+}
+
+/// What the builder logs about a request is as the pipeline's elements let it
+/// be written.
+#[test]
+fn a_record_about_a_request_is_as_the_elements_let_it_be() {
+    let hiding = |element: JavaScriptBuilderElement| {
+        Pipeline::builder()
+            .add_element(Arc::new(
+                fiftyone_pipeline_engines_fiftyone::SequenceElement::new(),
+            ))
+            .add_element(Arc::new(JsonBuilderElement::new()))
+            .add_element(Arc::new(element))
+            .add_element(Arc::new(HidingElement(
+                EvidenceKeyFilterWhitelist::default(),
+            )))
+            .build()
+            .expect("pipeline builds")
+    };
+    let builder = JavaScriptBuilderElement::builder().set_minify(false);
+    let (_, records) = request(
+        &hiding(builder.build()),
+        &[("header.host", "exa PRIVATE.com")],
+    );
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert!(records[0].1.contains("https://exa -.com/"), "{records:?}");
+
+    if cfg!(feature = "minify") {
+        let builder = JavaScriptBuilderElement::builder()
+            .set_minify(true)
+            .set_template("var broken = ;")
+            .expect("the template parses");
+        let (_, records) = request(&hiding(builder.build()), &[("header.host", "example.com")]);
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(
+            records[0].1.starts_with("Errors occurred when - the"),
+            "{records:?}"
+        );
+    }
 }
