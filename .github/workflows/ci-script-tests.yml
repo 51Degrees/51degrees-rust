@@ -1,0 +1,51 @@
+name: CI script tests
+
+# Runs the Pester tests of the scripts in ci on Linux and Windows, on pull
+# requests and on pushes to main and rc. Release Plan also runs them, with
+# macOS, on its pull requests. The release scripts find common-ci's main
+# beside this repository, and ci/set-crate-versions.ps1 reads the crate
+# manifests with cargo metadata, which compiles nothing.
+on:
+  pull_request:
+    paths:
+      - 'ci/**'
+      - '.github/workflows/ci-script-tests.yml'
+  push:
+    branches:
+      - main
+      - rc
+    paths:
+      - 'ci/**'
+      - '.github/workflows/ci-script-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci-script-tests:
+    name: Test the CI scripts on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout common-ci
+        uses: actions/checkout@v7
+        with:
+          repository: 51Degrees/common-ci
+          ref: main
+          path: common-ci
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run the tests
+        shell: pwsh
+        run: Invoke-Pester -Path ./ci -CI -Output Detailed

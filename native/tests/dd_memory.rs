@@ -293,7 +293,10 @@ fn every_entry_point_leaves_no_native_memory_allocated() {
         let opened = dd::Manager::open(path.with_extension("missing"), PerformanceProfile::Default);
         assert!(opened.is_err(), "a missing file does not load");
     });
-    let not_data = std::env::temp_dir().join("fiftyone-native-dd-not-a-data-file.hash");
+    let not_data = std::env::temp_dir().join(format!(
+        "fiftyone-native-dd-not-a-data-file-{}.hash",
+        std::process::id()
+    ));
     std::fs::write(&not_data, vec![7u8; 64 * 1024]).expect("a temporary file");
     for profile in [PerformanceProfile::InMemory, PerformanceProfile::LowMemory] {
         leaks.measure(

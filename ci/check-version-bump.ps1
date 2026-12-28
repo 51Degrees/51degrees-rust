@@ -31,7 +31,12 @@ The directory the repository is checked out into, whose tags are each crate's
 release history.
 
 .PARAMETER PlanFile
-The plan ci/get-release-plan.ps1 wrote.
+The plan ci/get-release-plan.ps1 wrote. Without it the plan is worked out
+here, as common-ci's publish runs this before anything is planned.
+
+.PARAMETER Version
+common-ci's one version for the run, which it passes to every repository's
+check. Each crate here has its own, from the plan, so it is not used.
 
 .PARAMETER Registry
 Each crate's record as crates.io's API gives it, by name, in place of asking
@@ -39,7 +44,8 @@ crates.io. A crate it does not name is one crates.io does not have. For tests.
 #>
 param (
     [Parameter(Mandatory)][string]$RepoName,
-    [Parameter(Mandatory)][string]$PlanFile,
+    [string]$PlanFile,
+    [string]$Version,
     [hashtable]$Registry
 )
 $ErrorActionPreference = "Stop"
@@ -47,7 +53,18 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'crates-io.ps1')
 
 $check = Join-Path $CommonCiRoot 'steps' 'check-version-bump.ps1'
-$plan = Read-ReleasePlan $PlanFile
+if ($PlanFile) {
+    $plan = Read-ReleasePlan $PlanFile
+} else {
+    # A file of its own, so two runs on one machine cannot share it.
+    $planFile = Join-Path ([IO.Path]::GetTempPath()) "release-plan-$([Guid]::NewGuid()).json"
+    try {
+        $null = & (Join-Path $PSScriptRoot 'get-release-plan.ps1') -RepoPath (Resolve-Path $RepoName).Path -OutFile $planFile
+        $plan = Read-ReleasePlan $planFile
+    } finally {
+        Remove-Item -LiteralPath $planFile -ErrorAction SilentlyContinue
+    }
+}
 if ($plan.Releases.Count -eq 0) {
     Write-Output "The plan releases no crate, so there is no version to check."
     exit 0

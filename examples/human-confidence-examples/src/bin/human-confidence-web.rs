@@ -93,6 +93,7 @@ async fn main() -> anyhow::Result<()> {
         license_key,
         api: api.clone(),
         human_confidence,
+        log: None,
     });
     // Every interface, not only loopback, so the page can be opened from a
     // second device on the same network.

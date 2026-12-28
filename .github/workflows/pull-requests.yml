@@ -1,0 +1,39 @@
+name: Pull Requests
+
+# Builds and tests pull requests into rc through common-ci's shared workflow,
+# as the Nightly Pipeline does each night, run by hand. pull-request.yml still
+# builds each pull request and each push to main as it happens.
+on:
+  workflow_dispatch:
+    inputs:
+      dryrun:
+        type: boolean
+        default: false
+      common-ci-ref:
+        type: string
+        default: ''
+      prs:
+        description: 'Comma-separated pull request numbers to build, drafts included (default: every non-draft pull request into rc)'
+        type: string
+        default: ''
+
+jobs:
+  PullRequests:
+    name: Pull Requests
+    uses: 51Degrees/common-ci/.github/workflows/nightly-pull-requests.yml@main
+    with:
+      repo-name: ${{ github.event.repository.name }}
+      org-name: ${{ github.event.repository.owner.login }}
+      dryrun: ${{ inputs.dryrun || false }}
+      common-ci-ref: ${{ inputs.common-ci-ref || '' }}
+      prs: ${{ inputs.prs }}
+      cache-assets: true
+      skip-compare-performance: true
+      # The native sources are compiled from scratch on every platform,
+      # because there is no cargo cache here, so allow longer than the
+      # two hour default before a build is called hung.
+      build-test-timeout-minutes: 180
+      # One configuration that fails does not cancel the others.
+      fail-fast: false
+      build-without-pull-requests: false
+    secrets: inherit

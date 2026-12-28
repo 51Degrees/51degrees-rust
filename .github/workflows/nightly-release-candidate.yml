@@ -1,38 +1,27 @@
 name: Nightly Release Candidate
 
-# Builds and tests rc, the next release, every night, with the Pull Request
-# workflow, which is this repository's full build. A run started by hand
-# builds every member on every platform, macOS included. This starts one on
-# rc and waits for it, so this workflow's result is that build's result.
-# Nothing is published.
+# Builds rc, the next release, packages its crates, and tests the examples
+# against those packages on every entry in ci/options.json, every night,
+# through common-ci's shared workflow. Nothing is published. See common-ci
+# .github/workflows/nightly-release-candidate.yml.
 on:
   workflow_dispatch:
+    inputs:
+      common-ci-ref:
+        type: string
+        default: ''
   schedule:
     - cron: '25 19 * * *'
-
-permissions:
-  actions: write
-  contents: read
 
 jobs:
   ReleaseCandidate:
     name: Nightly Release Candidate
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
-    steps:
-      - name: Build and test rc
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          # gh prints the URL of the run it starts, which ends in its id.
-          # Read from both streams, as gh's versions differ in which it uses.
-          $url = gh workflow run pull-request.yml --ref rc -f macos=true 2>&1 |
-            ForEach-Object { "$_" } | Select-String -Pattern '/actions/runs/(\d+)' | Select-Object -Last 1
-          if (-not $url) { throw 'gh did not give the Pull Request run it started on rc' }
-          $id = $url.Matches[0].Groups[1].Value
-          Write-Output "Pull Request run on rc: $env:GITHUB_SERVER_URL/$env:GH_REPO/actions/runs/$id"
-          gh run watch $id --interval 60 --exit-status
+    uses: 51Degrees/common-ci/.github/workflows/nightly-release-candidate.yml@main
+    with:
+      repo-name: ${{ github.event.repository.name }}
+      org-name: ${{ github.event.repository.owner.login }}
+      common-ci-ref: ${{ inputs.common-ci-ref || '' }}
+      # Each entry restores the data files the tests read from common-ci's one
+      # shared copy, through ci/fetch-assets.ps1, rather than downloading them.
+      cache-assets: true
+    secrets: inherit

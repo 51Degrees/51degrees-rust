@@ -30,7 +30,10 @@ use fiftyone_javascript_builder::{
     JAVASCRIPT_BUILDER_DATA_KEY,
 };
 use fiftyone_json_builder::JsonBuilderElement;
-use fiftyone_pipeline_core::{Error, Evidence, Pipeline};
+use fiftyone_pipeline_core::{
+    Error, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
+    Pipeline, PropertyMetaData, Result,
+};
 use fiftyone_pipeline_engines_fiftyone::SequenceElement;
 
 /// A statement found only inside the user prompt section of the template.
@@ -46,14 +49,35 @@ const EVIDENCE: &[(&str, &str)] = &[
     ("query.sequence", "3"),
 ];
 
-/// Run a pipeline of the Sequence element, the JSON builder and the
-/// JavaScript builder, built by `configure` with minification off, and
-/// return the script.
+/// Accepts `query.x`, so that the script's parameters carry it.
+struct AcceptsX(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for AcceptsX {
+    fn process(&self, _data: &mut FlowData) -> Result<()> {
+        Ok(())
+    }
+    fn data_key(&self) -> &str {
+        "accepts-x"
+    }
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+}
+
+/// Run a pipeline of an element that accepts `query.x`, the Sequence element,
+/// the JSON builder and the JavaScript builder, built by `configure` with
+/// minification off, and return the script.
 fn script(
     configure: impl FnOnce(JavaScriptBuilderElementBuilder) -> JavaScriptBuilderElementBuilder,
 ) -> String {
     let element = configure(JavaScriptBuilderElement::builder().set_minify(false)).build();
     let pipeline = Pipeline::builder()
+        .add_element(Arc::new(AcceptsX(EvidenceKeyFilterWhitelist::new([
+            "query.x",
+        ]))))
         .add_element(Arc::new(SequenceElement::new()))
         .add_element(Arc::new(JsonBuilderElement::new()))
         .add_element(Arc::new(element))

@@ -90,6 +90,27 @@ fn assert_no_part(text: &str, secret: &str) {
     }
 }
 
+/// A null reason in the body leaves out what the call sent, and everything
+/// else in the body stays as it came.
+#[tokio::test]
+async fn a_null_reason_in_the_body_leaves_out_what_the_call_sent() {
+    let answer = |shown: [&str; 3]| {
+        format!(
+            r#"{{"status":"expired","other":"{SEALED}","humanConfidenceNullReason":"Not with {}, {}, or {}."}}"#,
+            shown[0], shown[1], shown[2]
+        )
+    };
+    let sent = answer([SEALED, TRANSACTION, LICENSE_KEY]);
+    for status in [200, 503] {
+        let cloud = StandIn::answering(status, &sent, &[]);
+        let result = client(&cloud.base)
+            .redeem(SEALED, Some(TRANSACTION))
+            .await
+            .expect("the redemption answers");
+        assert_eq!(result.body(), answer(["(hidden)"; 3]), "{status}");
+    }
+}
+
 #[tokio::test]
 async fn one_post_to_hc_redeem_carries_every_input_in_the_body() {
     let cloud = StandIn::answering(
@@ -212,6 +233,21 @@ async fn any_other_status_is_an_error_holding_no_secret() {
             }
         }
         assert_eq!(cloud.received().len(), 1, "{status}: never repeated");
+    }
+}
+
+#[tokio::test]
+async fn each_part_of_a_license_key_setting_is_hidden_in_an_error() {
+    for status in [400, 500] {
+        let cloud = StandIn::answering(status, r#"{"errors":["Refused secondkey2."]}"#, &[]);
+        let error = HumanConfidenceClient::builder("FIRSTKEY1|SECONDKEY2")
+            .endpoint(&cloud.base)
+            .build()
+            .expect("the client builds")
+            .redeem(SEALED, Some(TRANSACTION))
+            .await
+            .expect_err("an error");
+        assert!(error.to_string().contains("Refused (hidden)."), "{error}");
     }
 }
 

@@ -26,6 +26,9 @@ use std::sync::Arc;
 
 use once_cell::sync::OnceCell;
 
+#[cfg(test)]
+use fiftyone_cloud_request_engine::aspect::aspect_portion;
+use fiftyone_cloud_request_engine::aspect::{aspect_response, AspectResponse};
 use fiftyone_cloud_request_engine::{CloudRequestEngine, LicensedProducts};
 use fiftyone_fodid_core::{
     default_aspect_property_metadata, default_property_metadata, FodIdDataBase, FodIdEngine,
@@ -39,9 +42,8 @@ use fiftyone_pipeline_engines::{
     default_missing_property_reason, AspectEngine, AspectPropertyMetaData, EngineDeployment,
     MissingPropertyResult,
 };
-use serde_json::Value;
 
-use crate::dto::map_fodid_object;
+use crate::dto::map_fodid_portion;
 
 /// The engine's name in log records and messages.
 const ENGINE_NAME: &str = "FodIdCloudEngine";
@@ -247,46 +249,27 @@ impl FodIdCloudEngine {
         }
     }
 
-    /// Read the upstream cloud JSON, slice out the `fodid` aspect and build the
-    /// element data from it, or `None` when the request engine left no
-    /// response.
+    /// Take the `fodid` portion of the cloud response through the shared
+    /// Cloud Aspect Engine processing in
+    /// [`fiftyone_cloud_request_engine::aspect`] and build the element data
+    /// from it, or `None` when the request engine left no response.
     ///
     /// Returns an [`Error::PipelineConfiguration`] when there is no cloud
     /// request data, which almost always means no [`CloudRequestEngine`] ran
-    /// before this engine.
+    /// before this engine. A response with no `fodid` portion gives empty
+    /// data and no error.
     fn build_data(&self, data: &FlowData) -> Result<Option<FodIdDataBase>> {
-        let cloud = data.get(CloudRequestEngine::DATA_KEY).ok_or_else(|| {
-            Error::configuration(
-                "No cloud request data is present. This is probably because there \
-                 is no 'CloudRequestEngine' before the 'FodIdCloudEngine' in the \
-                 pipeline. This engine cannot produce results until that is \
-                 corrected.",
-            )
-        })?;
-
-        // An empty or absent response means the request engine failed and has
-        // already recorded its own error.
-        match cloud.json_response() {
-            Some(json) if !json.is_empty() => self.parse_json(json).map(Some),
-            _ => Ok(None),
+        match aspect_response(data, FODID_ELEMENT_DATA_KEY, ENGINE_NAME)? {
+            AspectResponse::Portion(portion) => Ok(Some(map_fodid_portion(&portion))),
+            AspectResponse::NoResponse => Ok(None),
         }
     }
 
-    /// Parse a full cloud response body into the element data, slicing out the
-    /// `fodid` member. Split out from [`FodIdCloudEngine::build_data`] so it can
-    /// be unit tested without a live pipeline.
+    /// Build the element data from a whole cloud response body, as
+    /// [`FodIdCloudEngine::build_data`] does from a pipeline's response.
+    #[cfg(test)]
     fn parse_json(&self, json: &str) -> Result<FodIdDataBase> {
-        let root: Value = serde_json::from_str(json).map_err(|e| {
-            Error::configuration(format!("failed to parse the cloud JSON response: {e}"))
-        })?;
-
-        // The aspect lives under the `fodid` member. An absent or non-object
-        // member yields empty data rather than an error, so a response that
-        // simply carried no identifier still produces a valid (empty) result.
-        match root.get(FODID_ELEMENT_DATA_KEY) {
-            Some(fodid) => Ok(map_fodid_object(fodid)),
-            None => Ok(FodIdDataBase::new()),
-        }
+        aspect_portion(json, FODID_ELEMENT_DATA_KEY).map(|portion| map_fodid_portion(&portion))
     }
 }
 

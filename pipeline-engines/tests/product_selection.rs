@@ -162,8 +162,8 @@ impl Fixture {
         std::fs::write(&path, OLD_DATA).unwrap();
         let builder = DataFileConfiguration::builder(&path)
             .data_update_url(url)
-            // On, so the check polls the URL. Nothing registers the engine,
-            // so nothing polls in the background.
+            // Nothing registers the engine, so nothing polls in the
+            // background.
             .automatic_updates_enabled(true)
             .file_system_watcher_enabled(false);
         let data_file = Arc::new(AspectEngineDataFile::new(configure(builder).build()));
@@ -306,6 +306,8 @@ fn the_product_is_sent_as_the_300_spells_it() {
 fn a_304_to_the_second_request_needs_no_update() {
     let stand_in = not_newer(&PRODUCTS);
     let fixture = Fixture::new("not-modified", update_url(&stand_in), Some(TAC), |b| b);
+    fixture.engine.data_files()[0]
+        .set_data_published(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap());
 
     assert_eq!(fixture.check().unwrap(), AutoUpdateStatus::NotNeeded);
 

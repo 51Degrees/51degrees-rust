@@ -551,7 +551,7 @@ impl IpIntelligenceOnPremiseEngine {
         let loaded = self.loaded.load_full();
         let mut results = loaded.manager.create_results()?;
         let client_ip = results.process_client_ip_evidence(data.evidence())?;
-        let mut ip = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME);
+        let mut ip = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME).with_values_as_strings();
         ip.base_mut()
             .add_missing_property_source(Arc::clone(&loaded.missing));
         Ok(ip.with_reader(LookupReader {
@@ -1117,7 +1117,12 @@ fn populate_property(
         return Ok(());
     }
 
-    match results.read_property_by_index(index)? {
+    let (read, stored) = results.read_property_and_text_by_index(index)?;
+    // The string the data file stores, before it is parsed below.
+    if let Some(stored) = stored {
+        ip_data.set_stored_string(name, stored);
+    }
+    match read {
         PropertyRead::Absent => {
             let message = results.no_value_message_by_index(index)?;
             set_no_value(ip_data, name, declared, message);
@@ -2125,6 +2130,35 @@ mod tests {
             client_ip,
             loaded,
         }
+    }
+
+    /// Every property the data file holds has a typed accessor, so a
+    /// property added to the data file without its accessor fails here
+    /// rather than being readable only by name.
+    #[test]
+    fn each_property_of_the_data_file_has_a_typed_accessor() {
+        let Some(data_file) = ipi_data_file() else {
+            eprintln!("no usable IP-intelligence data file; skipping the typed accessors");
+            return;
+        };
+        let engine = IpIntelligenceOnPremiseEngine::builder(&data_file)
+            .auto_update(false)
+            .build()
+            .expect("the IP Intelligence data file should build an engine");
+        let reader = lookup_reader(&engine, "1.1.1.1");
+        let missing: Vec<&String> = reader
+            .property_names()
+            .iter()
+            .filter(|name| {
+                !TYPED_PROPERTY_NAMES
+                    .iter()
+                    .any(|typed| typed.to_lowercase() == **name)
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the data file's properties without a typed accessor in IpIntelligenceData: {missing:?}"
+        );
     }
 
     /// The reader resolves each typed accessor's position once, being the

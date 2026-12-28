@@ -162,10 +162,8 @@ fn minification_stays_within_its_budget() {
 
 /// The nightly performance workflow runs
 /// [`minification_stays_within_its_budget`] in release with the ignored tests,
-/// in a step after the upload of the night's figures and before the
-/// comparison, which switches the checkout to the images branch and removes
-/// every file from it. The comparison runs whatever this test's result, so a
-/// failure here costs none of the night's graphs.
+/// in a job of its own beside the one that calls common-ci, so its result and
+/// the night's graphs do not hold each other up.
 /// `ci/run-performance-tests.ps1`, whose failure stops the uploads, does not
 /// run it.
 #[test]
@@ -184,42 +182,36 @@ fn the_performance_run_runs_this_test() {
             && line.contains("--ignored")
     };
     let workflow = read(".github/workflows/nightly-performance.yml");
-    let steps: Vec<&str> = workflow
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with('#'))
+    // Each job's lines, by the job's name, from the jobs: key on.
+    let mut jobs: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut in_jobs = false;
+    for line in workflow.lines() {
+        if line == "jobs:" {
+            in_jobs = true;
+        } else if in_jobs
+            && line.len() > 2
+            && line.starts_with("  ")
+            && !line[2..].starts_with(' ')
+            && !line.trim_start().starts_with('#')
+        {
+            jobs.push((line.trim().trim_end_matches(':').to_string(), Vec::new()));
+        } else if let Some((_, lines)) = jobs.last_mut() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('#') {
+                lines.push(trimmed);
+            }
+        }
+    }
+    let running: Vec<&(String, Vec<&str>)> = jobs
+        .iter()
+        .filter(|(_, lines)| lines.iter().any(|line| runs_it(line)))
         .collect();
-    let test = steps.iter().position(|line| runs_it(line));
-    let first_upload = steps
-        .iter()
-        .position(|line| line.contains("actions/upload-artifact"));
-    let comparison = steps
-        .iter()
-        .position(|line| line.contains("compare-performance.ps1"));
     assert!(
-        matches!(
-            (first_upload, test, comparison),
-            (Some(upload), Some(test), Some(comparison))
-                if upload < test && test < comparison
-        ),
+        matches!(running.as_slice(), [(_, lines)]
+            if !lines.iter().any(|line| line.contains("uses: 51Degrees/common-ci/"))),
         "nightly-performance.yml runs `cargo test --release -p \
-         fiftyone-javascript-builder --test performance -- --ignored` after \
-         the upload of the night's figures and before the comparison"
-    );
-
-    let comparison_step = steps
-        .iter()
-        .position(|line| *line == "- name: Compare performance and render graphs");
-    let compares_whatever_the_test_did = comparison_step.is_some_and(|start| {
-        steps[start + 1..]
-            .iter()
-            .take_while(|line| !line.starts_with("- name:"))
-            .any(|line| line.starts_with("if:") && line.contains("!cancelled()"))
-    });
-    assert!(
-        compares_whatever_the_test_did,
-        "the comparison step in nightly-performance.yml runs whatever the \
-         minification test's result"
+         fiftyone-javascript-builder --test performance -- --ignored` in one \
+         job of its own, not in the job that calls common-ci"
     );
 
     let script = read("ci/run-performance-tests.ps1");
@@ -229,6 +221,6 @@ fn the_performance_run_runs_this_test() {
             .map(str::trim)
             .any(|line| !line.starts_with('#') && runs_it(line)),
         "ci/run-performance-tests.ps1 leaves the minification test to its own \
-         step"
+         job"
     );
 }
