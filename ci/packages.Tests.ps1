@@ -1015,7 +1015,15 @@ Describe 'ci/publish-planned-crates.ps1' {
         $registry = New-Registry
         $registry.Remove('fodid')
         $result = Invoke-Publish (Write-PublishPlan @('fodid')) $registry -DryRun
-        $result.Output | Should -BeLike '*git submodule update --init owid-rust*./ci/set-crate-versions.ps1*./ci/copy-owid-source.ps1*cargo publish -p fodid --allow-dirty*'
+        $result.Output | Should -BeLike '*git submodule update --init --recursive owid-rust*./ci/set-crate-versions.ps1*./ci/copy-owid-source.ps1*cargo publish -p fodid --allow-dirty*'
+    }
+
+    It 'checks out the submodule inside cxx that the translation crate copies its files from' {
+        $registry = New-Registry
+        $registry.Remove('fiftyone-ip-intelligence-translation')
+        $result = Invoke-Publish (Write-PublishPlan @('fiftyone-ip-intelligence-translation')) $registry -DryRun
+        $result.Output | Should -BeLike ('*git submodule update --init --recursive cxx*' +
+            './ci/copy-translations.ps1*cargo publish -p fiftyone-ip-intelligence-translation --allow-dirty*')
     }
 
     It 'refuses on a first attempt a planned version crates.io already has' {

@@ -146,7 +146,7 @@ $commands = @(
     "    git checkout --detach $head"
 )
 if ($submodules.Count -gt 0) {
-    $commands += "    git submodule update --init $($submodules -join ' ')"
+    $commands += "    git submodule update --init --recursive $($submodules -join ' ')"
 }
 $commands += @(
     # A file of the run's own, as people who share a computer can share its
