@@ -51,7 +51,7 @@ use std::ffi::{CStr, CString};
 use std::ops::Range;
 use std::os::raw::{c_char, c_int, c_long, c_void};
 use std::path::Path;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fiftyone_device_detection_sys as sys;
@@ -61,7 +61,7 @@ use crate::buffer::{with_c_str, with_value_string};
 use crate::evidence::with_native_evidence;
 use crate::held_memory::HeldMemory;
 use crate::kept::{Kept, NameIndexes};
-use crate::metadata::{metadata_read_failed, read_metadata_string, take_value_string};
+use crate::metadata::{metadata_read_failed, read_c_text, read_metadata_string, take_value_string};
 use crate::profile::PerformanceProfile;
 use crate::status::{status_name, status_to_result, take_message, NativeException, NativeStatus};
 
@@ -950,23 +950,6 @@ pub struct DataFileComponent {
     pub default_profile_id: u32,
 }
 
-/// The fields of a data file property that are not strings.
-struct PropertyFields {
-    value_type: u8,
-    available: u8,
-    required_index: c_int,
-    component_id: u8,
-    display_order: u8,
-    is_mandatory: u8,
-    is_list: u8,
-    is_obsolete: u8,
-    show: u8,
-    show_values: u8,
-    value_count: u32,
-    default_value_number: i32,
-    map_count: u32,
-}
-
 impl Manager {
     /// Every property the data file defines, in the data file's order. A
     /// property the data set was opened without is listed as unavailable.
@@ -974,14 +957,26 @@ impl Manager {
     /// A property that cannot be read is an error rather than left out, as
     /// the C++ code the other SDKs call raises one.
     pub fn data_file_properties(&self) -> Result<Vec<DataFileProperty>> {
-        // Safety: the manager is initialized for the lifetime of `self`.
-        let count = unsafe { sys::fiftyoneDegreesShimHashGetDataFilePropertyCount(self.as_ptr()) };
+        let Some(data_set) = HeldDataSet::of(self) else {
+            return Ok(Vec::new());
+        };
+        // Safety: the data set is held until `data_set` drops.
+        let count = unsafe { sys::fiftyoneDegreesHashGetPropertyCount(data_set.0) };
         (0..count)
             .map(|index| {
-                self.read_data_file_property(index)
+                self.read_data_file_property(&data_set, index)
                     .ok_or_else(|| metadata_read_failed(&format!("property {index}")))
             })
             .collect()
+    }
+
+    /// The number of properties the data file defines, or zero when the
+    /// manager holds no data set.
+    fn data_file_property_count(&self) -> u32 {
+        HeldDataSet::of(self).map_or(0, |data_set| {
+            // Safety: the data set is held until `data_set` drops.
+            unsafe { sys::fiftyoneDegreesHashGetPropertyCount(data_set.0) }
+        })
     }
 
     /// The components the data file defines, in the data file's order. A
@@ -1044,9 +1039,7 @@ impl Manager {
         property_index: u32,
         range: Range<u32>,
     ) -> Result<Vec<DataFileValue>> {
-        // Safety: the manager is initialized for the lifetime of `self`.
-        let count = unsafe { sys::fiftyoneDegreesShimHashGetDataFilePropertyCount(self.as_ptr()) };
-        if property_index >= count {
+        if property_index >= self.data_file_property_count() {
             return Ok(Vec::new());
         }
         self.read_values(property_index, range)
@@ -1071,9 +1064,7 @@ impl Manager {
         property_index: u32,
         name: &str,
     ) -> Result<Option<DataFileValue>> {
-        // Safety: the manager is initialized for the lifetime of `self`.
-        let count = unsafe { sys::fiftyoneDegreesShimHashGetDataFilePropertyCount(self.as_ptr()) };
-        if property_index >= count {
+        if property_index >= self.data_file_property_count() {
             return Ok(None);
         }
         // The C++ code searches with the text before the first null, where a
@@ -1128,102 +1119,202 @@ impl Manager {
         (read != 0).then_some(values)
     }
 
-    /// The fields of the data file property at `index` that are not strings,
-    /// or [`None`] when the index is out of range or the property, its name
-    /// or its default value cannot be read.
-    fn read_property_fields(&self, index: u32) -> Option<PropertyFields> {
-        let mut fields = PropertyFields {
-            value_type: 0,
-            available: 0,
-            required_index: -1,
-            component_id: 0,
-            display_order: 0,
-            is_mandatory: 0,
-            is_list: 0,
-            is_obsolete: 0,
-            show: 0,
-            show_values: 0,
-            value_count: 0,
-            default_value_number: -1,
-            map_count: 0,
-        };
-        // Safety: every output pointer is a writable field of `fields`.
+    /// The data file property at `index` in `data_set`, or [`None`] when the
+    /// index is out of range or any part of it cannot be read.
+    fn read_data_file_property(
+        &self,
+        data_set: &HeldDataSet,
+        index: u32,
+    ) -> Option<DataFileProperty> {
+        let data_set = data_set.0;
+        let mut value_type = 0u8;
+        let mut component_id = 0u8;
+        let mut display_order = 0u8;
+        let mut mandatory = false;
+        let mut list = false;
+        let mut obsolete = false;
+        let mut show = false;
+        let mut show_values = false;
+        let mut map_count = 0u32;
+        let mut available = false;
+        let mut required_index: c_int = -1;
+        let mut exception = sys::Exception::cleared();
+        // Safety: the data set is held by the caller, and every output
+        // pointer and the exception are writable locals.
         let read = unsafe {
-            sys::fiftyoneDegreesShimHashGetDataFileProperty(
-                self.as_ptr(),
+            sys::fiftyoneDegreesHashGetProperty(
+                data_set,
                 index,
-                &mut fields.value_type,
-                &mut fields.available,
-                &mut fields.required_index,
-                &mut fields.component_id,
-                &mut fields.display_order,
-                &mut fields.is_mandatory,
-                &mut fields.is_list,
-                &mut fields.is_obsolete,
-                &mut fields.show,
-                &mut fields.show_values,
-                &mut fields.value_count,
-                &mut fields.default_value_number,
-                &mut fields.map_count,
+                &mut value_type,
+                ptr::null_mut(),
+                &mut display_order,
+                &mut mandatory,
+                &mut list,
+                &mut obsolete,
+                &mut show,
+                &mut show_values,
+                &mut map_count,
+                &mut available,
+                &mut required_index,
+                &mut exception,
             )
         };
-        (read != 0).then_some(fields)
-    }
-
-    /// The data file property at `index`, or [`None`] when the index is out
-    /// of range or any part of it cannot be read.
-    fn read_data_file_property(&self, index: u32) -> Option<DataFileProperty> {
-        let fields = self.read_property_fields(index)?;
-        let string = |field| {
-            // Safety: the buffer is writable for the length given.
-            read_metadata_string(|buffer, length| unsafe {
-                sys::fiftyoneDegreesShimHashGetDataFilePropertyString(
-                    self.as_ptr(),
-                    index,
-                    field,
-                    buffer,
-                    length,
-                )
-            })
+        if !read || !exception.is_okay() {
+            return None;
+        }
+        // Safety: as above, and an output can be null.
+        let read = unsafe {
+            sys::fiftyoneDegreesHashGetProperty(
+                data_set,
+                index,
+                ptr::null_mut(),
+                &mut component_id,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut exception,
+            )
         };
-        let data_tiers = (0..fields.map_count)
+        if exception.status == sys::StatusCode::CollectionIndexOutOfRange {
+            // The data file names no component for the property.
+            component_id = 0;
+            exception = sys::Exception::cleared();
+        } else if !read || !exception.is_okay() {
+            return None;
+        }
+        let mut first_value_index = 0u32;
+        let mut value_count = 0u32;
+        let mut default_value_index: c_long = -1;
+        // Safety: as above.
+        let read = unsafe {
+            sys::fiftyoneDegreesHashGetPropertyValueIndexes(
+                data_set,
+                index,
+                &mut first_value_index,
+                &mut value_count,
+                ptr::null_mut(),
+                &mut exception,
+            )
+        };
+        if !read || !exception.is_okay() {
+            return None;
+        }
+        if value_count > 0 {
+            // Safety: as above.
+            let read = unsafe {
+                sys::fiftyoneDegreesHashGetPropertyValueIndexes(
+                    data_set,
+                    index,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut default_value_index,
+                    &mut exception,
+                )
+            };
+            if !read || !exception.is_okay() {
+                return None;
+            }
+        }
+        let text = |text| {
+            // Safety: the data set is held by the caller, and the buffer is
+            // writable for the length given. A text not in the buffer is
+            // freed with the library's own free.
+            unsafe {
+                read_c_text(
+                    |buffer, length| {
+                        let mut exception = sys::Exception::cleared();
+                        let written = sys::fiftyoneDegreesHashGetPropertyText(
+                            data_set,
+                            index,
+                            text,
+                            buffer,
+                            length,
+                            &mut exception,
+                        );
+                        (written, exception.is_okay())
+                    },
+                    |memory| sys::fiftyoneDegreesFree(memory),
+                )
+            }
+        };
+        let data_tiers = (0..map_count)
             .map(|map| {
-                // Safety: the buffer is writable for the length given.
-                read_metadata_string(|buffer, length| unsafe {
-                    sys::fiftyoneDegreesShimHashGetDataFilePropertyMap(
-                        self.as_ptr(),
-                        index,
-                        map,
-                        buffer,
-                        length,
+                // Safety: as for `text`.
+                unsafe {
+                    read_c_text(
+                        |buffer, length| {
+                            let mut exception = sys::Exception::cleared();
+                            let written = sys::fiftyoneDegreesHashGetPropertyMapText(
+                                data_set,
+                                index,
+                                map,
+                                buffer,
+                                length,
+                                &mut exception,
+                            );
+                            (written, exception.is_okay())
+                        },
+                        |memory| sys::fiftyoneDegreesFree(memory),
                     )
-                })
+                }
             })
             .collect::<Option<Vec<String>>>()?;
-        let default_value = match u32::try_from(fields.default_value_number) {
-            Ok(number) => Some(self.read_values(index, number..number + 1)?.pop()?),
-            Err(_) => None,
+        // The default value's place among the property's values.
+        let default_value = match u32::try_from(default_value_index)
+            .ok()
+            .and_then(|default| default.checked_sub(first_value_index))
+            .filter(|number| *number < value_count)
+        {
+            Some(number) => Some(self.read_values(index, number..number + 1)?.pop()?),
+            None => None,
         };
         Some(DataFileProperty {
             index,
-            name: string(sys::SHIM_PROPERTY_NAME)?,
-            value_type: data_file_value_type(fields.value_type, fields.is_list != 0),
-            available: fields.available != 0,
-            required_property_index: (fields.required_index >= 0).then_some(fields.required_index),
-            category: string(sys::SHIM_PROPERTY_CATEGORY)?,
-            description: string(sys::SHIM_PROPERTY_DESCRIPTION)?,
-            url: string(sys::SHIM_PROPERTY_URL)?,
-            component_id: fields.component_id,
-            display_order: fields.display_order,
-            mandatory: fields.is_mandatory != 0,
-            list: fields.is_list != 0,
-            obsolete: fields.is_obsolete != 0,
-            show: fields.show != 0,
-            show_values: fields.show_values != 0,
+            name: text(sys::FIFTYONE_DEGREES_PROPERTY_TEXT_NAME)?,
+            value_type: data_file_value_type(value_type, list),
+            available,
+            required_property_index: (required_index >= 0).then_some(required_index),
+            category: text(sys::FIFTYONE_DEGREES_PROPERTY_TEXT_CATEGORY)?,
+            description: text(sys::FIFTYONE_DEGREES_PROPERTY_TEXT_DESCRIPTION)?,
+            url: text(sys::FIFTYONE_DEGREES_PROPERTY_TEXT_URL)?,
+            component_id,
+            display_order,
+            mandatory,
+            list,
+            obsolete,
+            show,
+            show_values,
             data_tiers,
             default_value,
-            value_count: fields.value_count,
+            value_count,
         })
+    }
+}
+
+/// A data set held from a manager until dropped, so every metadata read made
+/// through it comes from the same data file, even while the manager reloads.
+struct HeldDataSet(*mut sys::DataSetHash);
+
+impl HeldDataSet {
+    /// The data set `manager` holds now, or [`None`] when it holds none.
+    fn of(manager: &Manager) -> Option<Self> {
+        // Safety: the manager is initialized for the lifetime of `manager`.
+        let data_set = unsafe { sys::fiftyoneDegreesDataSetHashGet(manager.as_ptr()) };
+        (!data_set.is_null()).then_some(Self(data_set))
+    }
+}
+
+impl Drop for HeldDataSet {
+    fn drop(&mut self) {
+        // Safety: the data set came from fiftyoneDegreesDataSetHashGet and is
+        // released once, here.
+        unsafe { sys::fiftyoneDegreesDataSetHashRelease(self.0) };
     }
 }
 
@@ -3531,6 +3622,7 @@ mod tests {
     const PROPERTIES_HEADER: usize = 110;
     const VALUES_HEADER: usize = 122;
     const PROPERTY_SIZE: usize = 44;
+    const COMPONENT_INDEX: usize = 0;
     const DEFAULT_VALUE_INDEX: usize = 8;
     const NAME_OFFSET: usize = 12;
     const DESCRIPTION_OFFSET: usize = 16;
@@ -3675,6 +3767,73 @@ mod tests {
                         value.name
                     );
                 }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One property's record changed in a copy of the data file changes what
+    /// is read for that property alone, in a data set opened without it.
+    #[test]
+    fn a_changed_record_changes_only_what_it_holds() {
+        let Some(path) = data_file() else {
+            eprintln!("no Hash data file found; skipping a changed record");
+            return;
+        };
+        let mut bytes = std::fs::read(&path).expect("the data file is read");
+        let start = read_u32(&bytes, PROPERTIES_HEADER) as usize;
+        let open = |path: &Path, profile| {
+            Manager::open_with_properties(path, profile, Some(&["IsMobile"]))
+                .expect("the data file loads")
+        };
+        let original = open(&path, PerformanceProfile::InMemory)
+            .data_file_properties()
+            .expect("the properties are read");
+        let changed = original
+            .iter()
+            .position(|property| property.name == "ScreenPixelsWidth")
+            .expect("the property is in every Hash data file");
+        let record = start + original[changed].index as usize * PROPERTY_SIZE;
+        assert_ne!(original[changed].component_id, 0);
+        assert!(original[changed].default_value.is_some());
+
+        let mut without_component = original.clone();
+        without_component[changed].component_id = 0;
+        let mut without_values = original;
+        without_values[changed].value_count = 0;
+        without_values[changed].default_value = None;
+
+        let dir = std::env::temp_dir().join(format!(
+            "fiftyone-native-changed-record-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the folder is made");
+        for (name, at, value, expected) in [
+            (
+                "component",
+                COMPONENT_INDEX,
+                vec![u8::MAX],
+                without_component,
+            ),
+            (
+                "values",
+                LAST_VALUE_INDEX,
+                (u32::MAX / 2).to_le_bytes().to_vec(),
+                without_values,
+            ),
+        ] {
+            let field = record + at..record + at + value.len();
+            let before = bytes[field.clone()].to_vec();
+            bytes[field.clone()].copy_from_slice(&value);
+            let copy = dir.join("51Degrees.hash");
+            std::fs::write(&copy, &bytes).expect("the copy is written");
+            bytes[field].copy_from_slice(&before);
+            for profile in METADATA_PROFILES {
+                let properties = open(&copy, profile)
+                    .data_file_properties()
+                    .unwrap_or_else(|error| panic!("{name} {}: {error}", profile.as_str()));
+                assert_eq!(properties, expected, "{name} {}", profile.as_str());
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -3875,9 +4034,7 @@ mod tests {
         let copy = dir.join("51Degrees.hash");
         std::fs::write(&copy, &bytes).expect("the copy is written");
         let manager = Manager::open(&copy, PerformanceProfile::LowMemory).expect("the copy loads");
-        let fields = manager
-            .read_property_fields(last)
-            .expect("the last property is read");
+        let fields = shim_property_fields(&manager, last).expect("the last property is read");
         assert_eq!(fields.available, 1);
 
         let mut file = std::fs::OpenOptions::new()
@@ -3890,8 +4047,8 @@ mod tests {
         file.write_all(&(i32::MAX as u32).to_le_bytes())
             .expect("the name offset is written");
         drop(file);
-        assert!(manager.read_property_fields(0).is_some());
-        assert!(manager.read_property_fields(last).is_none());
+        assert!(shim_property_fields(&manager, 0).is_some());
+        assert!(shim_property_fields(&manager, last).is_none());
         let error = manager
             .data_file_properties()
             .expect_err("the last property cannot be read");
@@ -4070,9 +4227,8 @@ mod tests {
 
             let (index, maps) = (0..properties)
                 .map(|index| {
-                    let fields = manager
-                        .read_property_fields(index)
-                        .expect("the property is read");
+                    let fields =
+                        shim_property_fields(&manager, index).expect("the property is read");
                     (index, fields.map_count)
                 })
                 .find(|&(_, maps)| maps > 0)
@@ -4087,5 +4243,174 @@ mod tests {
                 assert_eq!(component(index), None, "{profile} {index}");
             }
         }
+    }
+
+    /// The fields of a data file property that are not strings, as the shim
+    /// gives them.
+    struct PropertyFields {
+        value_type: u8,
+        available: u8,
+        required_index: c_int,
+        component_id: u8,
+        display_order: u8,
+        is_mandatory: u8,
+        is_list: u8,
+        is_obsolete: u8,
+        show: u8,
+        show_values: u8,
+        value_count: u32,
+        default_value_number: i32,
+        map_count: u32,
+    }
+
+    /// The fields of the data file property at `index` that are not strings,
+    /// or [`None`] when the index is out of range or the property, its name
+    /// or its default value cannot be read.
+    fn shim_property_fields(manager: &Manager, index: u32) -> Option<PropertyFields> {
+        let mut fields = PropertyFields {
+            value_type: 0,
+            available: 0,
+            required_index: -1,
+            component_id: 0,
+            display_order: 0,
+            is_mandatory: 0,
+            is_list: 0,
+            is_obsolete: 0,
+            show: 0,
+            show_values: 0,
+            value_count: 0,
+            default_value_number: -1,
+            map_count: 0,
+        };
+        // Safety: every output pointer is a writable field of `fields`.
+        let read = unsafe {
+            sys::fiftyoneDegreesShimHashGetDataFileProperty(
+                manager.as_ptr(),
+                index,
+                &mut fields.value_type,
+                &mut fields.available,
+                &mut fields.required_index,
+                &mut fields.component_id,
+                &mut fields.display_order,
+                &mut fields.is_mandatory,
+                &mut fields.is_list,
+                &mut fields.is_obsolete,
+                &mut fields.show,
+                &mut fields.show_values,
+                &mut fields.value_count,
+                &mut fields.default_value_number,
+                &mut fields.map_count,
+            )
+        };
+        (read != 0).then_some(fields)
+    }
+
+    /// The data file property at `index`, or [`None`] when the index is out
+    /// of range or any part of it cannot be read.
+    fn shim_data_file_property(manager: &Manager, index: u32) -> Option<DataFileProperty> {
+        let fields = shim_property_fields(manager, index)?;
+        let string = |field| {
+            // Safety: the buffer is writable for the length given.
+            read_metadata_string(|buffer, length| unsafe {
+                sys::fiftyoneDegreesShimHashGetDataFilePropertyString(
+                    manager.as_ptr(),
+                    index,
+                    field,
+                    buffer,
+                    length,
+                )
+            })
+        };
+        let data_tiers = (0..fields.map_count)
+            .map(|map| {
+                // Safety: the buffer is writable for the length given.
+                read_metadata_string(|buffer, length| unsafe {
+                    sys::fiftyoneDegreesShimHashGetDataFilePropertyMap(
+                        manager.as_ptr(),
+                        index,
+                        map,
+                        buffer,
+                        length,
+                    )
+                })
+            })
+            .collect::<Option<Vec<String>>>()?;
+        let default_value = match u32::try_from(fields.default_value_number) {
+            Ok(number) => Some(manager.read_values(index, number..number + 1)?.pop()?),
+            Err(_) => None,
+        };
+        Some(DataFileProperty {
+            index,
+            name: string(sys::SHIM_PROPERTY_NAME)?,
+            value_type: data_file_value_type(fields.value_type, fields.is_list != 0),
+            available: fields.available != 0,
+            required_property_index: (fields.required_index >= 0).then_some(fields.required_index),
+            category: string(sys::SHIM_PROPERTY_CATEGORY)?,
+            description: string(sys::SHIM_PROPERTY_DESCRIPTION)?,
+            url: string(sys::SHIM_PROPERTY_URL)?,
+            component_id: fields.component_id,
+            display_order: fields.display_order,
+            mandatory: fields.is_mandatory != 0,
+            list: fields.is_list != 0,
+            obsolete: fields.is_obsolete != 0,
+            show: fields.show != 0,
+            show_values: fields.show_values != 0,
+            data_tiers,
+            default_value,
+            value_count: fields.value_count,
+        })
+    }
+
+    /// Every property the shim reads for `manager`, as the crate read them
+    /// before it called the C library's property metadata functions.
+    fn shim_data_file_properties(manager: &Manager) -> Vec<DataFileProperty> {
+        // Safety: the manager is initialized for the lifetime of `manager`.
+        let count =
+            unsafe { sys::fiftyoneDegreesShimHashGetDataFilePropertyCount(manager.as_ptr()) };
+        (0..count)
+            .map(|index| {
+                shim_data_file_property(manager, index).expect("the shim reads the property")
+            })
+            .collect()
+    }
+
+    /// The property metadata the C library gives is the metadata the shim gave,
+    /// for every property of the data file, with every property loaded and with
+    /// only some.
+    #[test]
+    fn property_metadata_from_c_is_what_the_shim_gave() {
+        let Some(path) = data_file() else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "a run in CI needs the data file"
+            );
+            eprintln!("no Hash data file found; skipping the property metadata comparison");
+            return;
+        };
+        let every = Manager::open(&path, PerformanceProfile::Default).expect("data file loads");
+        let some = Manager::open_with_properties(
+            &path,
+            PerformanceProfile::Default,
+            Some(&["IsMobile", "BrowserName", "PlatformName"]),
+        )
+        .expect("data file loads");
+        for manager in [&every, &some] {
+            let data_set = HeldDataSet::of(manager).expect("the manager holds a data set");
+            // Safety: the data set is held until `data_set` drops.
+            let count = unsafe { sys::fiftyoneDegreesHashGetPropertyCount(data_set.0) };
+            drop(data_set);
+            let expected = shim_data_file_properties(manager);
+            assert_eq!(count as usize, expected.len());
+            let properties = manager.data_file_properties().expect("properties read");
+            assert_eq!(properties.len(), expected.len());
+            for (property, expected) in properties.iter().zip(&expected) {
+                assert_eq!(property, expected, "property {}", expected.name);
+            }
+        }
+        assert!(some
+            .data_file_properties()
+            .expect("properties read")
+            .iter()
+            .any(|property| !property.available));
     }
 }
