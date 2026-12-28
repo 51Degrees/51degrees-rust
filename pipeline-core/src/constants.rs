@@ -94,6 +94,22 @@ pub const EVIDENCE_REQUEST_PATH_KEY: &str = "server.request-path";
 /// the integration does not supply the request line.
 pub const EVIDENCE_REQUEST_QUERY_KEY: &str = "server.request-query";
 
+/// The query evidence the cloud request engine, usage sharing, and the
+/// JavaScript builder leave out of what they pass on, whichever element
+/// accepts it. The headers and the request line of these names have keys of
+/// their own. Each is a whole key in lowercase. A key with another prefix, such
+/// as `header.host`, is not one of them.
+pub const EVIDENCE_NEVER_PASSED_ON: [&str; 8] = [
+    "query.signature",
+    "query.signature-input",
+    "query.signature-agent",
+    "query.host",
+    "query.protocol",
+    "query.request-method",
+    "query.request-path",
+    "query.request-query",
+];
+
 /// The key under which a web integration gives the elements the whole web
 /// request, whether or not any element accepts it, read with
 /// [`crate::Evidence::http_request`]. It is not a text value, so no element

@@ -35,7 +35,8 @@
 //! `server.request-path` and `query.id.email` are never shared, while
 //! `query.valid.email` is an ordinary query string parameter. Nor is the key
 //! `server.http-request`, under which a web integration gives the web
-//! request, only the values read from it. Nor is a `cookie.*` key whose name
+//! request, only the values read from it. Nor is a key in
+//! [`EVIDENCE_NEVER_PASSED_ON`]. Nor is a `cookie.*` key whose name
 //! does not start with `51d_`, so a site's own cookies, its session cookie
 //! among them, are never shared.
 //!
@@ -59,7 +60,7 @@ use std::collections::HashSet;
 
 use fiftyone_pipeline_core::constants::{
     EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_HEADER_PREFIX, EVIDENCE_HTTP_REQUEST_KEY,
-    EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR, EVIDENCE_SESSION_PREFIX,
+    EVIDENCE_NEVER_PASSED_ON, EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR, EVIDENCE_SESSION_PREFIX,
 };
 use fiftyone_pipeline_core::EvidenceKeyFilter;
 
@@ -173,7 +174,10 @@ impl EvidenceKeyFilterShareUsage {
     /// The core rule, shared by this filter and the tracker filter.
     fn include_inner(&self, key: &str, used: &dyn EvidenceKeyFilter) -> bool {
         let key = lowercase(key);
-        if is_never_shared(&key) || key == EVIDENCE_HTTP_REQUEST_KEY {
+        if is_never_shared(&key)
+            || key == EVIDENCE_HTTP_REQUEST_KEY
+            || EVIDENCE_NEVER_PASSED_ON.contains(&key.as_ref())
+        {
             return false;
         }
 
@@ -425,6 +429,48 @@ mod tests {
                     assert!(!filter.include(&spelling), "{name}: {spelling} shared");
                     assert_eq!(filter.order(&spelling), None, "{name}: {spelling}");
                 }
+            }
+        }
+    }
+
+    /// Eight query keys are not shared though an element accepts them, in
+    /// any letter case, and the headers and the method of those names are.
+    #[test]
+    fn the_evidence_never_passed_on_is_not_shared_though_an_element_accepts_it() {
+        for (name, filter) in both_filters() {
+            for key in [
+                "query.signature",
+                "query.signature-input",
+                "query.signature-agent",
+                "query.host",
+                "query.protocol",
+                "query.request-method",
+                "query.request-path",
+                "query.request-query",
+            ] {
+                for spelling in spellings(key) {
+                    assert!(
+                        !filter.include_for(&spelling, &used([key])),
+                        "{name}: {spelling} shared"
+                    );
+                }
+            }
+            for key in [
+                "header.signature",
+                "header.signature-input",
+                "header.signature-agent",
+                "header.host",
+                "header.protocol",
+                "header.request-method",
+                "server.request-method",
+                "server.request-scheme",
+                "query.a.host",
+                "query.hosts",
+            ] {
+                assert!(
+                    filter.include_for(key, &used([key])),
+                    "{name}: {key} not shared"
+                );
             }
         }
     }

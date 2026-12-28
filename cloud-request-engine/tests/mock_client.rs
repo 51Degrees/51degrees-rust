@@ -248,6 +248,91 @@ fn a_request_leaves_out_what_the_specification_lists() {
             "request-method",
             true,
         ),
+        // The Request-Method header, though the service lists it.
+        (
+            "header.request-method",
+            "header.request-method",
+            "request-method",
+            false,
+        ),
+        (
+            "header.user-agent",
+            "server.header.request-method",
+            "header.request-method",
+            true,
+        ),
+        // The keys never passed on, as whole keys.
+        ("query.signature", "query.signature", "signature", false),
+        (
+            "query.signature-input",
+            "query.signature-input",
+            "signature-input",
+            false,
+        ),
+        (
+            "query.signature-agent",
+            "query.signature-agent",
+            "signature-agent",
+            false,
+        ),
+        ("query.host", "query.host", "host", false),
+        ("query.protocol", "query.protocol", "protocol", false),
+        (
+            "query.request-method",
+            "query.request-method",
+            "request-method",
+            false,
+        ),
+        (
+            "query.request-query",
+            "query.request-query",
+            "request-query",
+            false,
+        ),
+        ("query.a.host", "query.a.host", "a.host", true),
+        ("query.hosts", "query.hosts", "hosts", true),
+        ("header.user-agent", "header.host", "host", true),
+        ("header.user-agent", "header.signature", "signature", true),
+        // How the request reached this server, unless the service lists it.
+        (
+            "header.user-agent",
+            "server.request-scheme",
+            "request-scheme",
+            false,
+        ),
+        (
+            "server.request-scheme",
+            "server.request-scheme",
+            "request-scheme",
+            true,
+        ),
+        ("header.user-agent", "header.forwarded", "forwarded", false),
+        ("header.forwarded", "header.forwarded", "forwarded", true),
+        (
+            "header.user-agent",
+            "header.x-origin-proto",
+            "x-origin-proto",
+            false,
+        ),
+        (
+            "header.x-origin-proto",
+            "header.x-origin-proto",
+            "x-origin-proto",
+            true,
+        ),
+        (
+            "header.user-agent",
+            "header.x-forwarded-proto",
+            "x-forwarded-proto",
+            false,
+        ),
+        (
+            "header.x-forwarded-proto",
+            "header.x-forwarded-proto",
+            "x-forwarded-proto",
+            true,
+        ),
+        ("header.user-agent", "header.protocol", "protocol", true),
         // The email and its salt, unless that exact key is accepted.
         ("header.user-agent", "query.id.email", "id.email", false),
         ("query.id.email", "query.id.email", "id.email", true),
@@ -387,7 +472,7 @@ fn a_key_left_out_takes_no_precedence() {
 fn a_key_left_out_does_not_change_the_cache_key() {
     let client = Arc::new(FakeClient::default());
     client.set_evidence_keys(FakeClient::ok(
-        r#"["header.user-agent","server.request-path","cookie.51D_ProfileIds"]"#,
+        r#"["header.user-agent","server.request-path","cookie.51D_ProfileIds","query.host","header.request-method"]"#,
     ));
     client.set_data(FakeClient::ok(r#"{"device":{"ismobile":true}}"#));
     let engine = CloudRequestEngine::builder()
@@ -402,11 +487,19 @@ fn a_key_left_out_does_not_change_the_cache_key() {
         .add_element(Arc::new(engine))
         .build()
         .unwrap();
-    for (path, cookie, requests) in [("/one", "1", 1), ("/two", "1", 1), ("/two", "2", 2)] {
+    for (path, cookie, requests) in [
+        ("/one", "1", 1),
+        ("/two", "1", 1),
+        ("/two", "2", 2),
+        ("/one", "2", 2),
+    ] {
         let mut data = pipeline.create_flow_data_with(
             Evidence::builder()
                 .add("header.user-agent", "UA")
                 .add("server.request-path", path)
+                .add("query.host", path)
+                .add("header.request-method", path)
+                .add("header.forwarded", path)
                 .add("cookie.51D_ProfileIds", cookie)
                 .build(),
         );
