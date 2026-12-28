@@ -164,6 +164,10 @@ mod tests {
     #[test]
     fn no_profile_is_read_past_the_end() {
         let Some(path) = data_file() else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "a run in CI needs the data file"
+            );
             eprintln!("no Hash data file found; skipping the profiles past the end");
             return;
         };

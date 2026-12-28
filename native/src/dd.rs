@@ -4725,6 +4725,10 @@ mod tests {
     #[test]
     fn component_and_profile_metadata_from_c_is_what_the_shim_gave() {
         let Some(path) = data_file() else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "a run in CI needs the data file"
+            );
             eprintln!("no Hash data file found; skipping the component and profile comparison");
             return;
         };
