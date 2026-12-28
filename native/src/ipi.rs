@@ -957,7 +957,8 @@ impl Manager {
         // The search can read any place between the property's first and
         // last value indexes, so it runs only when every value it holds is in
         // the values collection, as for the values themselves.
-        if !has_values(&data_set, property_index).ok_or_else(failed)? {
+        let indexes = value_indexes(&data_set, property_index).ok_or_else(failed)?;
+        if indexes.is_empty() {
             return Ok(None);
         }
         let mut exception = sys::Exception::cleared();
@@ -977,6 +978,10 @@ impl Manager {
         let Ok(index) = u32::try_from(index) else {
             return Ok(None);
         };
+        // The value found is one of the property's own, or it is a failure.
+        if !indexes.contains(&index) {
+            return Err(failed());
+        }
         let mut values: Vec<DataFileValue> = Vec::new();
         match read_value(&data_set, index, &mut values).and_then(|()| values.pop()) {
             Some(value) if values.is_empty() => Ok(Some(value)),
@@ -1204,6 +1209,18 @@ fn read_values(
     property_index: u32,
     range: Range<u32>,
 ) -> Option<Vec<DataFileValue>> {
+    let indexes = value_indexes(data_set, property_index)?;
+    let mut values = Vec::new();
+    for index in indexes.skip(range.start as usize).take(range.len()) {
+        read_value(data_set, index, &mut values)?;
+    }
+    Some(values)
+}
+
+/// The indexes in the values collection of `data_set` of the values the
+/// property at `property_index` holds, which is empty unless they are all in
+/// the collection, or [`None`] when the property cannot be read.
+fn value_indexes(data_set: &HeldDataSet, property_index: u32) -> Option<Range<u32>> {
     let mut first_value_index = 0u32;
     let mut value_count = 0u32;
     let mut exception = sys::Exception::cleared();
@@ -1220,35 +1237,8 @@ fn read_values(
             &mut exception,
         )
     };
-    if !read || !exception.is_okay() {
-        return None;
-    }
-    let mut values = Vec::new();
-    for number in range.start..range.end.min(value_count) {
-        read_value(data_set, first_value_index + number, &mut values)?;
-    }
-    Some(values)
-}
-
-/// Whether the property at `property_index` in `data_set` holds any values
-/// that are all in the values collection, or [`None`] when the property
-/// cannot be read.
-fn has_values(data_set: &HeldDataSet, property_index: u32) -> Option<bool> {
-    let mut value_count = 0u32;
-    let mut exception = sys::Exception::cleared();
-    // Safety: the data set is held by the caller, the count and the exception
-    // are writable locals, and the null pointers are not written.
-    let read = unsafe {
-        sys::fiftyoneDegreesIpiGetPropertyValueIndexes(
-            data_set.0,
-            property_index,
-            std::ptr::null_mut(),
-            &mut value_count,
-            std::ptr::null_mut(),
-            &mut exception,
-        )
-    };
-    (read && exception.is_okay()).then_some(value_count > 0)
+    (read && exception.is_okay())
+        .then(|| first_value_index..first_value_index.saturating_add(value_count))
 }
 
 /// Add the value at `value_index` in the values collection of `data_set` to
