@@ -195,6 +195,8 @@ fn sorted(expected: &[(&str, &str)]) -> Vec<(String, String)> {
 /// `engine.rs`.
 #[test]
 fn a_request_leaves_out_what_the_specification_lists() {
+    // Every row is checked before the test fails, so it names each one.
+    let mut wrong = Vec::new();
     for (accepted, key, field, sent) in [
         // The Cookie header.
         ("header.user-agent", "header.cookie", "cookie", false),
@@ -259,6 +261,43 @@ fn a_request_leaves_out_what_the_specification_lists() {
             "header.user-agent",
             "server.header.request-method",
             "header.request-method",
+            true,
+        ),
+        // The headers that hold credentials, though the service lists them.
+        (
+            "header.user-agent",
+            "header.authorization",
+            "authorization",
+            false,
+        ),
+        (
+            "header.authorization",
+            "header.authorization",
+            "authorization",
+            false,
+        ),
+        (
+            "header.user-agent",
+            "header.proxy-authorization",
+            "proxy-authorization",
+            false,
+        ),
+        (
+            "header.proxy-authorization",
+            "header.proxy-authorization",
+            "proxy-authorization",
+            false,
+        ),
+        (
+            "header.user-agent",
+            "server.header.authorization",
+            "header.authorization",
+            false,
+        ),
+        (
+            "header.user-agent",
+            "header.x-authorization",
+            "x-authorization",
             true,
         ),
         // The keys never passed on, as whole keys.
@@ -373,7 +412,83 @@ fn a_request_leaves_out_what_the_specification_lists() {
         if sent {
             expected.push((field, "value"));
         }
-        assert_eq!(form, sorted(&expected), "{key} where {accepted} is listed");
+        if form != sorted(&expected) {
+            wrong.push(format!("{key} where {accepted} is listed: {form:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The Referer header is sent up to its first `?`, whether or not the service
+/// lists it, and a parameter of the same name is sent whole.
+#[test]
+fn the_referer_is_sent_without_its_query_string() {
+    for (accepted, key, value, expected) in [
+        ("header.user-agent", "header.referer", "/a?b=1?c", "/a"),
+        ("header.referer", "header.referer", "/a?b=1", "/a"),
+        ("header.referer", "header.Referer", "/a", "/a"),
+        ("header.referer", "header.referer", "?b=1", ""),
+        ("query.referer", "query.referer", "/a?b=1", "/a?b=1"),
+    ] {
+        let form = form_sent(
+            &format!(r#"["{accepted}"]"#),
+            Evidence::builder().add(key, value).build(),
+        );
+        let field = key.split_once('.').unwrap().1;
+        assert_eq!(
+            form,
+            sorted(&[("resource", "test-resource-key"), (field, expected)]),
+            "{key} {value:?} where {accepted} is listed"
+        );
+    }
+}
+
+/// An element's or the application's own value under a query key that is
+/// never passed on does not take the place of the header or the method of the
+/// same name. The element still gets it.
+#[test]
+fn the_headers_and_the_method_are_sent_in_place_of_the_keys_left_out() {
+    for accepted_by in ["the service", "an element", "nothing"] {
+        let keys = [
+            "query.host",
+            "query.request-method",
+            "header.request-method",
+        ];
+        let client = Arc::new(FakeClient::default());
+        if accepted_by == "the service" {
+            client.set_evidence_keys(FakeClient::ok(
+                r#"["query.host","query.request-method","header.request-method"]"#,
+            ));
+        }
+        client.set_data(FakeClient::ok(r#"{"device":{}}"#));
+        let mut builder = Pipeline::builder().add_element(Arc::new(engine_with(client.clone())));
+        if accepted_by == "an element" {
+            builder =
+                builder.add_element(Arc::new(Accepting(EvidenceKeyFilterWhitelist::new(keys))));
+        }
+        let pipeline = builder.build().unwrap();
+        let mut data = pipeline.create_flow_data_with(
+            Evidence::builder()
+                .add("query.host", "other.example")
+                .add("query.request-method", "GET")
+                .add("header.request-method", "PUT")
+                .add("header.host", "example.com")
+                .add("server.request-method", "POST")
+                .build(),
+        );
+        data.process().unwrap();
+        assert_eq!(data.evidence().get("query.host"), Some("other.example"));
+        let mut form = client.requests.lock().unwrap().last().unwrap().form.clone();
+        form.sort();
+        assert_eq!(
+            form,
+            sorted(&[
+                ("resource", "test-resource-key"),
+                ("host", "example.com"),
+                ("request-method", "POST"),
+            ]),
+            "accepted by {accepted_by}"
+        );
     }
 }
 
@@ -472,7 +587,7 @@ fn a_key_left_out_takes_no_precedence() {
 fn a_key_left_out_does_not_change_the_cache_key() {
     let client = Arc::new(FakeClient::default());
     client.set_evidence_keys(FakeClient::ok(
-        r#"["header.user-agent","server.request-path","cookie.51D_ProfileIds","query.host","header.request-method"]"#,
+        r#"["header.user-agent","server.request-path","cookie.51D_ProfileIds","query.host","header.request-method","header.authorization","header.proxy-authorization","header.referer"]"#,
     ));
     client.set_data(FakeClient::ok(r#"{"device":{"ismobile":true}}"#));
     let engine = CloudRequestEngine::builder()
@@ -500,6 +615,9 @@ fn a_key_left_out_does_not_change_the_cache_key() {
                 .add("query.host", path)
                 .add("header.request-method", path)
                 .add("header.forwarded", path)
+                .add("header.authorization", path)
+                .add("header.proxy-authorization", path)
+                .add("header.referer", format!("https://example.com/?{path}"))
                 .add("cookie.51D_ProfileIds", cookie)
                 .build(),
         );
@@ -509,6 +627,47 @@ fn a_key_left_out_does_not_change_the_cache_key() {
             requests,
             "{path} {cookie}"
         );
+    }
+}
+
+/// What a request sends of a key the service lists is part of what a stored
+/// response is found by. That is the scheme and the headers a gateway gives it
+/// in, and the Referer header before its query string.
+#[test]
+fn a_listed_key_that_is_sent_changes_the_cache_key() {
+    for (key, first, second) in [
+        ("server.request-scheme", "http", "https"),
+        ("header.forwarded", "proto=http", "proto=https"),
+        ("header.x-origin-proto", "http", "https"),
+        ("header.x-forwarded-proto", "http", "https"),
+        ("header.referer", "/one?a=1", "/two?a=1"),
+    ] {
+        let client = Arc::new(FakeClient::default());
+        client.set_evidence_keys(FakeClient::ok(&format!(r#"["{key}"]"#)));
+        client.set_data(FakeClient::ok(r#"{"device":{"ismobile":true}}"#));
+        let engine = CloudRequestEngine::builder()
+            .resource_key("test-resource-key")
+            .endpoint("https://cloud.example.test/api/v4/")
+            .http_client(client.clone())
+            .cache(Arc::new(RecordingCache::default()))
+            .build()
+            .unwrap();
+        let after_build = client.request_count();
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(engine))
+            .build()
+            .unwrap();
+        for (value, requests) in [(first, 1), (first, 1), (second, 2)] {
+            pipeline
+                .create_flow_data_with(Evidence::builder().add(key, value).build())
+                .process()
+                .unwrap();
+            assert_eq!(
+                client.request_count() - after_build,
+                requests,
+                "{key} {value}"
+            );
+        }
     }
 }
 

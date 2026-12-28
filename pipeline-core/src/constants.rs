@@ -108,7 +108,7 @@ pub const EVIDENCE_REQUEST_SCHEME_KEY: &str = "server.request-scheme";
 /// accepts it. The headers and the request line of these names have keys of
 /// their own. Each is a whole key in lowercase. A key with another prefix, such
 /// as `header.host`, is not one of them.
-pub const EVIDENCE_NEVER_PASSED_ON: [&str; 8] = [
+pub const EVIDENCE_NEVER_PASSED_ON: &[&str] = &[
     "query.signature",
     "query.signature-input",
     "query.signature-agent",

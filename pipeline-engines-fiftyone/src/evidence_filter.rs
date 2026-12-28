@@ -36,9 +36,11 @@
 //! `query.valid.email` is an ordinary query string parameter. Nor is the key
 //! `server.http-request`, under which a web integration gives the web
 //! request, only the values read from it. Nor is a key in
-//! [`EVIDENCE_NEVER_PASSED_ON`]. Nor is a `cookie.*` key whose name
-//! does not start with `51d_`, so a site's own cookies, its session cookie
-//! among them, are never shared.
+//! [`EVIDENCE_NEVER_PASSED_ON`], or the `Authorization` or
+//! `Proxy-Authorization` header, for which [`passed_on_value`] gives no value,
+//! and it gives the `Referer` header up to its first `?`. Nor is a `cookie.*`
+//! key whose name does not start with `51d_`, so a site's own cookies, its
+//! session cookie among them, are never shared.
 //!
 //! A `query.*` key, which carries a query string or form parameter, is shared
 //! only when the parameter name starts with `51d_` or the key is evidence the
@@ -62,7 +64,7 @@ use fiftyone_pipeline_core::constants::{
     EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_HEADER_PREFIX, EVIDENCE_HTTP_REQUEST_KEY,
     EVIDENCE_NEVER_PASSED_ON, EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR, EVIDENCE_SESSION_PREFIX,
 };
-use fiftyone_pipeline_core::EvidenceKeyFilter;
+use fiftyone_pipeline_core::{passed_on_value, EvidenceKeyFilter};
 
 use crate::constants::{
     EVIDENCE_HTTPHEADER_COOKIE_SUFFIX, EVIDENCE_SEQUENCE, EVIDENCE_SESSIONID, FIFTYONE_PREFIX,
@@ -127,6 +129,15 @@ pub struct EvidenceKeyFilterShareUsage {
     blocked_http_headers: HashSet<String>,
 }
 
+/// Whether `key` is one of [`EVIDENCE_NEVER_PASSED_ON`] or a header for which
+/// [`passed_on_value`] gives no value, without regard to case.
+pub(crate) fn is_never_passed_on(key: &str) -> bool {
+    EVIDENCE_NEVER_PASSED_ON
+        .iter()
+        .any(|name| key.eq_ignore_ascii_case(name))
+        || passed_on_value(key, "").is_none()
+}
+
 impl EvidenceKeyFilterShareUsage {
     /// Create a rule-based filter.
     ///
@@ -174,10 +185,7 @@ impl EvidenceKeyFilterShareUsage {
     /// The core rule, shared by this filter and the tracker filter.
     fn include_inner(&self, key: &str, used: &dyn EvidenceKeyFilter) -> bool {
         let key = lowercase(key);
-        if is_never_shared(&key)
-            || key == EVIDENCE_HTTP_REQUEST_KEY
-            || EVIDENCE_NEVER_PASSED_ON.contains(&key.as_ref())
-        {
+        if is_never_shared(&key) || key == EVIDENCE_HTTP_REQUEST_KEY || is_never_passed_on(&key) {
             return false;
         }
 
@@ -390,6 +398,9 @@ mod tests {
         "query.id.salt",
         "header.request-path",
         "header.cookie",
+        "header.authorization",
+        "header.proxy-authorization",
+        "server.header.authorization",
     ];
 
     /// `key` as given, in upper case, and with each letter after a `.` or
@@ -437,6 +448,8 @@ mod tests {
     /// any letter case, and the headers and the method of those names are.
     #[test]
     fn the_evidence_never_passed_on_is_not_shared_though_an_element_accepts_it() {
+        // Every key is checked before the test fails, so it names each one.
+        let mut shared = Vec::new();
         for (name, filter) in both_filters() {
             for key in [
                 "query.signature",
@@ -449,10 +462,9 @@ mod tests {
                 "query.request-query",
             ] {
                 for spelling in spellings(key) {
-                    assert!(
-                        !filter.include_for(&spelling, &used([key])),
-                        "{name}: {spelling} shared"
-                    );
+                    if filter.include_for(&spelling, &used([key])) {
+                        shared.push(format!("{name}: {spelling}"));
+                    }
                 }
             }
             for key in [
@@ -473,6 +485,7 @@ mod tests {
                 );
             }
         }
+        assert!(shared.is_empty(), "shared: {shared:?}");
     }
 
     #[test]

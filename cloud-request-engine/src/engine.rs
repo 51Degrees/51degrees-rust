@@ -39,8 +39,9 @@ use fiftyone_pipeline_core::constants::{
 };
 use fiftyone_pipeline_core::redact::{hide_apart, license_keys, mask, redact_with, HIDDEN};
 use fiftyone_pipeline_core::{
-    Error, Evidence, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, EvidencePrefix,
-    FlowData, FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result, TypedKey,
+    passed_on_value, Error, Evidence, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist,
+    EvidencePrefix, FlowData, FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result,
+    TypedKey,
 };
 use fiftyone_pipeline_engines::{AspectEngine, AspectPropertyMetaData, EngineDeployment};
 use serde::de::IgnoredAny;
@@ -670,15 +671,16 @@ impl CloudRequestEngine {
     ///
     /// The credentials lead the body, followed by the asked-for property list
     /// when there is one. Every evidence value [`is_sent`] lets through, apart
-    /// from the keys in [`CONNECTION_EVIDENCE`] the service does not list, then has
-    /// its prefix stripped, so `query.user-agent` becomes `user-agent`, apart
-    /// from the reserved names. When two evidence values map to the same
-    /// stripped key in any letter case, the one whose prefix ranks first is
-    /// written, as [`request_precedence`] ranks them. A request names each
-    /// field as the winning key spells it, and the body a stored response is
-    /// found by names it in lowercase, because evidence keys ignore letter
-    /// case. This realises the
-    /// [processing rules](https://github.com/51Degrees/specifications/blob/d72eb074feb014a22e67d19802e1158a27658664/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
+    /// from the keys in [`CONNECTION_EVIDENCE`] the service does not list, is
+    /// written as [`passed_on_value`] gives it, with its prefix stripped, so
+    /// `query.user-agent` becomes `user-agent`, apart from the reserved names.
+    /// When two evidence values map to the same stripped key in any letter
+    /// case, the one whose prefix ranks first is written, as
+    /// [`request_precedence`] ranks them. A request names each field as the
+    /// winning key spells it, and the body a stored response is found by names
+    /// it in lowercase, because evidence keys ignore letter case. This realises
+    /// the
+    /// [processing rules](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
     ///
     /// The property list travels in the form body rather than the query string,
     /// which the service also accepts, because a body has no practical length
@@ -729,7 +731,10 @@ impl CloudRequestEngine {
         // the last (highest-precedence) writer's name and value.
         let mut stripped: Vec<(String, String, String)> = Vec::new();
         for entry in &entries {
-            let (key, value) = (entry.key(), entry.value());
+            let key = entry.key();
+            let Some(value) = passed_on_value(key, entry.value()) else {
+                continue;
+            };
             let field = strip_prefix(key);
             // The engine writes the credential and the property list itself, and
             // the service advertises `query.values` as accepted evidence, so
@@ -1128,10 +1133,11 @@ fn is_named(key: &str, names: &[&str]) -> bool {
 
 /// Whether a request carries the evidence under `key`, in a pipeline whose
 /// elements accept the keys `used` includes, by the
-/// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
+/// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
 ///
 /// They leave out the web request, the keys in [`NEVER_SENT`] and
-/// [`EVIDENCE_NEVER_PASSED_ON`], [`REQUEST_METHOD_HEADER`], the keys in
+/// [`EVIDENCE_NEVER_PASSED_ON`], [`REQUEST_METHOD_HEADER`], the headers
+/// [`passed_on_value`] gives no value for, the keys in
 /// [`SENT_IF_ACCEPTED`] that no element accepts, the cookies whose names do
 /// not start `51D_`, and the parameters whose names do not start `51D_` and
 /// that no element accepts. Every other key is sent, whether or not the
@@ -1144,6 +1150,7 @@ fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
     if is_web_request_key(&key)
         || key == REQUEST_METHOD_HEADER
         || EVIDENCE_NEVER_PASSED_ON.contains(&key.as_str())
+        || passed_on_value(&key, "").is_none()
         || is_named(&key, &NEVER_SENT)
     {
         return false;
@@ -3191,6 +3198,8 @@ mod tests {
             "Server.HTTP-Request",
             "Query.Signature",
             "Header.Request-METHOD",
+            "Header.AUTHORIZATION",
+            "Header.Proxy-Authorization",
         ] {
             assert!(!is_sent(key, &used), "{key} is left out");
         }
