@@ -100,6 +100,8 @@ pub(crate) unsafe extern "C" fn take_value_string(
 /// could not read it. `read` writes as much of the string as fits into the
 /// buffer it is given and returns the string's full length, so a longer
 /// string is read again into a buffer that fits it.
+// Only the Hash value profiles and the tests still read through a shim.
+#[cfg(any(feature = "dd", test))]
 pub(crate) fn read_metadata_string(
     mut read: impl FnMut(*mut c_char, usize) -> usize,
 ) -> Option<String> {
