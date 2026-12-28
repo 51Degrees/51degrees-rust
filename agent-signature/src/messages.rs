@@ -26,6 +26,11 @@
 /// No signature headers were in the request.
 pub(crate) const NO_VALUE_DETAIL_ABSENT: &str = "No signature headers were present in the request";
 
+/// The signature was passed on by another server and forwarded evidence is
+/// not trusted.
+pub(crate) const NO_VALUE_DETAIL_FORWARDED: &str =
+    "The signature was not in the request headers, so this element did not check it.";
+
 /// The signature simply did not carry the detail.
 pub(crate) const NO_VALUE_DETAIL_NOT_SENT: &str = "The signature did not carry this information";
 

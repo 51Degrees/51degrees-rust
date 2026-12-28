@@ -71,6 +71,15 @@ const FORWARDED_KEYS: [&str; 8] = [
     "query.request-query",
 ];
 
+/// The keys that settle the scheme, which the element accepts where no fixed
+/// scheme is set.
+const SCHEME_KEYS: [&str; 4] = [
+    "server.request-scheme",
+    "header.forwarded",
+    "header.x-origin-proto",
+    "header.x-forwarded-proto",
+];
+
 /// A header none of the accepted keys names, with the value it is signed
 /// with.
 const X_TEST: (&str, &str) = ("header.x-test", "covered");
@@ -1298,7 +1307,12 @@ fn only_spaces_and_tabs_are_trimmed_from_a_covered_value() {
             (format!(" \t{value}\t "), (STATUS_VERIFIED, REASON_VERIFIED)),
             (
                 format!("{value}\u{b}"),
-                (STATUS_INVALID, REASON_SIGNATURE_MISMATCH),
+                if signer.extra.iter().any(|(name, _)| name == "\"@scheme\"") {
+                    // Neither http nor https, so the scheme is not known.
+                    (STATUS_UNVERIFIED, REASON_COMPONENT_UNAVAILABLE)
+                } else {
+                    (STATUS_INVALID, REASON_SIGNATURE_MISMATCH)
+                },
             ),
             (
                 format!("{value}\u{a0}"),
@@ -1514,8 +1528,12 @@ fn a_query_string_cannot_stand_in_for_the_request() {
     ];
     assert_eq!(
         outcome(&harness.process(&evidence)),
-        (STATUS_ABSENT.to_owned(), REASON_NO_SIGNATURE.to_owned())
+        (
+            STATUS_UNVERIFIED.to_owned(),
+            REASON_FORWARDED_NOT_TRUSTED.to_owned()
+        )
     );
+    assert_eq!(harness.client.total(), 0);
 
     let trusted = Harness::new(
         FakeClient::default().with(
@@ -1528,13 +1546,17 @@ fn a_query_string_cannot_stand_in_for_the_request() {
 }
 
 #[test]
-fn the_element_accepts_its_eight_keys_and_no_others() {
+fn the_element_names_its_eight_keys_and_accepts_six_more() {
     let element = AgentSignatureElement::builder()
         .set_http_client(Arc::new(FakeClient::default()))
         .build()
         .unwrap();
     let filter = element.evidence_key_filter();
-    for key in ACCEPTED_KEYS {
+    for key in ACCEPTED_KEYS
+        .iter()
+        .chain(&SCHEME_KEYS)
+        .chain(&FORWARDED_KEYS[..2])
+    {
         assert!(filter.include(key), "{key}");
         assert!(filter.include(&key.to_uppercase()), "{key}");
     }
@@ -1544,13 +1566,21 @@ fn the_element_accepts_its_eight_keys_and_no_others() {
         "header.user-agent",
         "server.http-request",
         "server.client-ip",
-        "query.signature",
         "cookie.signature",
-    ] {
+        "query.request-scheme",
+        "query.forwarded",
+        "server.forwarded",
+        "header.request-scheme",
+    ]
+    .iter()
+    .chain(&FORWARDED_KEYS[2..])
+    {
         assert!(!filter.include(key), "{key}");
+        assert_eq!(filter.order(key), None, "{key}");
     }
     let mut named = filter.named_keys().unwrap();
     named.sort();
+    assert!(filter.unlisted_vary_keys().is_empty());
     let mut expected: Vec<String> = ACCEPTED_KEYS.iter().map(|key| key.to_string()).collect();
     expected.sort();
     assert_eq!(named, expected);
@@ -1572,7 +1602,11 @@ fn trusting_forwarded_evidence_adds_the_eight_names_under_query_and_no_others() 
         .build()
         .unwrap();
     let filter = element.evidence_key_filter();
-    for key in ACCEPTED_KEYS.iter().chain(FORWARDED_KEYS.iter()) {
+    for key in ACCEPTED_KEYS
+        .iter()
+        .chain(&FORWARDED_KEYS)
+        .chain(&SCHEME_KEYS)
+    {
         assert!(filter.include(key), "{key}");
         assert!(filter.include(&key.to_uppercase()), "{key}");
     }
@@ -1589,13 +1623,58 @@ fn trusting_forwarded_evidence_adds_the_eight_names_under_query_and_no_others() 
     }
     let mut named = filter.named_keys().unwrap();
     named.sort();
-    let mut expected: Vec<String> = ACCEPTED_KEYS
-        .iter()
-        .chain(FORWARDED_KEYS.iter())
-        .map(|key| key.to_string())
-        .collect();
+    assert_eq!(filter.unlisted_vary_keys(), SCHEME_KEYS[1..]);
+    // A caller learns from the names what to send, so none is a query key.
+    let mut expected: Vec<String> = ACCEPTED_KEYS.iter().map(|key| key.to_string()).collect();
     expected.sort();
     assert_eq!(named, expected);
+}
+
+/// A fixed scheme needs none of the four keys, so they stay out of the cache
+/// keys and the ETag.
+#[test]
+fn a_fixed_scheme_leaves_out_the_keys_that_settle_the_scheme() {
+    for trusted in [false, true] {
+        let element = AgentSignatureElement::builder()
+            .set_http_client(Arc::new(FakeClient::default()))
+            .set_trust_forwarded_evidence(trusted)
+            .set_fixed_scheme("https")
+            .build()
+            .unwrap();
+        let filter = element.evidence_key_filter();
+        for key in SCHEME_KEYS {
+            assert!(!filter.include(key), "{key}");
+        }
+        for key in ACCEPTED_KEYS {
+            assert!(filter.include(key), "{key}");
+        }
+        assert!(filter.unlisted_vary_keys().is_empty());
+    }
+}
+
+/// A signature reads a covered header from the eight keys alone, so a header
+/// that settles the scheme is not one it can cover.
+#[test]
+fn a_covered_header_that_settles_the_scheme_is_refused() {
+    for (name, value) in [
+        ("forwarded", "proto=https"),
+        ("x-origin-proto", "https"),
+        ("x-forwarded-proto", "https"),
+    ] {
+        let signed = Signer {
+            extra: vec![(format!("\"{name}\""), value.to_owned())],
+            ..Signer::default()
+        }
+        .sign();
+        let key = format!("header.{name}");
+        for harness in [Harness::with_test_key(), trusting_harness()] {
+            assert_eq!(
+                outcome(&harness.process_signed(&signed, &[(&key, value)])),
+                component_unavailable(),
+                "{name}"
+            );
+        }
+    }
 }
 
 #[test]

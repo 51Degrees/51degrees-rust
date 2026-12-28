@@ -85,8 +85,10 @@
 //! also accepts the same eight names under `query.`, being `query.signature`,
 //! `query.signature-input`, `query.signature-agent`, `query.host`,
 //! `query.protocol`, `query.request-method`, `query.request-path` and
-//! `query.request-query`. It accepts no other key. With the option off, which
-//! is the default, it accepts no `query.` key at all. With it on, the element
+//! `query.request-query`. With the option off, which is the default, it accepts
+//! `query.signature` and `query.signature-input` alone, and a Web Bot Auth
+//! signature found there reports Unverified with the reason
+//! ForwardedNotTrusted. With it on, the element
 //! reads the `query.` keys where `query.signature` or `query.signature-input`
 //! holds something, and the request's own headers where both are blank or
 //! missing. It never reads a mix of the `query.` keys and the `header.` and
@@ -97,9 +99,20 @@
 //! leave out an empty port, as in `example.com:`, the same way as the default
 //! port of the scheme.
 //!
+//! Where no scheme is set with
+//! [`AgentSignatureElementBuilder::set_fixed_scheme`], the element also accepts
+//! `server.request-scheme`, `header.forwarded`, `header.x-origin-proto`, and
+//! `header.x-forwarded-proto`. They settle the scheme of `@scheme`,
+//! `@target-uri`, and the default port of `@authority`, and the three headers
+//! count only with forwarded evidence trusted. A signature read from the
+//! `query.` keys takes its scheme from `query.protocol` alone, whether or not
+//! one is set. Where the scheme is not known, a signature that needs it reports
+//! Unverified with the reason ComponentUnavailable. The element names none of these keys, nor any
+//! `query.` key, in the list a caller reads to learn what to send.
+//!
 //! A signature may cover any request header, but the element reads a covered
-//! header only from the keys above, under the prefix the signature arrived
-//! under. A signature covering any other header, such as `content-type`,
+//! header only from the first eight keys above, under the prefix the signature
+//! arrived under. A signature covering any other header, such as `content-type`,
 //! reports Unverified with the reason ComponentUnavailable, with forwarded
 //! evidence trusted or not. The element does not read such a header from
 //! other evidence or from the web request a web integration gives as
@@ -185,6 +198,7 @@ mod keys;
 mod messages;
 mod pending;
 mod request_text;
+mod scheme;
 mod signature_agent;
 mod signature_base;
 mod signature_input;

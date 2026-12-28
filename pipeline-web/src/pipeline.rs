@@ -528,14 +528,16 @@ impl fmt::Debug for VaryList {
 /// contribute the headers their data files define and the JavaScript builder
 /// the host and protocol headers. A filter that decides key by key and has no
 /// list is probed with the fixed set of headers the 51Degrees elements are
-/// known to accept, so such an element still names the common headers.
+/// known to accept, so such an element still names the common headers. Either
+/// kind can add headers through
+/// [`fiftyone_pipeline_core::EvidenceKeyFilter::unlisted_vary_keys`].
 fn collect_vary_whitelist(elements: &[Arc<dyn FlowElement>]) -> EvidenceKeyFilterWhitelist {
     let header_prefix = format!("{EVIDENCE_HTTP_HEADER_PREFIX}.");
     let mut keys: Vec<String> = Vec::new();
 
     for element in elements {
         let filter = element.evidence_key_filter();
-        let named: Vec<String> = match filter.named_keys() {
+        let mut named: Vec<String> = match filter.named_keys() {
             Some(named) => named
                 .into_iter()
                 .filter(|key| key.starts_with(&header_prefix))
@@ -546,6 +548,7 @@ fn collect_vary_whitelist(elements: &[Arc<dyn FlowElement>]) -> EvidenceKeyFilte
                 .map(|candidate| (*candidate).to_owned())
                 .collect(),
         };
+        named.extend(filter.unlisted_vary_keys());
         for key in named {
             if !keys.iter().any(|k| k == &key) {
                 keys.push(key);

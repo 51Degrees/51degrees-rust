@@ -480,6 +480,22 @@ fn a_trusted_forwarded_signature_makes_a_crawler() {
     assert_crawler(&result, STATUS_VERIFIED);
 }
 
+/// A signature another server passed on is not checked, and says nothing about
+/// who sent the request.
+#[test]
+fn a_signature_that_was_passed_on_is_not_web_bot_auth() {
+    let one = Signer::default().sign();
+    let evidence = [
+        ("query.signature", one.signature.as_str()),
+        ("query.signature-input", one.signature_input.as_str()),
+        ("header.host", "example.com"),
+    ];
+    let result = run(&with_test_key(), &evidence);
+    assert_eq!(result.status, STATUS_UNVERIFIED);
+    assert_eq!(result.reason, REASON_FORWARDED_NOT_TRUSTED);
+    assert_unchanged(&result);
+}
+
 #[test]
 fn one_signature_header_without_the_other_is_not_web_bot_auth() {
     let signed = Signer::default().sign();

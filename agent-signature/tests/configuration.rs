@@ -124,6 +124,7 @@ fn assert_defaults(element: &AgentSignatureElement) {
     assert_eq!(element.max_lifetime(), Duration::ZERO);
     assert!(element.allow_legacy_signature_agent());
     assert!(!element.trust_forwarded_evidence());
+    assert_eq!(element.fixed_scheme(), None);
     assert_eq!(element.reachability_check_url(), None);
     assert!(!element.allow_inline_directory());
     assert_eq!(element.max_response_bytes(), 262_144);
@@ -162,6 +163,7 @@ fn every_setting_is_read_as_dotnet_reads_it() {
         ("MaxLifetime", "01:00:00"),
         ("Registry", "https://example.com/registry.txt"),
         ("TrustForwardedEvidence", "true"),
+        ("FixedScheme", "https"),
         ("ReachabilityCheckUrl", reachability),
         ("AllowLegacySignatureAgent", "false"),
         ("AllowInlineDirectory", "True"),
@@ -176,6 +178,7 @@ fn every_setting_is_read_as_dotnet_reads_it() {
     assert_eq!(element.max_lifetime(), Duration::from_secs(60 * 60));
     assert_eq!(element.registries(), ["https://example.com/registry.txt"]);
     assert!(element.trust_forwarded_evidence());
+    assert_eq!(element.fixed_scheme(), Some("https"));
     assert_eq!(element.reachability_check_url(), Some(reachability));
     assert!(!element.allow_legacy_signature_agent());
     assert!(element.allow_inline_directory());
@@ -192,6 +195,19 @@ fn a_setting_is_found_with_or_without_set_in_any_case() {
     assert_eq!(element.cache_size(), 7);
     assert_eq!(element.wait_budget(), Duration::from_secs(2));
     assert_eq!(element.registries(), ["https://example.com/r.txt"]);
+}
+
+#[test]
+fn a_fixed_scheme_is_http_or_https() {
+    for scheme in ["", "HTTPS", "https ", "ftp", "https:"] {
+        assert!(
+            message(with(&[("FixedScheme", scheme)]))
+                .contains("The fixed scheme must be 'http' or 'https'"),
+            "{scheme:?}"
+        );
+    }
+    let element = element(with(&[("FixedScheme", "http")]));
+    assert_eq!(element.fixed_scheme(), Some("http"));
 }
 
 /// .NET gives these as the inner message of "Exception has been thrown by
@@ -433,6 +449,7 @@ fn an_unknown_setting_lists_dotnets_settings() {
         "SetMaxLifetime (TimeSpan)",
         "SetRegistry (String)",
         "SetTrustForwardedEvidence (Boolean)",
+        "SetFixedScheme (String)",
         "SetReachabilityCheckUrl (String)",
         "SetAllowLegacySignatureAgent (Boolean)",
         "SetAllowInlineDirectory (Boolean)",
@@ -477,7 +494,7 @@ fn the_element_named_twice_is_made_twice() {
     assert_eq!(keys, ["agent-signature", "agent-signature"]);
     let trusted: Vec<bool> = elements
         .iter()
-        .map(|e| e.evidence_key_filter().include("query.signature"))
+        .map(|e| e.evidence_key_filter().include("query.host"))
         .collect();
     assert_eq!(trusted, [false, true]);
     assert_defaults(&element(Ok(pipeline)));

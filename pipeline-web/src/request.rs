@@ -48,6 +48,8 @@
 //!   lands under the same keys as a GET,
 //! - the client IP address becomes `server.client-ip`,
 //! - the request protocol (`http` or `https`) becomes `header.protocol`,
+//! - the scheme of the connection becomes `server.request-scheme`, where the
+//!   adapter supplies it,
 //! - where the adapter supplies the request line, the method, the path and the
 //!   query string become `server.request-method`, `server.request-path` and
 //!   `server.request-query`, exactly as the request line carried them.
@@ -65,7 +67,8 @@
 use fiftyone_pipeline_core::constants::{
     EVIDENCE_CLIENT_IP_KEY, EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_HEADER_PREFIX,
     EVIDENCE_PROTOCOL_KEY, EVIDENCE_QUERY_PREFIX, EVIDENCE_REQUEST_METHOD_KEY,
-    EVIDENCE_REQUEST_PATH_KEY, EVIDENCE_REQUEST_QUERY_KEY, EVIDENCE_SEPARATOR,
+    EVIDENCE_REQUEST_PATH_KEY, EVIDENCE_REQUEST_QUERY_KEY, EVIDENCE_REQUEST_SCHEME_KEY,
+    EVIDENCE_SEPARATOR,
 };
 use fiftyone_pipeline_core::{Evidence, EvidenceBuilder, EvidenceKeyFilter};
 
@@ -121,6 +124,16 @@ pub trait RequestData {
         } else {
             "http".to_owned()
         }
+    }
+
+    /// The scheme of the connection the request came over, `"http"` or
+    /// `"https"`, or an empty string where the server does not say which.
+    ///
+    /// Take it from the server or framework, never from a header or from the
+    /// request target. The default returns `None`, which leaves
+    /// `server.request-scheme` out of the evidence.
+    fn connection_scheme(&self) -> Option<String> {
+        None
     }
 
     /// The value of the request `Origin` header, if present.
@@ -210,7 +223,8 @@ fn prefixed(prefix: &str, field: &str) -> String {
 /// requires. The key keeps the spelling of the first line.
 ///
 /// Sources are added in the order headers, cookies, query parameters, form
-/// parameters, then the client IP, the protocol and the request line. Because
+/// parameters, then the client IP, the protocol, the scheme of the connection,
+/// and the request line. Because
 /// form parameters share the `query.` prefix with query-string parameters, a
 /// form field overwrites a query field of the same name (last-writer-wins).
 /// The [`Evidence`] itself lowercases keys, so matching downstream is
@@ -282,6 +296,12 @@ fn request_entries(request: &dyn RequestData) -> Vec<(String, String)> {
     // JavaScript builder can construct an absolute callback URL even when no
     // explicit protocol header was sent.
     entries.push((EVIDENCE_PROTOCOL_KEY.to_owned(), request.protocol()));
+
+    // An empty value says that the server cannot tell the scheme, so it is
+    // kept.
+    if let Some(scheme) = request.connection_scheme() {
+        entries.push((EVIDENCE_REQUEST_SCHEME_KEY.to_owned(), scheme));
+    }
 
     // The request line goes in whole or not at all, with the query empty
     // where the target has none, so that a missing key always means the

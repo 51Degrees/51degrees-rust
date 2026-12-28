@@ -335,5 +335,27 @@
     "dotnet": {"pattern": ["*<Sequence>6</Sequence>*"]},
     "rust": {"pattern": ["*<Sequence>1</Sequence>*"]},
     "reason": "The usage records hold the sequence, as the evidenceAfter entry for this case says."
+  },
+  {
+    "path": "properties.agent-signature.agentsignature",
+    "kind": "value",
+    "cases": ["agent-signature-query-string"],
+    "dotnet": {"value": ["Absent"]},
+    "rust": {"value": ["Unverified"]},
+    "reason": "The Agent Signature Element's specification has it report a Web Bot Auth signature found only in the query string or the form as Unverified, with the reason ForwardedNotTrusted, when forwarded evidence is not trusted. .NET reports a signature found only in the query string as Absent up to 4.5.130."
+  },
+  {
+    "path": "properties.agent-signature.agentsignaturereason",
+    "kind": "value",
+    "cases": ["agent-signature-query-string"],
+    "dotnet": {"value": ["NoSignature"]},
+    "rust": {"value": ["ForwardedNotTrusted"]},
+    "reason": "The Agent Signature Element's specification has it report a Web Bot Auth signature found only in the query string or the form as Unverified, with the reason ForwardedNotTrusted, when forwarded evidence is not trusted. .NET reports a signature found only in the query string as Absent up to 4.5.130."
+  },
+  {
+    "path": "properties.agent-signature.*",
+    "kind": "noValueMessage",
+    "cases": ["agent-signature-query-string"],
+    "reason": "The Agent Signature Element's specification has it report a Web Bot Auth signature found only in the query string or the form as Unverified, with the reason ForwardedNotTrusted, when forwarded evidence is not trusted. .NET reports a signature found only in the query string as Absent up to 4.5.130. So the reason the other properties have no value says the signature was not in the request headers, where .NET says there were no signature headers."
   }
 ]

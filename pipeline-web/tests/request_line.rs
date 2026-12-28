@@ -20,11 +20,12 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! The request line evidence, which the agent signature element rebuilds a
-//! signed request from.
+//! The request line and the scheme of the connection as evidence, which the
+//! agent signature element rebuilds a signed request from.
 
 use fiftyone_pipeline_core::constants::{
-    EVIDENCE_REQUEST_METHOD_KEY, EVIDENCE_REQUEST_PATH_KEY, EVIDENCE_REQUEST_QUERY_KEY,
+    EVIDENCE_PROTOCOL_KEY, EVIDENCE_REQUEST_METHOD_KEY, EVIDENCE_REQUEST_PATH_KEY,
+    EVIDENCE_REQUEST_QUERY_KEY, EVIDENCE_REQUEST_SCHEME_KEY,
 };
 use fiftyone_pipeline_core::{Evidence, EvidenceKeyFilterWhitelist};
 use fiftyone_pipeline_web::{build_evidence, RequestData};
@@ -33,6 +34,7 @@ use fiftyone_pipeline_web::{build_evidence, RequestData};
 struct LineRequest {
     method: Option<&'static str>,
     target: Option<&'static str>,
+    scheme: Option<&'static str>,
 }
 
 impl RequestData for LineRequest {
@@ -63,6 +65,10 @@ impl RequestData for LineRequest {
     fn request_target(&self) -> Option<String> {
         self.target.map(str::to_owned)
     }
+
+    fn connection_scheme(&self) -> Option<String> {
+        self.scheme.map(str::to_owned)
+    }
 }
 
 /// The evidence for a request, with a filter asking for the request line.
@@ -72,7 +78,35 @@ fn evidence(method: Option<&'static str>, target: Option<&'static str>) -> Evide
         EVIDENCE_REQUEST_PATH_KEY,
         EVIDENCE_REQUEST_QUERY_KEY,
     ]);
-    build_evidence(&LineRequest { method, target }, &filter)
+    let request = LineRequest {
+        method,
+        target,
+        scheme: None,
+    };
+    build_evidence(&request, &filter)
+}
+
+/// The scheme an adapter gives is evidence as it is, an empty one included,
+/// and one it does not give is left out. It needs no request line.
+#[test]
+fn the_scheme_of_the_connection_is_what_the_adapter_gives() {
+    for scheme in [Some("http"), Some("https"), Some(""), None] {
+        let request = LineRequest {
+            method: None,
+            target: None,
+            scheme,
+        };
+        let filter =
+            EvidenceKeyFilterWhitelist::new([EVIDENCE_REQUEST_SCHEME_KEY, EVIDENCE_PROTOCOL_KEY]);
+        let evidence = build_evidence(&request, &filter);
+        assert_eq!(evidence.get(EVIDENCE_REQUEST_SCHEME_KEY), scheme);
+        assert_eq!(evidence.get(EVIDENCE_PROTOCOL_KEY), Some("https"));
+        let whole = evidence.http_request().unwrap();
+        assert_eq!(whole.get(EVIDENCE_REQUEST_SCHEME_KEY), scheme);
+        assert!(
+            build_evidence(&request, &EvidenceKeyFilterWhitelist::new(["header.host"])).is_empty()
+        );
+    }
 }
 
 #[test]
@@ -110,6 +144,7 @@ fn the_request_line_is_left_out_where_no_element_asks_for_it() {
     let request = LineRequest {
         method: Some("GET"),
         target: Some("/?a=1"),
+        scheme: None,
     };
     assert!(build_evidence(&request, &filter).is_empty());
 }
