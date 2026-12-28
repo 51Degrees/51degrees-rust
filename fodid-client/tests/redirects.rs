@@ -33,10 +33,11 @@ use fodid::{Creator, Crypto, FodId};
 use fodid_client::{DidClient, Error, HumanConfidenceClient};
 use stand_in::StandIn;
 
-const RESOURCE_KEY: &str = "RK-test-0000-QRST";
-const LICENCE_KEY: &str = "LK-test-0000-ABCD";
+// No run of four digits, as a port number in a message can hold one.
+const RESOURCE_KEY: &str = "RK-test-fake-QRST";
+const LICENCE_KEY: &str = "LK-test-fake-ABCD";
 const SEALED: &str = "c2VhbGVkLXRlc3QtdmFsdWU=";
-const TRANSACTION: &str = "txn-test-1234";
+const TRANSACTION: &str = "txn-test-fake";
 
 /// The redirect statuses a call must not follow.
 const REDIRECTS: [u16; 5] = [301, 302, 303, 307, 308];

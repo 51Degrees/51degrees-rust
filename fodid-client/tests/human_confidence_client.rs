@@ -32,9 +32,10 @@ use fodid_client::{
 };
 use stand_in::StandIn;
 
-const LICENSE_KEY: &str = "LK-test-0000-ABCD";
+// No run of four digits, as a port number in a message can hold one.
+const LICENSE_KEY: &str = "LK-test-fake-ABCD";
 const SEALED: &str = "c2VhbGVkLXRlc3QtdmFsdWU=";
-const TRANSACTION: &str = "txn-test-1234";
+const TRANSACTION: &str = "txn-test-fake";
 
 fn client(base: &str) -> HumanConfidenceClient {
     HumanConfidenceClient::builder(LICENSE_KEY)
