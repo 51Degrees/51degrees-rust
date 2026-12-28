@@ -4100,6 +4100,10 @@ mod tests {
     #[test]
     fn a_changed_record_changes_only_what_it_holds() {
         let Some(data_file) = ipi_data_file() else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "a run in CI needs the data file"
+            );
             eprintln!("no IP Intelligence data file found; skipping a changed record");
             return;
         };
@@ -4485,6 +4489,10 @@ mod tests {
     #[test]
     fn value_metadata_from_c_is_what_the_shim_gave() {
         let Some(path) = ipi_data_file() else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "a run in CI needs the data file"
+            );
             eprintln!("no IP Intelligence data file found; skipping the value metadata comparison");
             return;
         };
