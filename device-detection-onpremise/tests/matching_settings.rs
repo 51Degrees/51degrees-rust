@@ -33,6 +33,7 @@ use fiftyone_device_detection_onpremise::{
     DeviceDetectionOnPremiseEngine, DeviceDetectionOnPremiseEngineBuilder,
 };
 use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+use fiftyone_native::dd::default_concurrency;
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};
 use fiftyone_pipeline_engines::OnPremiseAspectEngine;
@@ -125,11 +126,6 @@ fn matched_user_agents(
     let device = data.get(DEVICE_DATA_KEY).unwrap();
     let user_agents = device.user_agents();
     user_agents.value().unwrap().clone()
-}
-
-/// The number of processors, as the default expected concurrency counts them.
-fn processors() -> u16 {
-    std::thread::available_parallelism().map_or(1, |count| count.get() as u16)
 }
 
 #[test]
@@ -333,12 +329,20 @@ fn the_concurrency_is_the_processors() {
         eprintln!("no Hash data file found; skipping concurrency");
         return;
     };
-    for (profile, expected) in [
-        (PerformanceProfile::LowMemory, processors()),
-        (PerformanceProfile::HighPerformance, processors()),
-        (PerformanceProfile::Balanced, processors()),
-        (PerformanceProfile::Default, processors()),
+    for profile in [
+        PerformanceProfile::LowMemory,
+        PerformanceProfile::HighPerformance,
+        PerformanceProfile::Balanced,
+        PerformanceProfile::Default,
     ] {
+        // The C library counts the processors of the machine. This process can
+        // be held to fewer, so `available_parallelism` gives as many at most.
+        let expected = default_concurrency(profile);
+        assert!(
+            std::thread::available_parallelism().map_or(1, |count| count.get())
+                <= usize::from(expected),
+            "{expected}"
+        );
         let engine = DeviceDetectionOnPremiseEngineBuilder::new(&path)
             .performance_profile(profile)
             .build()
