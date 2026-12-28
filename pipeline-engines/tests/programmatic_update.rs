@@ -21,12 +21,12 @@
  * ********************************************************************* */
 
 //! A programmatic update, as the data-updates specification's "Programmatic
-//! update" section says. With automatic updates on it polls the update URL.
-//! With them off and a data file on disk it refreshes the engine from that
-//! file when the file is newer, and sends no request, even with an update URL
-//! set. With them off a memory data source, which has no file, needs no
-//! update and sends no request. The requests are seen by a local stand-in for
-//! the Distributor.
+//! update" section says. With an update URL set it requests that URL, whether
+//! automatic updates are on or off, and doesn't look at the data file on
+//! disk. With none it refreshes the engine from that file when the file is
+//! newer, and sends no request. The Distributor's own URL with no license key
+//! counts as none. The requests are seen by a local stand-in for the
+//! Distributor.
 #![cfg(feature = "data-update")]
 
 // This binary uses only part of the stand-in.
@@ -46,7 +46,8 @@ use fiftyone_pipeline_core::{
 };
 use fiftyone_pipeline_engines::{
     AspectEngine, AspectEngineDataFile, AspectPropertyMetaData, AutoUpdateStatus,
-    DataFileConfiguration, DataFileConfigurationBuilder, DataUpdateService, OnPremiseAspectEngine,
+    DataFileConfiguration, DataFileConfigurationBuilder, DataUpdateService, FiftyOneUrlFormatter,
+    OnPremiseAspectEngine, DISTRIBUTOR_URL,
 };
 
 /// The product of the data file, and the one the stand-in offers.
@@ -136,11 +137,11 @@ struct Fixture {
 
 impl Fixture {
     /// A data file holding [`OLD_DATA`] at a path, or a memory data source
-    /// when `test` is `None`, updated from the stand-in with the
-    /// configuration `configure` gives.
+    /// when `test` is `None`, updated from the stand-in, if there is one, with
+    /// the configuration `configure` gives.
     fn new(
         test: Option<&str>,
-        stand_in: &StandIn,
+        stand_in: Option<&StandIn>,
         configure: impl FnOnce(DataFileConfigurationBuilder) -> DataFileConfigurationBuilder,
     ) -> Fixture {
         let folder = test.map(|test| {
@@ -157,8 +158,11 @@ impl Fixture {
             Some(folder) => DataFileConfiguration::builder(folder.join("data.hash")),
             None => DataFileConfiguration::memory_builder(),
         }
-        .data_update_url(stand_in.url())
         .file_system_watcher_enabled(false);
+        let builder = match stand_in {
+            Some(stand_in) => builder.data_update_url(stand_in.url()),
+            None => builder,
+        };
         let data_file = Arc::new(AspectEngineDataFile::new(configure(builder).build()));
         data_file.record_product(Some(TAC.to_owned()));
         let engine = Arc::new(TestEngine::new(Arc::clone(&data_file)));
@@ -234,10 +238,66 @@ fn requests(stand_in: &StandIn) -> Vec<(Option<String>, u16)> {
         .collect()
 }
 
+/// The configuration of an update source, on top of what [`Fixture`] sets.
+type Source = fn(DataFileConfigurationBuilder) -> DataFileConfigurationBuilder;
+
+/// The sources that count as no update URL, with automatic updates off and on.
+/// The Distributor's own URL is left at automatic updates off, so that a
+/// check that requests it fails without a poll of its own.
+fn sources_without_a_url() -> Vec<(&'static str, Source)> {
+    vec![
+        ("no-url", |builder| builder.automatic_updates_enabled(false)),
+        ("no-url-automatic", |builder| {
+            builder.automatic_updates_enabled(true)
+        }),
+        ("no-key", |builder| {
+            builder
+                .automatic_updates_enabled(false)
+                .data_update_url(DISTRIBUTOR_URL)
+                .url_formatter(Some(Arc::new(FiftyOneUrlFormatter)))
+        }),
+        ("blank-key", |builder| {
+            builder
+                .automatic_updates_enabled(false)
+                .data_update_url(DISTRIBUTOR_URL)
+                .data_update_license_keys([" "])
+                .url_formatter(Some(Arc::new(FiftyOneUrlFormatter)))
+        }),
+    ]
+}
+
 #[test]
-fn with_automatic_updates_off_a_newer_file_is_applied_and_no_request_is_sent() {
+fn with_no_update_url_a_newer_file_is_applied() {
+    for (name, source) in sources_without_a_url() {
+        let fixture = Fixture::new(Some(&format!("newer-{name}")), None, source);
+        fixture.put_newer_file();
+
+        let status = fixture.service.check_for_update(&fixture.shared, None);
+
+        assert_eq!(status.unwrap(), AutoUpdateStatus::Success, "{name}");
+        assert_eq!(fixture.data(), FILE_DATA, "{name}");
+        assert_eq!(fixture.file(), FILE_DATA, "{name}");
+    }
+}
+
+#[test]
+fn with_no_update_url_an_unchanged_file_needs_no_update() {
+    for (name, source) in sources_without_a_url() {
+        let fixture = Fixture::new(Some(&format!("unchanged-{name}")), None, source);
+
+        let status = fixture.service.check_for_update(&fixture.shared, None);
+
+        assert_eq!(status.unwrap(), AutoUpdateStatus::NotNeeded, "{name}");
+        assert_eq!(fixture.refreshes(), 0, "{name}");
+        assert_eq!(fixture.file(), OLD_DATA, "{name}");
+    }
+}
+
+/// An application's own URL needs no license key.
+#[test]
+fn with_automatic_updates_off_the_update_url_is_requested_and_a_newer_file_left_alone() {
     let stand_in = serving();
-    let fixture = Fixture::new(Some("newer-file"), &stand_in, |builder| {
+    let fixture = Fixture::new(Some("own-url"), Some(&stand_in), |builder| {
         builder.automatic_updates_enabled(false)
     });
     fixture.put_newer_file();
@@ -245,31 +305,36 @@ fn with_automatic_updates_off_a_newer_file_is_applied_and_no_request_is_sent() {
     let status = fixture.service.check_for_update(&fixture.shared, None);
 
     assert_eq!(status.unwrap(), AutoUpdateStatus::Success);
-    assert_eq!(fixture.data(), FILE_DATA);
-    assert_eq!(fixture.file(), FILE_DATA);
-    assert_eq!(requests(&stand_in), []);
+    assert_eq!(fixture.data(), SERVED_DATA);
+    assert_eq!(fixture.file(), SERVED_DATA);
+    assert_eq!(
+        requests(&stand_in),
+        [(None, 300), (Some(TAC.to_owned()), 200)]
+    );
 }
 
 #[test]
-fn with_automatic_updates_off_an_unchanged_file_needs_no_update_and_no_request_is_sent() {
-    let stand_in = serving();
-    let fixture = Fixture::new(Some("unchanged-file"), &stand_in, |builder| {
+fn a_newer_file_is_not_applied_when_the_server_has_nothing_newer() {
+    let stand_in = StandIn::new(&[TAC], None);
+    let fixture = Fixture::new(Some("not-modified"), Some(&stand_in), |builder| {
         builder.automatic_updates_enabled(false)
     });
+    fixture.put_newer_file();
 
     let status = fixture.service.check_for_update(&fixture.shared, None);
 
     assert_eq!(status.unwrap(), AutoUpdateStatus::NotNeeded);
     assert_eq!(fixture.refreshes(), 0);
-    assert_eq!(fixture.data(), OLD_DATA);
-    assert_eq!(fixture.file(), OLD_DATA);
-    assert_eq!(requests(&stand_in), []);
+    assert_eq!(
+        requests(&stand_in),
+        [(None, 300), (Some(TAC.to_owned()), 304)]
+    );
 }
 
 #[test]
 fn with_automatic_updates_on_the_update_url_is_polled() {
     let stand_in = serving();
-    let fixture = Fixture::new(Some("polled"), &stand_in, |builder| {
+    let fixture = Fixture::new(Some("polled"), Some(&stand_in), |builder| {
         builder.automatic_updates_enabled(true)
     });
 
@@ -287,7 +352,7 @@ fn with_automatic_updates_on_the_update_url_is_polled() {
 #[test]
 fn with_automatic_updates_on_a_memory_data_source_is_polled() {
     let stand_in = serving();
-    let fixture = Fixture::new(None, &stand_in, |builder| {
+    let fixture = Fixture::new(None, Some(&stand_in), |builder| {
         builder.automatic_updates_enabled(true)
     });
 
@@ -302,16 +367,30 @@ fn with_automatic_updates_on_a_memory_data_source_is_polled() {
 }
 
 #[test]
-fn with_automatic_updates_off_a_memory_data_source_needs_no_update_and_no_request_is_sent() {
+fn with_automatic_updates_off_a_memory_data_source_requests_its_update_url() {
     let stand_in = serving();
-    let fixture = Fixture::new(None, &stand_in, |builder| {
+    let fixture = Fixture::new(None, Some(&stand_in), |builder| {
         builder.automatic_updates_enabled(false)
     });
 
     let status = fixture.service.check_for_update(&fixture.shared, None);
 
-    assert_eq!(status.unwrap(), AutoUpdateStatus::NotNeeded);
-    assert_eq!(fixture.refreshes(), 0);
-    assert_eq!(fixture.data(), OLD_DATA);
-    assert_eq!(requests(&stand_in), []);
+    assert_eq!(status.unwrap(), AutoUpdateStatus::Success);
+    assert_eq!(fixture.data(), SERVED_DATA);
+    assert_eq!(
+        requests(&stand_in),
+        [(None, 300), (Some(TAC.to_owned()), 200)]
+    );
+}
+
+#[test]
+fn with_no_update_url_a_memory_data_source_needs_no_update() {
+    for (name, source) in sources_without_a_url() {
+        let fixture = Fixture::new(None, None, source);
+
+        let status = fixture.service.check_for_update(&fixture.shared, None);
+
+        assert_eq!(status.unwrap(), AutoUpdateStatus::NotNeeded, "{name}");
+        assert_eq!(fixture.refreshes(), 0, "{name}");
+    }
 }

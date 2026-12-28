@@ -201,8 +201,7 @@ fn download(
         .decompress_content(false)
         .verify_md5(false)
         .verify_modified_since(false)
-        // On, so a programmatic check polls the URL. The first scheduled
-        // poll is a day away, after the test ends.
+        // The first scheduled poll is a day away, after the test ends.
         .automatic_updates_enabled(true)
         .polling_interval_seconds(24 * 60 * 60)
         .max_randomisation_seconds(0)

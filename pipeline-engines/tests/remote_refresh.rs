@@ -25,9 +25,8 @@
 //! These exercise the remote-poll path (download, MD5 verify, gzip decompress,
 //! write to disk and refresh the engine) without reaching the real 51Degrees
 //! distributor, by spinning up a [`tiny_http`] server that serves a known
-//! payload. A data file on disk has automatic updates on, because a
-//! programmatic check polls its URL only then. The first scheduled poll is
-//! an interval away, after each test ends.
+//! payload. The first scheduled poll is an interval away, after each test
+//! ends.
 //!
 //! Gated on the `data-update` feature, which compiles the service this test
 //! drives. Without it the service (and its reqwest/notify dependencies) is not
@@ -281,24 +280,17 @@ fn start_not_modified_server() -> (String, std::thread::JoinHandle<Option<String
     (url, handle)
 }
 
-/// `If-Modified-Since` carries the publish date the data holds, or the data
-/// file's modified time when the data holds none, as the specification
-/// allows. A memory data source with no publish date sends no date.
+/// `If-Modified-Since` carries the publish date of the data the engine has,
+/// and isn't sent when that date isn't known.
 #[test]
-fn if_modified_since_is_the_publish_date_or_the_file_modified_time() {
+fn if_modified_since_is_the_publish_date_or_is_not_sent() {
     let dir = std::env::temp_dir().join(format!("fiftyone-dut-ims-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("device.dat");
     std::fs::write(&path, b"current data").unwrap();
-    let modified = DateTime::<Utc>::from(std::fs::metadata(&path).unwrap().modified().unwrap());
     let published = Utc.with_ymd_and_hms(2001, 2, 3, 0, 0, 0).unwrap();
     let cases = [
-        (
-            "a file with no publish date",
-            Some(&path),
-            None,
-            Some(modified),
-        ),
+        ("a file with no publish date", Some(&path), None, None),
         (
             "a file with a publish date",
             Some(&path),
