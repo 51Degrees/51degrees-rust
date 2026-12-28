@@ -76,3 +76,23 @@ fn the_built_in_client_follows_no_redirect_and_stops_reading_past_the_limit() {
 
     serving.join().unwrap();
 }
+
+#[test]
+fn the_built_in_client_refuses_a_name_of_the_machine_itself() {
+    let failed = ReqwestClient::new()
+        .unwrap()
+        .get(&HttpRequest {
+            url: "http://localhost:9/keys",
+            accept: "application/http-message-signatures-directory+json",
+            user_agent: "test",
+            timeout: Duration::from_secs(30),
+            max_response_bytes: 10,
+        })
+        .map(|response| response.status);
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|reason| reason.contains("the address may not be fetched")),
+        "{failed:?}"
+    );
+}
