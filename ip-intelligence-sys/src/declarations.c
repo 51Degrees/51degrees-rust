@@ -21,15 +21,16 @@
  * ********************************************************************* */
 
 /*
- * Compiled by build.rs to check the C structures declared by hand in
- * src/lib.rs. Rust cannot see a C header, so a changed structure would still
- * build and then read the wrong memory. An array of negative size is an error
- * in C, and the macros below declare one when a structure stops matching, so
- * the build fails instead.
+ * Compiled by build.rs to check the C functions and structures declared by
+ * hand in src/lib.rs. Rust cannot see a C header, so a changed parameter list
+ * or structure would still build and then pass the wrong arguments or read the
+ * wrong memory. Declaring a function again with different parameters is an
+ * error in C, and so is an array of negative size, which the macros below
+ * declare when a structure stops matching, so the build fails instead.
  *
- * Each structure here must match its Rust declaration, and uses the C field
- * names so that each field can be checked by name. A new C field that fits in
- * existing padding moves nothing, so these checks cannot see one.
+ * Each declaration here must match its Rust declaration. The structures use the
+ * C field names so that each field can be checked by name. A new C field that
+ * fits in existing padding moves nothing, so these checks cannot see one.
  */
 
 #include <stddef.h>

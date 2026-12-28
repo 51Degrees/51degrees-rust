@@ -151,17 +151,22 @@ fn main() {
 
     build.compile("fiftyone-ip-intelligence-c");
 
-    // Check the hand-written structures in src/lib.rs against the C headers
+    // Check the hand-written declarations in src/lib.rs against the C headers
     // being compiled (see src/declarations.c). The declarations are compiled
     // to an object only, with no library made of it, as a library whose
     // members define no global symbol draws a warning from the archive tool
     // on macOS. The object is not linked.
+    // GCC and Clang reject a conflicting redeclaration outright. MSVC only
+    // warns about one, with C4028 for a different parameter type and C4030 or
+    // C4031 for a longer or shorter parameter list, so those are made errors,
+    // which they stay with warnings off (/W0) in a user's build.
     let declarations = PathBuf::from(
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is always set by cargo"),
     )
     .join("src/declarations.c");
     println!("cargo:rerun-if-changed={}", declarations.display());
-    cc::Build::new()
+    let mut check = cc::Build::new();
+    check
         .file(&declarations)
         .include(&src)
         .define("FIFTYONE_DEGREES_IPI_SYMBOLS", None)
@@ -170,8 +175,11 @@ fn main() {
         .warnings(warnings_as_errors)
         .extra_warnings(warnings_as_errors)
         .warnings_into_errors(warnings_as_errors)
-        .cargo_metadata(false)
-        .compile_intermediates();
+        .cargo_metadata(false);
+    if check.get_compiler().is_like_msvc() {
+        check.flag("/we4028").flag("/we4030").flag("/we4031");
+    }
+    check.compile_intermediates();
 
     // The math library is required by the graph and weighted value code. The
     // threading layer's double-width (128-bit) compare-exchange lowers to a
