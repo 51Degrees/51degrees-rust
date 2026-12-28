@@ -59,6 +59,28 @@ if let Some(properties) = human_confidence(&data) {
 With no License Key, or no transaction kept for the page, the sealed result is
 not sent, and they are `Medium` and no source. Such a request is never cached.
 
+Every entry the pipeline logs about an error or a warning of any element, the
+error that processing returns, the messages the JSON builder writes, and every
+message of an error the engine returns leave out the License Key, the sealed
+result, and the transaction. In a pipeline with no Cloud Request Engine, a
+`DerivedCloudEngine` leaves the sealed result and the transaction out of those
+texts. The error in the flow data of an element of your own stays as that
+element gave it. A transaction the request came with is left out in the same
+way as the page's. With several Cloud Request Engines in a pipeline, the
+License Key of each is left out, whichever is first. The value of a `license`
+parameter in a text is left out too, whether or not it is an engine's. The data
+key that names the element in an entry or an error is written as it is. An
+element of your own can change the pipeline's texts too, with
+`FlowElement::error_log_text`.
+
+The places of the License Key are found first, and a match of another value
+that overlaps one is left out of the search.
+
+A null reason in the cloud's answer leaves out the same values, and the rest of
+the answer leaves out the License Key alone. A request that carries a sealed
+result, a transaction, a challenge, or the id of a page whose transaction the
+engine knows is neither served from the response cache nor stored in it.
+
 ### On a page
 
 Naming `HumanConfidence` makes the client script run the 51Degrees browser

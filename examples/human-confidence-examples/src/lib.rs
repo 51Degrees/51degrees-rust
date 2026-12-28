@@ -43,10 +43,12 @@
 //!    value with the account's License Key and the page's transaction, and
 //!    this server reads the two Properties it gives, `HumanConfidenceSource`,
 //!    `Passive` or `Active` as the cloud gives it, and `HumanConfidence`.
-//!    Where the sealed value wasn't redeemed, `HumanConfidence` is `Medium`
-//!    and `HumanConfidenceSource` has no value, with a message that says
-//!    why. This server never redeems anything itself, and
-//!    the License Key and the transaction stay on it.
+//!    It writes them to its log and tells the page only that the sealed
+//!    value was read on the server. Where the sealed value wasn't
+//!    redeemed, `HumanConfidence` is `Medium` and `HumanConfidenceSource`
+//!    has no value, with a message that says why. This server never
+//!    redeems anything itself, and the License Key and the transaction stay
+//!    on it.
 
 #![warn(missing_docs)]
 // A warning in a documentation example is an error, as everywhere else.
@@ -112,6 +114,9 @@ pub struct Settings {
     /// Whether the Resource Key includes HumanConfidence. When it doesn't,
     /// the page says so and links to [`CONTACT_URL`].
     pub human_confidence: bool,
+    /// Where the server writes the two Properties it read for each sealed
+    /// value. The console when `None`.
+    pub log: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 
 /// The router state.
@@ -290,6 +295,11 @@ fn page_with_find_out_more() -> String {
     PAGE.replacen("</body>", &html, 1)
 }
 
+/// The evidence this server supplies for its visitor and never takes from
+/// the request's headers, because a visitor can send headers of these names
+/// with any value.
+const SERVER_SUPPLIED: [&str; 3] = ["ja4", "h2", "client-ip"];
+
 /// The request header names the cloud reads, from its `evidencekeys` list.
 /// Only these are passed on, so headers such as Authorization stay here.
 async fn header_names(demo: &Demo) -> Result<&HashSet<String>, reqwest::Error> {
@@ -336,7 +346,7 @@ async fn ask_passive(
     let mut evidence: HashMap<String, String> = HashMap::new();
     for name in headers.keys() {
         let key = name.as_str().to_ascii_lowercase();
-        if names.contains(&key) {
+        if names.contains(&key) && !SERVER_SUPPLIED.contains(&key.as_str()) {
             let value = headers
                 .get_all(name)
                 .iter()
@@ -396,7 +406,9 @@ pub fn is_level(value: &str) -> bool {
 /// server only reads the two Properties it gives, which are the source the
 /// cloud gave, `Passive` or `Active`, and the level, or no source, with the
 /// message that says why, and `Medium` where the sealed value wasn't
-/// redeemed.
+/// redeemed. It writes them to its log and answers the page with no body,
+/// because the page only ever holds the sealed value. Anything done with
+/// the level is done here, on the server.
 async fn active(
     State(demo): State<Arc<Demo>>,
     Form(form): Form<HashMap<String, String>>,
@@ -412,6 +424,7 @@ async fn active(
     }
     let evidence = evidence.build();
     let demo_license_key = demo.settings.license_key.clone();
+    let demo_log = demo.settings.log.clone();
     // The engine's client returns futures that need not be Send, which an
     // axum handler can't hold, so the engine runs on a thread of its own.
     let runtime = tokio::runtime::Handle::current();
@@ -430,9 +443,8 @@ async fn active(
     .map_err(|e| e.to_string())
     .and_then(|read| read);
     match read {
-        Ok(Some(properties)) => json_response(
-            StatusCode::OK,
-            match properties.human_confidence_source().value() {
+        Ok(Some(properties)) => {
+            let read = match properties.human_confidence_source().value() {
                 Ok(source) => json!({
                     "source": source.as_str(),
                     "humanConfidence": properties.human_confidence().as_str(),
@@ -443,8 +455,14 @@ async fn active(
                     "sourceMessage": no_value.message,
                     "humanConfidence": properties.human_confidence().as_str(),
                 }),
-            },
-        ),
+            };
+            let line = format!("Human Confidence read on the server: {read}");
+            match &demo_log {
+                Some(log) => log(&line),
+                None => println!("{line}"),
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(None) => json_response(
             StatusCode::OK,
             json!({ "error": "The page sent no sealed value." }),

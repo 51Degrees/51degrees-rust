@@ -1,8 +1,8 @@
 [package]
 name = "fiftyone-ip-intelligence-onpremise"
 version = "4.5.2"
-description = "On-premise IP Intelligence and IP geolocation engine for Rust. Reads a 51Degrees IP Intelligence data file on your server to find an IP address's likely location (country, region, town, and coordinates), connection type, and network. Built on the 51Degrees Pipeline API, over the safe fiftyone-native wrapper. An alternative to MaxMind and IPinfo."
-keywords = ["ip-geolocation", "geoip", "asn", "maxmind", "ipinfo"]
+description = "On-premise IP Intelligence and IP geolocation engine for Rust. Reads a 51Degrees IP Intelligence data file on your server to find an IP address's likely location (country, region, town, and coordinates), connection type, and network. Built on the 51Degrees Pipeline API, over the safe fiftyone-native wrapper. An alternative to MaxMind, IP2Location, IPinfo, DB-IP and Digital Element."
+keywords = ["maxmind", "ip2location", "ipinfo", "geoip", "asn"]
 categories = ["network-programming", "web-programming"]
 edition.workspace = true
 rust-version.workspace = true

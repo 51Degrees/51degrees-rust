@@ -16,12 +16,14 @@ The page shows three rows, one for each step.
 1. **Passive.** The server asks the cloud itself, sending the visitor's
    request headers and IP address. It passes on only the headers the cloud
    lists in its `evidencekeys`, so headers such as `Authorization` stay on
-   the server. The call presents the Resource Key, so the cloud answers it
-   as it answers a browser. `HumanConfidence` is a sealed result, not a
-   level, and any source the cloud gives comes beside it. The server tells the page the result
-   is sealed and never shows it as a level. The server asks rather than
-   reading a level from the page, because a level sent by a browser can be
-   forged.
+   the server. It never passes on `ja4`, `h2`, or `client-ip` headers,
+   because a visitor can send those with any value. The IP address is the
+   address of the connection. The call presents the Resource Key, so the
+   cloud answers it as it answers a browser. `HumanConfidence` is a sealed
+   result, not a level, and any source the cloud gives comes beside it.
+   The server tells the page the result is sealed and never shows it as a
+   level. The server asks rather than reading a level from the page,
+   because a level sent by a browser can be forged.
 2. **Active.** The page loads the 51Degrees client script, which runs the
    browser tests. They take a few seconds. When the script completes,
    `HumanConfidenceSource` is `Active` where the browser ran the tests and
@@ -40,7 +42,10 @@ The page shows three rows, one for each step.
    value wasn't redeemed, `HumanConfidence` is `Medium` and
    `HumanConfidenceSource` has no value, with a message that says why. A
    page id the server didn't give, or one already used, is not
-   redeemed. The example never redeems a sealed value itself.
+   redeemed. The example never redeems a sealed value itself. The server
+   writes the two Properties to its log and answers the page with no body,
+   so the page never holds the level. Anything done with the level, such
+   as a decision or an analytics value, is done on the server.
 
 At startup the server checks the cloud's `accessibleproperties` for the
 Resource Key. If the key doesn't include `HumanConfidence`, the console and
@@ -151,8 +156,9 @@ tests don't check it.
    in place of a level.
 2. After a few seconds, the second row shows `Active`, or `Passive` where
    the tests couldn't run, and a sealed value.
-3. The third row shows the source the cloud gave, `Passive` or `Active`,
-   and the level the server read, or, where the sealed value wasn't
+3. The third row says the sealed value was read on the server. The
+   server's console shows the source the cloud gave, `Passive` or
+   `Active`, and the level it read, or, where the sealed value wasn't
    redeemed, `Medium` and the message that says why.
 
 If the second row shows `Passive`, the browser tests didn't run. The cloud

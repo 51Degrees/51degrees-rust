@@ -528,10 +528,10 @@
     });
   }
 
-  // Human confidence is read straight off the same payload, and only when
-  // the browser calls the service directly, as the service gives the
-  // value and this server has nothing to add to it. The page shows what
-  // came back and nothing more.
+  // Human confidence comes on the same payload, and only when the browser
+  // calls the service directly. It reaches the page sealed, and only a
+  // server redeems it, with a License Key, so the page never reads it as a
+  // level.
   function showHumanConfidence(data) {
     if (mode === "proxy") {
       show("s-human", "shown when the browser calls the service directly",
@@ -544,8 +544,8 @@
       show("s-human", "not returned for this resource key", NONE);
       return;
     }
-    show("s-human", value,
-      value === "High" ? PASS : (value === "Low" ? FAIL : PART));
+    show("s-human", "sealed value, " + String(value).length
+      + " characters, unreadable here", NONE);
   }
 
   // The licence-scoped identifiers, which are the ones this demo shows.

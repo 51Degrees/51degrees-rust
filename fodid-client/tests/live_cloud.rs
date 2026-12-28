@@ -29,13 +29,20 @@
 //! covers the whole server-side sequence:
 //!
 //! 1. Create. A call to the cloud `json` endpoint with the resource key is
-//!    the browser's route. Where the cloud hands out the browser tests, its
-//!    first answer carries no 51Did, which the test checks, and the
-//!    identifier is made on the server's route, a call with the license key
-//!    alone that requests HumanConfidence with the visitor's `ja4`, `h2` and
-//!    `client-ip`. Where it hands out none, the identifier comes on that
-//!    call. Each route asks at `id.usage=standard`, falling back to
-//!    `non-marketing` for a key that grants no marketing usage.
+//!    the browser's route. The test first asks the cloud's
+//!    `accessibleproperties` whether the key lists `derived.HumanConfidence`,
+//!    and says which it found. Where the key lists it, the cloud holds the
+//!    51Did on the first call and hands out the browser tests, so the 51Did
+//!    can carry their result. The test checks that first answer carries no
+//!    51Did, gives the browser test answers as the reason, and carries a
+//!    sealed `derived.humanconfidence`. The identifier comes on a second call
+//!    with the same evidence plus `51D_BTDone`, the sealed HumanConfidence
+//!    the browser tests send back once they have run. Where the key does not
+//!    list it, there is nothing to wait for. The first answer must carry no
+//!    sealed HumanConfidence and must not give the browser test answers as
+//!    the reason, and the identifier is taken from it. The test asks at
+//!    `id.usage=standard`, falling back to `non-marketing` for a key that
+//!    grants no marketing usage.
 //! 2. Read it back. [`FodId::from_base64`] parses what the cloud returned.
 //! 3. Verify through the cloud, with [`DidClient::verify`].
 //! 4. Verify offline, with [`DidClient::verify_signature_detailed`], which
@@ -315,22 +322,17 @@ fn get_with(url: &str, headers: &[(&str, &str)], what: &str) -> String {
 /// The 51Did properties a call names.
 const FODID_VALUES: &str = "fodid.idprobglobal,fodid.idproblic";
 
-/// The properties a server's call names, being the 51Did properties and
-/// HumanConfidence.
-const SERVER_VALUES: &str = "fodid.idprobglobal,fodid.idproblic,derived.humanconfidence";
-
-/// A visitor's JA4, in the form a TLS terminator reports it.
-const VISITOR_JA4: &str = "t13d1516h2_8daaf6152771_02713d6af862";
-
-/// A visitor's HTTP/2 SETTINGS, WINDOW_UPDATE, PRIORITY and pseudo-header
-/// order, separated by `|`.
-const VISITOR_H2: &str = "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p";
+/// The start of the reason the cloud gives for holding the 51Did on a
+/// browser's first call. The rest of the text is not pinned.
+const HELD_REASON: &str =
+    "Can not form IdProbGlobal. The browser test answers have not come back yet";
 
 /// Ask the cloud for an identifier with the resource key at the given usage,
 /// and return the whole response. A Resource Key call is the browser's
-/// route.
-fn create(resource_key: &str, usage: &str) -> serde_json::Value {
-    let url = format!(
+/// route. `answers` is the sealed HumanConfidence the browser tests send
+/// back as `51D_BTDone` once they have run, or `None` for the first call.
+fn create(resource_key: &str, usage: &str, answers: Option<&str>) -> serde_json::Value {
+    let mut url = format!(
         "{}json?resource={}&values={}&user-agent={}&client-ip={}&id.usage={}",
         endpoint(),
         encode(resource_key),
@@ -339,6 +341,9 @@ fn create(resource_key: &str, usage: &str) -> serde_json::Value {
         encode(CLIENT_IP_EVIDENCE),
         encode(usage),
     );
+    if let Some(answers) = answers {
+        url.push_str(&format!("&51D_BTDone={}", encode(answers)));
+    }
     let body = get(&url, "cloud json endpoint");
     serde_json::from_str(&body).expect("the cloud json response should be JSON")
 }
@@ -399,60 +404,303 @@ fn the_browser_tests_are_handed_out_where_their_script_is_present() {
     }
 }
 
-/// Assert that `response`, the first answer to a Resource Key call, hands
-/// out the browser tests and carries no 51Did, with a reason in its place.
-fn assert_browser_route(response: &serde_json::Value) {
+/// True if `value` has the shape of a sealed HumanConfidence, being 40 or
+/// more base64url characters.
+fn is_sealed(value: &str) -> bool {
+    value.len() >= 40
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+#[test]
+fn a_sealed_value_is_forty_or_more_base64url_characters() {
+    assert!(is_sealed(&"A-_z9".repeat(8)));
+    assert!(!is_sealed(&"A".repeat(39)));
+    assert!(!is_sealed(&format!("{}=", "A".repeat(40))));
+    assert!(!is_sealed(&format!("{}+", "A".repeat(40))));
+}
+
+/// Assert that `response`, the first answer to a Resource Key call at
+/// `usage`, is held for the browser tests, and return the sealed
+/// HumanConfidence it carries. That answer carries a sealed
+/// `derived.humanconfidence`, hands out the browser tests, carries no 51Did,
+/// and gives the browser test answers as the reason.
+fn assert_browser_route(response: &serde_json::Value, usage: &str) -> String {
+    let sealed = response
+        .get("derived")
+        .and_then(|derived| derived.get("humanconfidence"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        is_sealed(sealed),
+        "id.usage={usage}: the first answer carries a sealed HumanConfidence in \
+         derived.humanconfidence, so the key must list HumanConfidence. \
+         It got {} characters. The reason given for no 51Did: '{}'",
+        sealed.len(),
+        redact(first_null_reason(response))
+    );
     assert!(
         handed_browser_tests(response),
-        "a Resource Key call is handed the browser tests"
+        "id.usage={usage}: a Resource Key call is handed the browser tests"
     );
     let fodid = response
         .get("fodid")
         .expect("the answer carries the fodid member");
     assert!(
         first_identifier(fodid).is_none(),
-        "a Resource Key call's first answer carries no 51Did"
+        "id.usage={usage}: a Resource Key call's first answer carries no 51Did"
     );
-    let reasons = null_reasons(fodid);
-    assert!(!reasons.is_empty(), "the answer says why there is no 51Did");
-    eprintln!("the resource key's first answer carries the browser tests and no 51Did: {reasons}");
+    let reason = fodid
+        .get("idprobglobalnullreason")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        reason.starts_with(HELD_REASON),
+        "id.usage={usage}: the first answer gives the reason '{}' for no 51Did, \
+         and it should begin '{HELD_REASON}'",
+        redact(reason)
+    );
+    eprintln!(
+        "id.usage={usage}: the resource key's first answer carries the browser tests, \
+         no 51Did and a sealed HumanConfidence of {} characters.",
+        sealed.len()
+    );
+    sealed.to_owned()
 }
 
-/// Ask the cloud for an identifier as a server does, with the license key
-/// alone, requesting HumanConfidence with the visitor's `ja4`, `h2` and
-/// `client-ip`, and return the whole `fodid` member.
-fn create_with_license(license: &str, usage: &str) -> Option<serde_json::Value> {
-    let (url, headers) = license_request(license, usage);
-    let body = get_with(&url, &headers, "cloud json endpoint");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&body).expect("the cloud json response should be JSON");
-    parsed.get("fodid").cloned()
+/// The reason the first answer gives for no global 51Did, or `none`.
+fn first_null_reason(response: &serde_json::Value) -> &str {
+    response
+        .get("fodid")
+        .and_then(|fodid| fodid.get("idprobglobalnullreason"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("none")
 }
 
-/// The URL and headers of [`create_with_license`]'s request. The licence key
-/// goes in [`fodid_client::LICENSE_KEY_HEADER`], which the json endpoint
-/// reads, and never in the URL, as the client itself sends it.
-fn license_request<'a>(license: &'a str, usage: &str) -> (String, Vec<(&'static str, &'a str)>) {
-    let url = format!(
-        "{}json?values={}&user-agent={}&ja4={}&h2={}&client-ip={}&id.usage={}",
-        endpoint(),
-        encode(SERVER_VALUES),
-        encode(USER_AGENT_EVIDENCE),
-        encode(VISITOR_JA4),
-        encode(VISITOR_H2),
-        encode(CLIENT_IP_EVIDENCE),
-        encode(usage),
-    );
-    (url, vec![(fodid_client::LICENSE_KEY_HEADER, license)])
+/// The member of `element` named `name` in any letter case.
+fn member_any_case<'a>(
+    element: &'a serde_json::Value,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    element
+        .as_object()?
+        .iter()
+        .find(|(member, _)| member.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value)
+}
+
+/// Whether an `accessibleproperties` answer lists `derived.HumanConfidence`,
+/// matched in any letter case, or `None` when the answer has no `Products`
+/// object, or a `derived` product with no `Properties` array, to read it
+/// from.
+fn lists_human_confidence(answer: &serde_json::Value) -> Option<bool> {
+    let products = member_any_case(answer, "Products")?.as_object()?;
+    let mut listed = false;
+    for (_, product) in products
+        .iter()
+        .filter(|(product, _)| product.eq_ignore_ascii_case("derived"))
+    {
+        listed |= member_any_case(product, "Properties")?
+            .as_array()?
+            .iter()
+            .any(|property| {
+                member_any_case(property, "Name")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| name.eq_ignore_ascii_case("HumanConfidence"))
+            });
+    }
+    Some(listed)
 }
 
 #[test]
-fn the_license_key_goes_in_a_header_and_never_in_the_url() {
-    let license = "licence-key-placeholder";
-    let (url, headers) = license_request(license, "standard");
-    assert!(!url.contains(license), "the URL holds no licence key");
-    assert!(!url.contains("license="), "the URL holds no licence key");
-    assert_eq!(headers, [(fodid_client::LICENSE_KEY_HEADER, license)]);
+fn human_confidence_is_listed_only_as_a_derived_property() {
+    for (body, listed) in [
+        (
+            r#"{"Products":{"derived":{"Properties":[{"Name":"HumanConfidence"}]}}}"#,
+            Some(true),
+        ),
+        (
+            r#"{"products":{"Derived":{"properties":[{"name":"humanconfidence"}]}}}"#,
+            Some(true),
+        ),
+        (
+            r#"{"Products":{"derived":{"Properties":[{"Name":"HumanConfidenceSource"}]}}}"#,
+            Some(false),
+        ),
+        (
+            r#"{"Products":{"device":{"Properties":[{"Name":"HumanConfidence"}]}}}"#,
+            Some(false),
+        ),
+        (
+            r#"{"Products":{"FODid":{"Properties":[{"Name":"IdProbGlobal"}]}}}"#,
+            Some(false),
+        ),
+        (r#"{"Products":{}}"#, Some(false)),
+        (
+            r#"{"Products":{"derived":{"Properties":"HumanConfidence"}}}"#,
+            None,
+        ),
+        (r#"{"errors":["not a valid resource key"]}"#, None),
+    ] {
+        let answer: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(lists_human_confidence(&answer), listed, "{body}");
+    }
+}
+
+/// Asks the cloud's `accessibleproperties` whether `resource_key` lists
+/// `derived.HumanConfidence`, and says which branch the pass takes. An
+/// answer that cannot be read fails, so a key is never put on either branch
+/// by default. [`get`] keeps the key out of any failure.
+fn key_lists_human_confidence(resource_key: &str) -> bool {
+    let url = format!(
+        "{}accessibleproperties?resource={}",
+        endpoint(),
+        encode(resource_key)
+    );
+    let body = get(&url, "accessibleproperties endpoint");
+    let answer: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|_| {
+        panic!(
+            "the accessibleproperties response should be JSON: {}",
+            redact(&body)
+        )
+    });
+    let listed = lists_human_confidence(&answer).unwrap_or_else(|| {
+        panic!(
+            "the accessibleproperties response has no Products: {}",
+            redact(&body)
+        )
+    });
+    if listed {
+        eprintln!(
+            "the resource key lists derived.HumanConfidence, so its first call \
+             must be held for the browser tests."
+        );
+    } else {
+        eprintln!(
+            "the resource key does not list derived.HumanConfidence, so its \
+             first call must not be held and carries no sealed HumanConfidence."
+        );
+    }
+    listed
+}
+
+/// Assert that `response`, the first answer at `usage` for a key that does
+/// not list HumanConfidence, carries no sealed HumanConfidence and is not
+/// held for the browser tests, and return its `fodid` member. Each failure
+/// gives the cloud's reason for no 51Did.
+fn assert_not_held(response: &serde_json::Value, usage: &str) -> serde_json::Value {
+    let human_confidence = response
+        .get("derived")
+        .and_then(|derived| derived.get("humanconfidence"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let reason = redact(first_null_reason(response));
+    assert!(
+        !is_sealed(human_confidence),
+        "id.usage={usage}: the key does not list HumanConfidence, so the first \
+         answer carries no sealed HumanConfidence, and it carries one of {} \
+         characters. The reason given for no 51Did: '{reason}'",
+        human_confidence.len()
+    );
+    assert!(
+        !reason.starts_with(HELD_REASON),
+        "id.usage={usage}: the key does not list HumanConfidence, so the first \
+         answer is not held for the browser tests, and it gives the reason \
+         '{reason}'"
+    );
+    let fodid = response
+        .get("fodid")
+        .cloned()
+        .unwrap_or_else(|| panic!("the fodid member is present at {usage}"));
+    eprintln!(
+        "id.usage={usage}: no hold and no sealed HumanConfidence on the first \
+         call, as expected. 51Did {}. Reason given for no 51Did: '{reason}'",
+        if first_identifier(&fodid).is_some() {
+            "returned"
+        } else {
+            "not returned"
+        }
+    );
+    fodid
+}
+
+#[test]
+fn a_first_answer_for_a_key_without_human_confidence_must_not_be_held() {
+    let unheld = serde_json::json!({
+        "derived": {"humanconfidence": null},
+        "fodid": {"idprobglobal": "made"}
+    });
+    assert_eq!(
+        assert_not_held(&unheld, "standard"),
+        serde_json::json!({"idprobglobal": "made"})
+    );
+
+    for (label, answer, says) in [
+        (
+            "held",
+            serde_json::json!({"fodid": {
+                "idprobglobal": null,
+                "idprobglobalnullreason": format!("{HELD_REASON}, so no 51Did is created.")
+            }}),
+            "not held for the browser tests, and it gives the reason 'Can not form \
+             IdProbGlobal. The browser test answers have not come back yet",
+        ),
+        (
+            "sealed",
+            serde_json::json!({
+                "derived": {"humanconfidence": "A-_z9".repeat(10)},
+                "fodid": {"idprobglobal": null, "idprobglobalnullreason": "the cloud's own words"}
+            }),
+            "carries no sealed HumanConfidence, and it carries one of 50 characters. \
+             The reason given for no 51Did: 'the cloud's own words'",
+        ),
+    ] {
+        let failure = std::panic::catch_unwind(|| assert_not_held(&answer, "standard"))
+            .expect_err("the answer fails the check");
+        let message = failure
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| failure.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        assert!(
+            message.contains(says),
+            "{label}: the message said: {message}"
+        );
+    }
+}
+
+/// The `fodid` member of the answer that carries the 51Did at `usage`, given
+/// `first`, the first call's answer. Where the key lists HumanConfidence that
+/// is the call with the browser test answers. Where it does not, it is
+/// `first` itself, checked not to be held.
+fn create_as_browser(
+    resource_key: &str,
+    usage: &str,
+    first: &serde_json::Value,
+    lists_human_confidence: bool,
+) -> serde_json::Value {
+    if lists_human_confidence {
+        create_with_browser_test_answers(resource_key, usage, first)
+    } else {
+        assert_not_held(first, usage)
+    }
+}
+
+/// The `fodid` member of the answer to the call that carries the browser
+/// test answers, made at `usage` after `first`, the first call's answer,
+/// was checked to be held for them.
+fn create_with_browser_test_answers(
+    resource_key: &str,
+    usage: &str,
+    first: &serde_json::Value,
+) -> serde_json::Value {
+    let sealed = assert_browser_route(first, usage);
+    create(resource_key, usage, Some(&sealed))
+        .get("fodid")
+        .cloned()
+        .unwrap_or_else(|| panic!("the fodid member is present at {usage}"))
 }
 
 /// The first identifier the `fodid` member carries, with its name, or `None`
@@ -667,14 +915,16 @@ async fn creates_verifies_and_redeems_a_51did_against_the_live_cloud() {
 /// The whole sequence for one resource key, making the identifier and
 /// redeeming with `license` where there is one.
 async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Option<String>) {
-    // 1. Create. A Resource Key call is the browser's route. Where the cloud
-    //    hands out the browser tests, its first answer carries no 51Did, and
-    //    the identifier is made on the server's route with the license key.
-    //    Where it hands out none, the identifier comes on that call. A key
-    //    that grants no marketing usage refuses `standard`, so each route
-    //    falls back to the usage every 51Did key grants.
-    let response = create(resource_key, "standard");
-    let Some(mut fodid) = response.get("fodid").cloned() else {
+    // 1. Create. A Resource Key call is the browser's route. Where the key
+    //    lists HumanConfidence its first answer is held for the browser
+    //    tests, and the identifier comes on the call that carries their
+    //    answers. Otherwise it comes on the first answer. A key that grants
+    //    no marketing usage refuses `standard`, so the test falls back to the
+    //    usage every 51Did key grants.
+    let listed = key_lists_human_confidence(resource_key);
+    let mut usage = "standard";
+    let first = create(resource_key, usage, None);
+    if first.get("fodid").is_none() {
         assert!(
             license.is_none(),
             "the pass with a license key is given a resource key that carries \
@@ -685,36 +935,20 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
              client test is skipped."
         );
         return;
-    };
-    let mut usage = "standard";
-    if handed_browser_tests(&response) {
-        assert_browser_route(&response);
-        let Some(license) = &license else {
-            eprintln!(
-                "no license key, so no 51Did can be made on the server's route \
-                 and the rest of the live 51Did client test is skipped."
-            );
-            return;
-        };
-        for license_usage in ["standard", "non-marketing"] {
-            if let Some(made) = create_with_license(license, license_usage) {
-                usage = license_usage;
-                fodid = made;
-                if first_identifier(&fodid).is_some() {
-                    break;
-                }
-            }
-        }
-    } else if first_identifier(&fodid).is_none() {
+    }
+    let mut fodid = create_as_browser(resource_key, usage, &first, listed);
+    if first_identifier(&fodid).is_none() {
         eprintln!(
             "no identifier at id.usage=standard ({}), retrying at non-marketing.",
             null_reasons(&fodid)
         );
         usage = "non-marketing";
-        fodid = create(resource_key, usage)
-            .get("fodid")
-            .cloned()
-            .expect("the fodid member is present at non-marketing");
+        fodid = create_as_browser(
+            resource_key,
+            usage,
+            &create(resource_key, usage, None),
+            listed,
+        );
     }
     let (name, encoded) = first_identifier(&fodid).unwrap_or_else(|| {
         panic!(
@@ -722,6 +956,21 @@ async fn creates_verifies_and_redeems_a_51did(resource_key: &str, license: Optio
             null_reasons(&fodid)
         )
     });
+    for field in ["idprobglobal", "idproblic"] {
+        let has_51did = fodid
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|value| !value.is_empty());
+        assert!(
+            !has_51did
+                || fodid
+                    .get(format!("{field}nullreason"))
+                    .and_then(serde_json::Value::as_str)
+                    .is_none(),
+            "the {field} 51Did comes with no null reason: {}",
+            null_reasons(&fodid)
+        );
+    }
     eprintln!(
         "created {name} at id.usage={usage}, {} characters",
         encoded.len()

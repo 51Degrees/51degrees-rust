@@ -22,6 +22,7 @@
 
 //! The cloud request engine and its builder.
 
+use std::any::Any;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::future::Future;
@@ -32,23 +33,27 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use fiftyone_caching::PutCache;
-use fiftyone_pipeline_core::constants::EVIDENCE_HTTP_REQUEST_KEY;
-use fiftyone_pipeline_core::redact::{hide_with, mask, redact, redact_with, HIDDEN};
+use fiftyone_pipeline_core::constants::{
+    EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_REQUEST_KEY, EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR,
+};
+use fiftyone_pipeline_core::redact::{hide_apart, license_keys, mask, redact_with, HIDDEN};
 use fiftyone_pipeline_core::{
-    Error, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, EvidencePrefix, FlowData,
-    FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result, TypedKey,
+    Error, Evidence, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, EvidencePrefix,
+    FlowData, FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result, TypedKey,
 };
 use fiftyone_pipeline_engines::{AspectEngine, AspectPropertyMetaData, EngineDeployment};
 use serde::de::IgnoredAny;
 // std::time::Instant panics on wasm32-unknown-unknown, which has no clock.
 use web_time::Instant;
 
+use crate::aspect::leave_out_of_reasons;
 use crate::constants;
 use crate::data::{CloudRequestData, Fetched};
 use crate::http::{
     AsyncCloudHttpClient, CloudHttpClient, CloudHttpRequest, CloudHttpResponse, HttpMethod,
 };
 use crate::human_confidence::{self, SealedHumanConfidence};
+use crate::json::leave_out_of_json;
 use crate::properties::LicensedProducts;
 use crate::recovery::{RecoveryConfig, RecoveryGate};
 use crate::response::{cloud_error, validate_hiding, validate_keeping_warnings, ParsedResponse};
@@ -537,10 +542,11 @@ impl CloudRequestEngine {
     /// The page id in [`PAGE_EVIDENCE`](crate::PAGE_EVIDENCE) is only for
     /// the engine, so it is never sent. Where the request carries a sealed
     /// result, evidence that strips to `transaction` or `challenge` is left
-    /// out, and the transaction kept for the page is taken, whether or not it
-    /// is used, so it is used once. The call then redeems only where the
-    /// engine has a License Key and the page has a transaction kept: it sends
-    /// that transaction as `transaction`, and names `derived.HumanConfidence`
+    /// out. Where no element in the pipeline accepts the sealed result, the
+    /// transaction kept for the page stays kept. Otherwise it is taken, whether
+    /// or not it is used, so it is used once. The call then redeems only where
+    /// the engine has a License Key and the page has a transaction kept: it
+    /// sends that transaction as `transaction`, and names `derived.HumanConfidence`
     /// and `derived.HumanConfidenceSource` in the Requested Properties,
     /// added only to the call and never to the list the missing-property
     /// check compares. Otherwise the sealed result is left out of the call,
@@ -554,10 +560,22 @@ impl CloudRequestEngine {
         let page_field = strip_prefix(transaction::PAGE_EVIDENCE);
         form.retain(|(name, _)| !name.eq_ignore_ascii_case(&page_field));
         if !sealed {
-            leave_out_stray_sealed_result(form);
+            leave_out_stray_sealed_result(data, form);
             return SealedCall::None;
         }
         leave_out_transactions(form);
+        if !data
+            .evidence_key_filter()
+            .include(human_confidence::SEALED_RESULT_EVIDENCE)
+        {
+            // No element in the pipeline accepts the sealed result, so the
+            // call does not carry it, nothing redeems it, and the page's
+            // transaction stays kept.
+            form.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
+            });
+            return SealedCall::NotSent(human_confidence::NOTHING_REDEEMS);
+        }
         let transaction = data
             .evidence()
             .get(transaction::PAGE_EVIDENCE)
@@ -620,15 +638,22 @@ impl CloudRequestEngine {
     }
 
     /// The message for a sealed result whose json call was not answered,
-    /// the first case that applies: no License Key, no transaction kept for
-    /// the page, then the request failed, or no request made where
-    /// `failed` is false because a recovery period held it back.
+    /// the first case that applies: no element in the pipeline accepts it,
+    /// once the keys the service lists are known, no License Key, no
+    /// transaction kept for the page, then the request failed, or no request
+    /// made where `failed` is false because a recovery period held it back.
     fn unanswered_message(&self, data: &FlowData, failed: bool) -> &'static str {
         let kept = data
             .evidence()
             .get(transaction::PAGE_EVIDENCE)
             .is_some_and(|page| self.transactions.holds(page));
-        if self.license_key.is_none() {
+        if self.evidence_filter.get().is_some()
+            && !data
+                .evidence_key_filter()
+                .include(human_confidence::SEALED_RESULT_EVIDENCE)
+        {
+            human_confidence::NOTHING_REDEEMS
+        } else if self.license_key.is_none() {
             human_confidence::NO_LICENSE_KEY
         } else if !kept {
             human_confidence::NO_TRANSACTION
@@ -643,9 +668,9 @@ impl CloudRequestEngine {
     /// `from` names.
     ///
     /// The credentials lead the body, followed by the asked-for property list
-    /// when there is one. Every evidence value then has its prefix stripped, so
-    /// `query.user-agent` becomes `user-agent`, apart from the reserved names
-    /// and the web request key. When two evidence values map to the same
+    /// when there is one. Every evidence value [`is_sent`] lets through then has
+    /// its prefix stripped, so `query.user-agent` becomes `user-agent`, apart
+    /// from the reserved names. When two evidence values map to the same
     /// stripped key in any letter case, the one whose prefix ranks first is
     /// written, as [`request_precedence`] ranks them. A request names each
     /// field as the winning key spells it, and the body a stored response is
@@ -679,10 +704,11 @@ impl CloudRequestEngine {
         // The entries give each key in lowercase, which every match below
         // uses, and as first spelled, which names the field sent.
         let accepted = self.accepted();
+        let used = data.evidence_key_filter();
         let mut entries: Vec<EvidenceEntry<'_>> = data
             .evidence()
             .entries()
-            .filter(|entry| !is_web_request_key(entry.key()))
+            .filter(|entry| is_sent(entry.key(), used))
             .filter(|entry| from == FormEvidence::All || accepted.include(entry.key()))
             .collect();
 
@@ -720,7 +746,7 @@ impl CloudRequestEngine {
                 if from == FormEvidence::All
                     && !key_prefix(key).eq_ignore_ascii_case(EvidencePrefix::Query.as_str())
                 {
-                    log_conflict(entry, &field, &entries);
+                    log_conflict(data, entry, &field, &entries);
                 }
                 existing.1 = name;
                 existing.2 = value.to_owned();
@@ -850,16 +876,6 @@ impl CloudRequestEngine {
     }
 }
 
-/// The cloud service's warnings with the engine's own credentials masked. The
-/// shape rules that cleaned them cannot find a licence key, which has no
-/// shape of its own, so the values the engine holds are masked here.
-fn mask_warnings(warnings: Vec<String>, secrets: &Secrets) -> Vec<String> {
-    warnings
-        .into_iter()
-        .map(|warning| secrets.clean(&warning))
-        .collect()
-}
-
 /// Log each warning the cloud service returned, on every response, as .NET
 /// does. Called before the engine adds its own missing property warning,
 /// which goes to standard error instead.
@@ -883,9 +899,10 @@ const CREDENTIAL_FIELDS: [&str; 3] = [
 /// Which evidence a form body is built from.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FormEvidence {
-    /// Every evidence value, which is what a request sends.
+    /// Every evidence value [`is_sent`] lets through, which is what a request
+    /// sends.
     All,
-    /// Only the evidence the service lists as accepted, with each name in
+    /// Only those the service lists as accepted, with each name in
     /// lowercase, which is what a stored response is found by, as the
     /// [caching specification](https://github.com/51Degrees/specifications/blob/d72eb074feb014a22e67d19802e1158a27658664/pipeline-specification/features/caching.md#generation-of-keys)
     /// asks.
@@ -921,12 +938,13 @@ fn leave_out_transactions(form: &mut Vec<(String, String)>) {
 /// reaches the call as `humanconfidence` from any other evidence, being a
 /// header, a cookie, `server.` or no prefix, is left out, and so are the
 /// request's own `transaction` and `challenge`, so the remote server is
-/// never asked to redeem with a transaction the request chose. A blank one
-/// is left out too, and changes nothing else.
-fn leave_out_stray_sealed_result(form: &mut Vec<(String, String)>) {
-    let stray = form.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
-            && !human_confidence::is_blank(value)
+/// never asked to redeem with a transaction the request chose. That holds
+/// whether or not the call carries the evidence the value is under. A blank
+/// one is left out too, and changes nothing else.
+fn leave_out_stray_sealed_result(data: &FlowData, form: &mut Vec<(String, String)>) {
+    let stray = data.evidence().entries().any(|entry| {
+        strip_prefix(entry.key()).eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
+            && !human_confidence::is_blank(entry.value())
     });
     form.retain(|(name, _)| !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD));
     if stray {
@@ -974,7 +992,10 @@ fn is_reserved_field(field: &str) -> bool {
 const PER_REQUEST_FIELDS: [&str; 4] = ["session-id", "sequence", "ja4", "h2"];
 
 /// Whether the flow data carries any of [`PER_REQUEST_FIELDS`], under any
-/// prefix and in any letter case.
+/// prefix and in any letter case. Every key in the evidence counts, also one
+/// the request leaves out, as the
+/// [caching specification](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/features/caching.md)
+/// says.
 fn carries_per_request_evidence(data: &FlowData) -> bool {
     data.evidence().entries().any(|entry| {
         let field = strip_prefix(entry.key());
@@ -1066,6 +1087,51 @@ impl EvidenceKeyFilter for AcceptedEvidence {
 /// names the whole request rather than a value to send.
 fn is_web_request_key(key: &str) -> bool {
     key.eq_ignore_ascii_case(EVIDENCE_HTTP_REQUEST_KEY)
+}
+
+/// The evidence a request leaves out, matched as the whole key or after a
+/// `.`.
+const NEVER_SENT: [&str; 3] = ["header.cookie", "request-query", "request-path"];
+
+/// The evidence a request leaves out unless an element in the pipeline
+/// accepts that exact key, matched as the whole key or after a `.`. The
+/// service needs it to create a 51Did from a hashed email.
+const SENT_IF_ACCEPTED: [&str; 2] = ["id.email", "id.salt"];
+
+/// Whether a lowercase evidence key is one of `names`, as the whole key or
+/// after a `.`.
+fn is_named(key: &str, names: &[&str]) -> bool {
+    names.iter().any(|name| {
+        key.strip_suffix(name)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with(EVIDENCE_SEPARATOR))
+    })
+}
+
+/// Whether a request carries the evidence under `key`, in a pipeline whose
+/// elements accept the keys `used` includes, by the
+/// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
+///
+/// They leave out the web request, the keys in [`NEVER_SENT`], the keys in
+/// [`SENT_IF_ACCEPTED`] that no element accepts, the cookies whose names do
+/// not start `51D_`, and the parameters whose names do not start `51D_` and
+/// that no element accepts. Every other key is sent, whether or not the
+/// service lists it. They are the rules usage sharing applies whatever its
+/// configuration, apart from the keys sent where accepted. Keys are compared
+/// without regard to case. The evidence gives them in lowercase, and a key in
+/// another case is lowered first.
+fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
+    let key = key.to_lowercase();
+    if is_web_request_key(&key) || is_named(&key, &NEVER_SENT) {
+        return false;
+    }
+    if is_named(&key, &SENT_IF_ACCEPTED) && !used.include(&key) {
+        return false;
+    }
+    match key.split_once(EVIDENCE_SEPARATOR) {
+        Some((EVIDENCE_COOKIE_PREFIX, _)) => is_answer_key(&key),
+        Some((EVIDENCE_QUERY_PREFIX, _)) => is_answer_key(&key) || used.include(&key),
+        _ => true,
+    }
 }
 
 /// Whether the cloud response carries the property that `asked` names.
@@ -1328,23 +1394,27 @@ fn request_precedence(key: &str) -> (u32, &str, &str) {
 /// naming every other entry whose key ends with that field, as .NET does.
 /// Each key is written as it was first spelled. A credential can be among
 /// them, as `query.resource` ends with `source`, so each value is written as
-/// [`shown_value`] gives it.
-fn log_conflict(entry: &EvidenceEntry<'_>, field: &str, entries: &[EvidenceEntry<'_>]) {
+/// [`shown_value`] gives it, and one that shows whole as
+/// [`FlowData::error_log_text`] does.
+fn log_conflict(
+    data: &FlowData,
+    entry: &EvidenceEntry<'_>,
+    field: &str,
+    entries: &[EvidenceEntry<'_>],
+) {
+    let shown = |entry: &EvidenceEntry<'_>| match shown_value(entry.key(), entry.value()) {
+        Cow::Borrowed(value) if value == entry.value() => data.error_log_text(&value),
+        shown => shown.into_owned(),
+    };
     let conflicts: Vec<String> = entries
         .iter()
         .filter(|other| other.key() != entry.key() && other.key().ends_with(field))
-        .map(|other| {
-            format!(
-                "{}={}",
-                other.key_as_given(),
-                shown_value(other.key(), other.value())
-            )
-        })
+        .map(|other| format!("{}={}", other.key_as_given(), shown(other)))
         .collect();
     log::warn!(
         "'{}={}' evidence conflicts with '{}'",
         entry.key_as_given(),
-        shown_value(entry.key(), entry.value()),
+        shown(entry),
         conflicts.join("', '")
     );
 }
@@ -1354,7 +1424,7 @@ fn log_conflict(entry: &EvidenceEntry<'_>, field: &str, entries: &[EvidenceEntry
 /// Human Confidence result, its page id, and a transaction or challenge are
 /// left out whole, because no part of any of them may be logged. A resource
 /// key is masked to its last 4 characters.
-fn shown_value<'a>(key: &str, value: &'a str) -> Cow<'a, str> {
+pub(crate) fn shown_value<'a>(key: &str, value: &'a str) -> Cow<'a, str> {
     let field = strip_prefix(key);
     let is = |names: &[&str]| names.iter().any(|name| field.eq_ignore_ascii_case(name));
     if is(&HIDDEN_IN_LOGS) || is(&TRANSACTION_FIELDS) {
@@ -1418,9 +1488,101 @@ impl FlowElement for CloudRequestEngine {
     fn properties(&self) -> &[PropertyMetaData] {
         &self.properties
     }
+
+    /// The text without the License Key, any sealed result, or transaction in
+    /// the evidence, or the transaction kept for its page, whether or not they
+    /// are sent. Those of every cloud request engine in the pipeline are left
+    /// out together, so the order of the engines changes nothing.
+    ///
+    /// The places of a License Key are found first, and a match of another
+    /// value that overlaps one is left out of the search.
+    fn error_log_text(&self, text: String, data: &FlowData) -> String {
+        self.request_secrets(data).clean_again(&text)
+    }
+
+    /// Gives the engine back, so another cloud request engine in the pipeline
+    /// can read what it leaves out of a text.
+    fn into_any(self: Arc<Self>) -> Option<Arc<dyn Any + Send + Sync>> {
+        Some(self)
+    }
+}
+
+/// The cloud request engines in the pipeline processing `data`.
+fn request_engines(data: &FlowData) -> impl Iterator<Item = Arc<CloudRequestEngine>> + '_ {
+    data.pipeline()
+        .flow_elements()
+        .iter()
+        .filter_map(|element| Arc::clone(element).into_any()?.downcast().ok())
+}
+
+/// The evidence of `data` as it is and, where an element has added to it, as
+/// it was supplied.
+fn evidence_of(data: &FlowData) -> impl Iterator<Item = &Evidence> {
+    let (now, supplied) = (data.evidence(), data.supplied_evidence());
+    let supplied = (!std::ptr::eq(now, supplied)).then_some(supplied);
+    std::iter::once(now).chain(supplied)
+}
+
+/// Each sealed result and transaction in `evidence`, under any prefix.
+fn sealed_values(evidence: &Evidence) -> impl Iterator<Item = String> + '_ {
+    evidence
+        .entries()
+        .filter(|entry| {
+            let field = strip_prefix(entry.key());
+            std::iter::once(human_confidence::SEALED_RESULT_FIELD)
+                .chain(TRANSACTION_FIELDS)
+                .any(|name| field.eq_ignore_ascii_case(name))
+        })
+        .map(|entry| entry.value().to_owned())
+}
+
+/// The text of a log entry without any sealed result or transaction in the
+/// evidence, for an element in a pipeline with no cloud request engine.
+pub(crate) fn sealed_error_log_text(text: &str, data: &FlowData) -> String {
+    let secrets = Secrets {
+        hidden: evidence_of(data).flat_map(sealed_values).collect(),
+        ..Secrets::default()
+    };
+    secrets.clean(text)
 }
 
 impl CloudRequestEngine {
+    /// What a log entry about the request leaves out, being what every engine
+    /// in the pipeline gives and the values in the evidence.
+    fn request_secrets(&self, data: &FlowData) -> Secrets {
+        let mut secrets = self.secrets_for(data);
+        for engine in request_engines(data) {
+            if !std::ptr::eq(Arc::as_ptr(&engine), self) {
+                secrets.add(engine.secrets_for(data));
+            }
+        }
+        for evidence in evidence_of(data) {
+            secrets.hidden.extend(sealed_values(evidence));
+        }
+        secrets
+    }
+
+    /// The response `json` with what a log entry about the request leaves out,
+    /// and each of `sent`, left out of its null reasons.
+    fn reasons_for(&self, json: String, data: &FlowData, sent: &[String]) -> String {
+        let secrets = self.request_secrets(data);
+        let values = [&secrets.license_keys, &secrets.hidden, sent].concat();
+        leave_out_of_reasons(json, &values)
+    }
+
+    /// The credentials the engine holds and the transaction it gave the page
+    /// that `data` names.
+    fn secrets_for(&self, data: &FlowData) -> Secrets {
+        let mut secrets = self.secrets.clone();
+        secrets
+            .hidden
+            .extend(evidence_of(data).filter_map(|evidence| {
+                self.transactions
+                    .issued(evidence.get(transaction::PAGE_EVIDENCE)?)
+            }));
+        secrets
+    }
+
     /// The request for a flow data whose discovery is complete, through
     /// either client. Serves a stored response when the response cache holds
     /// one, and otherwise sends the request and stores the answer in the flow
@@ -1441,16 +1603,24 @@ impl CloudRequestEngine {
         // is asked instead.
         // A request that is one iteration of a page's back and forth, or that
         // carries a visitor's transport values, is answered for that session
-        // and visitor alone, so the cache neither serves nor stores it.
+        // and visitor alone, so the cache neither serves nor stores it. The same
+        // goes for one with a value that a log entry about it leaves out.
         let cache_key = self
             .response_cache
             .as_ref()
-            .filter(|_| sealed.is_none() && !carries_per_request_evidence(data))
+            .filter(|_| {
+                !carries_per_request_evidence(data)
+                    && self
+                        .request_secrets(data)
+                        .hidden
+                        .iter()
+                        .all(|value| human_confidence::is_blank(value))
+            })
             .map(|_| {
                 // A stray sealed result is not sent, so it is not part of the
                 // request a stored response is found by either.
                 let mut accepted = self.build_content(data, FormEvidence::Accepted);
-                leave_out_stray_sealed_result(&mut accepted);
+                leave_out_stray_sealed_result(data, &mut accepted);
                 cache_key(&accepted)
             });
         if let (Some(cache), Some(key)) = (&self.response_cache, &cache_key) {
@@ -1467,14 +1637,15 @@ impl CloudRequestEngine {
                     retry_after: None,
                 };
                 if let Ok(mut parsed) =
-                    validate_hiding(&cached, &self.endpoints.data, true, &self.secrets.hidden)
+                    validate_hiding(&cached, &self.endpoints.data, true, &self.secrets)
                 {
                     // A cached body is as good a sample as a live one for the
                     // asked-for property check, and on a short-lived host the
                     // first response after a cold start may well be this one.
                     // A live response logs its warnings as it is validated, so
                     // a cached one is logged here to match.
-                    parsed.warnings = mask_warnings(parsed.warnings, &self.secrets);
+                    parsed.json = self.reasons_for(parsed.json, data, &[]);
+                    parsed.json = hide_in_response(parsed.json, &self.secrets.license_keys);
                     log_cloud_warnings(&parsed.warnings);
                     self.add_missing_values_warning(&mut parsed);
                     if let Some(cloud) = data.get_mut_cloud() {
@@ -1489,8 +1660,8 @@ impl CloudRequestEngine {
             }
         }
 
-        // The request sends every evidence value, including evidence the
-        // service does not list, because what the service uses changes over time.
+        // The request sends evidence the service does not list too, because
+        // what the service uses changes over time.
         let mut form = self.build_content(data, FormEvidence::All);
         let call = self.human_confidence_fields(data, &mut form, sealed.is_some());
         let unanswered = match &call {
@@ -1546,6 +1717,9 @@ impl CloudRequestEngine {
                 return Err(error);
             }
         };
+        // First, so every value is looked for in the reasons as they came.
+        parsed.json = self.reasons_for(parsed.json, data, &secrets.hidden);
+        parsed.json = hide_in_response(parsed.json, &self.secrets.license_keys);
         self.add_missing_values_warning(&mut parsed);
         if transaction_sent {
             let properties = human_confidence::from_response(&parsed.json);
@@ -2332,9 +2506,6 @@ async fn send_and_validate(
     check_for_error_messages: bool,
     secrets: &Secrets,
 ) -> Result<crate::response::ParsedResponse> {
-    // Every failing exit of the inner function goes through one place here, so
-    // no error can leave this crate carrying the engine's own credentials
-    // however the request failed.
     send_and_validate_inner(
         transport,
         recovery,
@@ -2344,7 +2515,6 @@ async fn send_and_validate(
         &mut Vec::new(),
     )
     .await
-    .map_err(|error| redact_secrets(error, secrets))
 }
 
 /// [`send_and_validate`] for the data request, with the entries of the
@@ -2360,18 +2530,16 @@ async fn send_and_validate_reading_errors(
     errors: &mut Vec<String>,
     made: &mut bool,
 ) -> Result<crate::response::ParsedResponse> {
-    check_gate(recovery, secrets)?;
+    check_gate(recovery)?;
     *made = true;
-    send_and_validate_inner(transport, recovery, request, true, secrets, errors)
-        .await
-        .map_err(|error| redact_secrets(error, secrets))
+    send_and_validate_inner(transport, recovery, request, true, secrets, errors).await
 }
 
 /// Refuse a send during a recovery period.
-fn check_gate(recovery: &RecoveryGate, secrets: &Secrets) -> Result<()> {
+fn check_gate(recovery: &RecoveryGate) -> Result<()> {
     recovery
         .check_at(Instant::now())
-        .map_err(|message| redact_secrets(cloud_error(0, None, message), secrets))
+        .map_err(|message| cloud_error(0, None, message))
 }
 
 /// The entries of a body's top-level `errors` list, or none where the body
@@ -2394,48 +2562,92 @@ fn response_errors(body: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Mask the engine's own credentials in an error by value, on top of the
-/// shape-based masking the error types do whenever they are printed.
-///
-/// A resource key that does not start `AQ`, or a licence key of any shape, is
-/// invisible to the shape rules, so the exact values are masked here where
-/// they are known. Only the two variants that carry free text need it, and the
-/// enum is marked `non_exhaustive`, so the remaining arm returns the error as
-/// it stands.
-fn redact_secrets(error: Error, secrets: &Secrets) -> Error {
-    match error {
-        Error::CloudRequest {
-            status_code,
-            retry_after_seconds,
-            message,
-        } => Error::CloudRequest {
-            status_code,
-            retry_after_seconds,
-            message: secrets.clean(&message),
-        },
-        Error::PipelineConfiguration { message } => Error::PipelineConfiguration {
-            message: secrets.clean(&message),
-        },
-        other => other,
-    }
-}
-
-/// The values an engine leaves out of its messages. Each in `hidden` is
-/// written as `(hidden)`, being the License Key and, during a redemption, the
+/// The values an engine leaves out of its messages. Each in `license_keys`
+/// and `hidden` is written as `(hidden)`, `hidden` being the
 /// sealed result and the transaction, as
 /// [What a package never exposes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes)
 /// asks. Each in `masked`, being the Resource Key, shows its last 4
 /// characters, as for any key the shape rules find.
 #[derive(Clone, Default)]
-struct Secrets {
+pub(crate) struct Secrets {
+    license_keys: Vec<String>,
     hidden: Vec<String>,
     masked: Vec<String>,
 }
 
 impl Secrets {
-    /// `text` with every value here left out or masked.
-    fn clean(&self, text: &str) -> String {
-        redact_with(&hide_with(text, &self.hidden), &self.masked).into_owned()
+    /// `text` with every value here left out or masked. A Resource Key already
+    /// masked in it is read as a masked License Key, where
+    /// [`Secrets::clean_again`] keeps it.
+    ///
+    /// The exact values are looked for, whatever their shape.
+    pub(crate) fn clean(&self, text: &str) -> String {
+        self.clean_of(text, &self.hidden)
+    }
+
+    /// `text` of the engine's own, such as an address, with the credentials it
+    /// holds left out or masked. The values of a request are not in it.
+    pub(crate) fn clean_own(&self, text: &str) -> String {
+        self.clean_of(text, &[])
+    }
+
+    /// Add the values of `other` to these.
+    fn add(&mut self, other: Secrets) {
+        self.license_keys.extend(other.license_keys);
+        self.hidden.extend(other.hidden);
+        self.masked.extend(other.masked);
+    }
+
+    /// `text` as [`Secrets::clean`] gives it, where it may have been cleaned
+    /// before. A Resource Key already masked in it keeps its last 4
+    /// characters.
+    fn clean_again(&self, text: &str) -> String {
+        let mut masked: Vec<String> = self
+            .masked
+            .iter()
+            .map(|key| mask(key))
+            .filter(|masked| !masked.ends_with('*'))
+            .collect();
+        // The longest first, as it can end with a shorter one.
+        masked.sort_by_key(|masked| std::cmp::Reverse(masked.len()));
+        self.clean_between(text, &masked)
+    }
+
+    /// `text` as [`Secrets::clean`] gives it, with each of `masked` in it as
+    /// it is.
+    fn clean_between(&self, text: &str, masked: &[String]) -> String {
+        match masked.split_first() {
+            // An empty one is in no text.
+            Some((first, rest)) if first.is_empty() => self.clean_between(text, rest),
+            Some((first, rest)) => text
+                .split(first)
+                .map(|part| self.clean_between(part, rest))
+                .collect::<Vec<_>>()
+                .join(first),
+            None => self.clean(text),
+        }
+    }
+
+    fn clean_of(&self, text: &str, hidden: &[String]) -> String {
+        let hidden = hide_apart(text, &self.license_keys, hidden);
+        redact_with(&hidden, &self.masked).into_owned()
+    }
+
+    /// Whether `number` is a License Key written as a number.
+    pub(crate) fn hides_number(&self, number: u64) -> bool {
+        self.license_keys
+            .iter()
+            .any(|key| key.trim().parse() == Ok(number))
+    }
+}
+
+/// The response `json` with each of `secrets`, being the License Key, left
+/// out of every string and number in it, member names included, at any depth
+/// and in any letter case. A response without a secret is returned as it came.
+fn hide_in_response(json: String, secrets: &[String]) -> String {
+    match leave_out_of_json(&json, secrets) {
+        Cow::Owned(hidden) => hidden,
+        Cow::Borrowed(_) => json,
     }
 }
 
@@ -2444,13 +2656,15 @@ impl Secrets {
 /// data request and the service can repeat it back.
 fn credentials(resource_key: Option<&str>, license_key: Option<&str>) -> Secrets {
     Secrets {
-        hidden: license_key.map(str::to_owned).into_iter().collect(),
+        license_keys: license_key.map(license_keys).unwrap_or_default(),
+        hidden: Vec::new(),
         masked: resource_key.map(str::to_owned).into_iter().collect(),
     }
 }
 
-/// The body of [`send_and_validate`], kept separate so that its caller can
-/// clean every failing exit in one place.
+/// The body of [`send_and_validate`] and of
+/// [`send_and_validate_reading_errors`]. Each message is cleaned where it is
+/// made.
 async fn send_and_validate_inner(
     transport: Transport<'_>,
     recovery: &RecoveryGate,
@@ -2465,7 +2679,7 @@ async fn send_and_validate_inner(
             // The request did not complete: a transport failure. Record it and
             // surface it as a zero-status cloud error.
             recovery.record_failure();
-            return Err(cloud_error(0, None, message));
+            return Err(cloud_error(0, None, secrets.clean(&message)));
         }
     };
     if check_for_error_messages {
@@ -2489,29 +2703,13 @@ async fn send_and_validate_inner(
             format!(
                 "Cloud service at '{}' returned status code '{}', a redirect, which is not \
                  followed",
-                redact(endpoint),
+                secrets.clean_own(endpoint),
                 response.status
             ),
         ));
     }
-    // A failed answer's body is quoted in the error cut short, so the values
-    // the engine holds are taken out before that, or a cut could leave the
-    // front of one behind where nothing can match it afterwards.
-    let response = if response.is_success() {
-        response
-    } else {
-        CloudHttpResponse {
-            body: secrets.clean(&response.body),
-            ..response
-        }
-    };
-    let (outcome, warnings) = validate_keeping_warnings(
-        &response,
-        endpoint,
-        check_for_error_messages,
-        &secrets.hidden,
-    );
-    let warnings = mask_warnings(warnings, secrets);
+    let (outcome, warnings) =
+        validate_keeping_warnings(&response, endpoint, check_for_error_messages, secrets);
     // Every live response's warnings are logged here, discovery included, and
     // before any errors it carries are raised, as .NET does.
     log_cloud_warnings(&warnings);
@@ -2601,17 +2799,15 @@ async fn fetch_evidence_keys(
     let parsed = send_and_validate(transport, recovery, &request, false, secrets)
         .await
         .inspect_err(|_| log_discovery_failure("evidence keys", &endpoints.evidence_keys))?;
-    let keys: Vec<String> = serde_json::from_str(&parsed.json).map_err(|e| {
-        redact_secrets(
-            cloud_error(
-                0,
-                None,
-                format!(
-                    "failed to parse evidence keys from '{}': {e}",
-                    endpoints.evidence_keys
-                ),
-            ),
-            secrets,
+    let json = hide_in_response(parsed.json, &secrets.license_keys);
+    let keys: Vec<String> = serde_json::from_str(&json).map_err(|e| {
+        cloud_error(
+            0,
+            None,
+            secrets.clean_own(&format!(
+                "failed to parse evidence keys from '{}': {e}",
+                endpoints.evidence_keys
+            )),
         )
     })?;
     Ok(EvidenceKeyFilterWhitelist::new(keys))
@@ -2683,20 +2879,18 @@ async fn fetch_public_properties(
     let parsed = send_and_validate(transport, recovery, &request, true, secrets)
         .await
         .inspect_err(|_| log_discovery_failure("available properties", &endpoints.properties))?;
-    LicensedProducts::parse(&parsed.json).map_err(|e| {
+    let json = hide_in_response(parsed.json, &secrets.license_keys);
+    LicensedProducts::parse(&json).map_err(|e| {
         // The address of this one request carries both keys, so the message
         // names the endpoint without its query string and is then cleaned
         // before it becomes an error.
-        redact_secrets(
-            cloud_error(
-                0,
-                None,
-                format!(
-                    "failed to parse accessible properties from '{}': {e}",
-                    endpoints.properties
-                ),
-            ),
-            secrets,
+        cloud_error(
+            0,
+            None,
+            secrets.clean_own(&format!(
+                "failed to parse accessible properties from '{}': {e}",
+                endpoints.properties
+            )),
         )
     })
 }
@@ -2755,6 +2949,17 @@ mod tests {
     use super::*;
     use fiftyone_pipeline_core::Evidence;
 
+    /// An empty Resource Key changes nothing about how a text is cleaned.
+    #[test]
+    fn an_empty_resource_key_does_not_divide_a_text() {
+        let secrets = Secrets {
+            hidden: vec!["a-value".to_owned()],
+            masked: vec![String::new()],
+            ..Secrets::default()
+        };
+        assert_eq!(secrets.clean_again("holds a-value."), "holds (hidden).");
+    }
+
     #[test]
     fn build_rejects_a_malformed_endpoint() {
         // An endpoint with no scheme, or a non-http(s) scheme, is invalid.
@@ -2776,6 +2981,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Text cleaned before keeps the masked Resource Key, and a masked License
+    /// Key is left out whatever the Resource Key is.
+    #[test]
+    fn text_cleaned_before_keeps_only_the_masked_resource_key() {
+        let secrets =
+            |resource_key: &str| credentials(Some(resource_key), Some("Lk9+xV2mTz7Rw4PdQ8sB"));
+        let license = mask("Lk9+xV2mTz7Rw4PdQ8sB");
+        let resource_key = "AQ-NOT-A-REAL-KEY-000000";
+        let text = format!("{license} and {}", mask(resource_key));
+        assert_eq!(
+            secrets(resource_key).clean_again(&text),
+            format!("(hidden) and {}", mask(resource_key))
+        );
+        // A mask of `*` alone is no place to divide the text at.
+        assert_eq!(secrets("AQ12").clean_again(&license), HIDDEN);
     }
 
     #[test]
@@ -2925,6 +3147,35 @@ mod tests {
             "http-request",
         ] {
             assert!(!is_web_request_key(key), "{key} is not the web request key");
+        }
+    }
+
+    /// As for the reserved names, the keys are given here in letters the
+    /// evidence would never hold.
+    #[test]
+    fn what_a_request_leaves_out_matches_in_any_letter_case() {
+        let used = EvidenceKeyFilterWhitelist::new(["query.id.email", "query.tac"]);
+        for key in [
+            "Header.COOKIE",
+            "Cookie.Session",
+            "SERVER.Request-Path",
+            "Request-QUERY",
+            "Header.ID.Email",
+            "ID.Salt",
+            "Query.Password",
+            "Server.HTTP-Request",
+        ] {
+            assert!(!is_sent(key, &used), "{key} is left out");
+        }
+        for key in [
+            "Cookie.51d_ProfileIds",
+            "Query.51D_BT7",
+            "Query.TAC",
+            "Query.ID.EMAIL",
+            "Header.X-Test",
+            "Server.Request-Method",
+        ] {
+            assert!(is_sent(key, &used), "{key} is sent");
         }
     }
 

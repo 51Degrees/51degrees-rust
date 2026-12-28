@@ -491,7 +491,10 @@ mod device_detection {
     fn a_failed_load_names_the_data_file() {
         let directory = std::env::temp_dir();
         let missing = directory.join("fiftyone-native-smoke-dd-missing.hash");
-        let not_data = directory.join("fiftyone-native-smoke-dd-not-data.hash");
+        let not_data = directory.join(format!(
+            "fiftyone-native-smoke-dd-not-data-{}.hash",
+            std::process::id()
+        ));
         std::fs::write(&not_data, vec![7u8; 64 * 1024]).expect("a temporary file");
 
         for file in [&missing, &not_data] {
@@ -884,7 +887,10 @@ mod ip_intelligence {
     fn a_failed_load_names_the_data_file() {
         let directory = std::env::temp_dir();
         let missing = directory.join("fiftyone-native-smoke-ipi-missing.ipi");
-        let not_data = directory.join("fiftyone-native-smoke-ipi-not-data.ipi");
+        let not_data = directory.join(format!(
+            "fiftyone-native-smoke-ipi-not-data-{}.ipi",
+            std::process::id()
+        ));
         std::fs::write(&not_data, vec![7u8; 64 * 1024]).expect("a temporary file");
 
         for file in [&missing, &not_data] {

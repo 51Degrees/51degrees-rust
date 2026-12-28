@@ -196,7 +196,9 @@ fn prefixed(prefix: &str, field: &str) -> String {
 /// evidence contains exactly the keys some element in the pipeline can use and
 /// nothing more. Every key, whether or not the filter includes it, is also in
 /// the web request the evidence carries as `server.http-request`, read with
-/// [`Evidence::http_request`].
+/// [`Evidence::http_request`]. With a filter that leaves out a key the pipeline
+/// accepts, [`crate::serve_javascript`] and [`crate::serve_json`] let no
+/// response to a request with that key be cached.
 ///
 /// # Ordering and conflicts
 ///
@@ -415,6 +417,42 @@ mod tests {
                 ("header.User-Agent".to_owned(), "agent".to_owned()),
             ]
         );
+    }
+
+    /// An empty line of `Signature` or `Signature-Input` keeps its comma in
+    /// the one value, wherever it is, as RFC 9110 section 5.2 joins every
+    /// line.
+    #[test]
+    fn an_empty_signature_header_line_keeps_its_comma() {
+        for (name, one, two) in [
+            ("Signature", "sig1=:AAAA:", "sig2=:BBBB:"),
+            (
+                "Signature-Input",
+                "sig1=(\"@authority\")",
+                "sig2=(\"@path\")",
+            ),
+        ] {
+            let joined = [
+                vec![one, two],
+                vec!["", one],
+                vec![one, "", two],
+                vec![one, ""],
+                vec!["", ""],
+            ]
+            .map(|lines| {
+                let request = Headers(lines.into_iter().map(|line| (name, line)).collect());
+                header_entries(&request)
+            });
+            let expected = [
+                format!("{one}, {two}"),
+                format!(", {one}"),
+                format!("{one}, , {two}"),
+                format!("{one}, "),
+                ", ".to_owned(),
+            ]
+            .map(|value| vec![(format!("header.{name}"), value)]);
+            assert_eq!(joined, expected);
+        }
     }
 
     /// Cookie lines are joined with a semicolon and a space, which is how
