@@ -31,3 +31,5 @@ fiftyone-pipeline-web = { path = "pipeline-web" }
 fiftyone-pipeline-web-axum = { path = "pipeline-web-axum" }
 fiftyone-device-detection-property-keyed = { path = "device-detection-property-keyed" }
 fiftyone-device-detection-robots-txt = { path = "device-detection-robots-txt" }
+fiftyone-pipeline-translation = { path = "pipeline-translation" }
+fiftyone-ip-intelligence-translation = { path = "ip-intelligence-translation" }
