@@ -1605,6 +1605,78 @@ extern "C" {
 }
 
 // ---------------------------------------------------------------------------
+// Data file value metadata (ipi.h)
+// ---------------------------------------------------------------------------
+
+/// The value's name, the first text [`fiftyoneDegreesIpiGetValue`] gives
+/// and a `text` [`fiftyoneDegreesIpiGetValueText`] takes. The
+/// `FIFTYONE_DEGREES_VALUE_TEXT_` constants are the C library's
+/// `fiftyoneDegreesValueText` values (`src/common/value.h`).
+pub const FIFTYONE_DEGREES_VALUE_TEXT_NAME: c_int = 0;
+/// The value's description, empty when it has none.
+pub const FIFTYONE_DEGREES_VALUE_TEXT_DESCRIPTION: c_int = 1;
+/// The URL of more about the value, empty when it has none.
+pub const FIFTYONE_DEGREES_VALUE_TEXT_URL: c_int = 2;
+
+/// Takes one text of a value from [`fiftyoneDegreesIpiGetValue`], `text`
+/// being one of the `FIFTYONE_DEGREES_VALUE_TEXT_` constants. `value` is a
+/// null terminated text valid only for the call.
+pub type fiftyoneDegreesValueTextMethod =
+    unsafe extern "C" fn(state: *mut c_void, text: c_int, value: *const c_char);
+
+extern "C" {
+    /// Reads the value at `value_index` in the values collection once, sets
+    /// `property_index` to the index of its property when it is not null,
+    /// and calls `method` with `state` for its name, then its description,
+    /// then its URL. Returns false when the value or a text cannot be read.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetIpiGet`] and not yet
+    /// be released. `property_index` must be null or writable, `method` must
+    /// accept `state`, and `exception` must be writable.
+    pub fn fiftyoneDegreesIpiGetValue(
+        data_set: *mut DataSetIpi,
+        value_index: u32,
+        property_index: *mut u32,
+        state: *mut c_void,
+        method: Option<fiftyoneDegreesValueTextMethod>,
+        exception: *mut Exception,
+    ) -> bool;
+
+    /// Returns the index in the values collection of the value named
+    /// `value_name`, matched exactly, among those of the property at
+    /// `property_index`, found by a binary search of the property's values.
+    /// Returns -1 when the search finds none or a value cannot be read.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetIpiGet`] and not yet
+    /// be released. `value_name` must be a null terminated text, and
+    /// `exception` must be writable.
+    pub fn fiftyoneDegreesIpiGetValueIndex(
+        data_set: *mut DataSetIpi,
+        property_index: u32,
+        value_name: *const c_char,
+        exception: *mut Exception,
+    ) -> c_long;
+
+    /// Gets the text `text` of the value at `value_index`, one of the
+    /// `FIFTYONE_DEGREES_VALUE_TEXT_` constants, written as
+    /// [`fiftyoneDegreesIpiGetPropertyText`] writes a text. Returns null
+    /// when the value or the text cannot be read.
+    ///
+    /// # Safety
+    /// As for [`fiftyoneDegreesIpiGetPropertyText`].
+    pub fn fiftyoneDegreesIpiGetValueText(
+        data_set: *mut DataSetIpi,
+        value_index: u32,
+        text: c_int,
+        buffer: *mut c_char,
+        buffer_length: usize,
+        exception: *mut Exception,
+    ) -> *mut c_char;
+}
+
+// ---------------------------------------------------------------------------
 // The data file's metadata (src/shim.c)
 // ---------------------------------------------------------------------------
 

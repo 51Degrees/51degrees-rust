@@ -56,9 +56,10 @@ pub struct DataFileValue {
     pub url: String,
 }
 
-/// Take one string of a property value from a shim's value reader into the
-/// `Vec<DataFileValue>` that `context` points to. The shim gives each value's
-/// text first, which starts a new value, then its description and URL.
+/// Take one string of a property value from the C library's value reader
+/// into the `Vec<DataFileValue>` that `context` points to. It gives each
+/// value's text first, which starts a new value, then its description and
+/// URL.
 ///
 /// # Safety
 /// `context` must point to a `Vec<DataFileValue>` that nothing else uses
