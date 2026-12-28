@@ -96,12 +96,17 @@ const GLOBALLY_REACHABLE_WITHIN: &[&str] = &[
 /// The IPv4 and IPv6 multicast blocks.
 const MULTICAST: &[&str] = &["224.0.0.0/4", "ff00::/8"];
 
+/// The IPv6 site-local block, which RFC 3879 section 4 deprecates and the
+/// registries don't list.
+const SITE_LOCAL: &[&str] = &["fec0::/10"];
+
 /// Whether the element doesn't connect to `address`. That is a multicast
-/// address, or one the registries mark as not globally reachable. An IPv6
-/// address that carries an IPv4 address is refused where the IPv4 address it
-/// carries is refused as well.
+/// or site-local address, or one the registries mark as not globally
+/// reachable. An IPv6 address that carries an IPv4 address is refused where
+/// the IPv4 address it carries is refused as well.
 pub(crate) fn is_refused(address: IpAddr) -> bool {
     if in_any(MULTICAST, address)
+        || in_any(SITE_LOCAL, address)
         || (in_any(NOT_GLOBALLY_REACHABLE, address) && !in_any(GLOBALLY_REACHABLE_WITHIN, address))
     {
         return true;
@@ -173,6 +178,7 @@ mod tests {
             .iter()
             .chain(GLOBALLY_REACHABLE_WITHIN)
             .chain(MULTICAST)
+            .chain(SITE_LOCAL)
         {
             let (base, _) = block.split_once('/').unwrap();
             assert!(
@@ -219,6 +225,13 @@ mod tests {
     }
 
     #[test]
+    fn a_site_local_address_is_refused() {
+        for address in ["fec0::1", "feff::1"] {
+            assert!(refused(address), "{address}");
+        }
+    }
+
+    #[test]
     fn an_address_carrying_a_refused_ipv4_address_is_refused() {
         for address in [
             "::ffff:127.0.0.1",
@@ -249,7 +262,6 @@ mod tests {
             "2001:3::1",
             "2001:1::1",
             "64:ff9b::808:808",
-            "fec0::1",
         ] {
             assert!(!refused(address), "{address}");
         }
