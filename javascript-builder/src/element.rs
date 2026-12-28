@@ -144,9 +144,10 @@ fn parse_boolean(text: &str) -> Option<bool> {
 ///   host value before its last `@`, even after the host's first `/`, so a
 ///   user name or password is never logged. When a URL is built the
 ///   background-update mechanism is enabled.
-/// - **parameters**: every `query.*` evidence entry except the session id and
-///   sequence, with the prefix stripped from the key as it was given and the
-///   key and value encoded as .NET's `WebUtility.UrlEncode` encodes them, in
+/// - **parameters**: every `query.*` evidence entry whose key an element in
+///   the pipeline accepts, except the session id and sequence, with the
+///   prefix stripped from the key as it was given and the key and value
+///   encoded as .NET's `WebUtility.UrlEncode` encodes them, in
 ///   the order the evidence was added, serialized as a JSON object as
 ///   Newtonsoft.Json writes one.
 /// - **session id**: the session id from the Sequence element's data when it
@@ -586,6 +587,27 @@ mod tests {
     use fiftyone_pipeline_core::{Evidence, Pipeline};
     use std::sync::Arc;
 
+    #[test]
+    fn the_element_accepts_the_four_keys_of_its_specification() {
+        // Written out, so that a change to a constant fails the test. See
+        // https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#accepted-evidence
+        let element = JavaScriptBuilderElement::new();
+        let mut keys = element.evidence_key_filter().named_keys().unwrap();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "header.host",
+                "header.protocol",
+                "query.fod-js-enable-cookies",
+                "query.fod-js-object-name",
+            ]
+        );
+        for key in ["query.field", "query.51d_field", "query.session-id"] {
+            assert!(!element.evidence_key_filter().include(key), "{key}");
+        }
+    }
+
     /// Build a flow data carrying the supplied evidence on a pipeline whose only
     /// element is the JavaScript builder, without processing it. This lets the
     /// derivation helpers be exercised against real evidence.
@@ -651,14 +673,17 @@ mod tests {
     fn the_default_parameters_are_encoded_as_dotnet_encodes_them() {
         let element = JavaScriptBuilderElement::new();
         let data = flow_data_with(&[
-            ("query.b", "2 3"),
-            ("query.a", "1"),
+            ("query.fod-js-object-name", "2 3"),
+            ("query.fod-js-enable-cookies", "1"),
             ("query.sequence", "3"),
         ]);
         let context = JavaScriptBuilderContext::new(&element, &data);
         let parameters = crate::default_steps::get_parameters(&context);
         // In the order the evidence was added, as .NET gives them.
-        assert_eq!(parameters_json(&parameters), r#"{"b":"2+3","a":"1"}"#);
+        assert_eq!(
+            parameters_json(&parameters),
+            r#"{"fod-js-object-name":"2+3","fod-js-enable-cookies":"1"}"#
+        );
     }
 
     #[test]
