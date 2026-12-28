@@ -253,11 +253,11 @@ async fn each_part_of_a_license_key_setting_is_hidden_in_an_error() {
 
 #[tokio::test]
 async fn a_request_that_does_not_complete_is_an_error_holding_no_secret() {
-    // A port that was bound and let go, so nothing listens on it.
-    let base = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}/api/v4/", listener.local_addr().unwrap())
-    };
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client_end = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let base = format!("http://{}/api/v4/", client_end.local_addr().unwrap());
     let error = client(&base)
         .redeem(SEALED, Some(TRANSACTION))
         .await

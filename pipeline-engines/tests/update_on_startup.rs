@@ -23,7 +23,7 @@
 //! Tests of update on start-up when the update cannot be fetched.
 #![cfg(feature = "data-update")]
 
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
 use fiftyone_pipeline_core::{
@@ -78,10 +78,11 @@ impl OnPremiseAspectEngine for LoadedEngine {
 /// that follow, and the failure is reported.
 #[test]
 fn a_failed_update_on_start_up_still_registers_the_data_file() {
-    // Nothing listens on a port once its listener is dropped.
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/datafile", listener.local_addr().unwrap());
-    drop(listener);
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let url = format!("http://{}/datafile", client_end.local_addr().unwrap());
     let dir = std::env::temp_dir().join(format!("fiftyone-startup-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("device.dat");

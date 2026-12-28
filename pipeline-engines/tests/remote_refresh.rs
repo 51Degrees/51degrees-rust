@@ -34,7 +34,7 @@
 #![cfg(feature = "data-update")]
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -400,10 +400,14 @@ fn engine_polling(url: &str, dir: &std::path::Path) -> Arc<dyn OnPremiseAspectEn
 /// URL and the cause, and not the licence key the request carried.
 #[test]
 fn a_failed_connection_keeps_the_licence_key_out_of_the_error() {
-    // Nothing listens on a port once its listener is dropped.
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/api/v2/download", listener.local_addr().unwrap());
-    drop(listener);
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let url = format!(
+        "http://{}/api/v2/download",
+        client_end.local_addr().unwrap()
+    );
     let dir = std::env::temp_dir().join(format!("fiftyone-dut-key-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let engine = engine_polling(&url, &dir);
