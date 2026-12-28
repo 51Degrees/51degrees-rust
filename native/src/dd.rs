@@ -907,8 +907,8 @@ pub struct DataFileProperty {
     pub description: String,
     /// A URL with more about the property, or empty when it has none.
     pub url: String,
-    /// The id of the component the property belongs to, or 0 when the data
-    /// file names none.
+    /// The id of the component the property belongs to. A property whose
+    /// component isn't in the data file can't be read.
     pub component_id: u8,
     /// The order to display the property in among the others.
     pub display_order: u8,
