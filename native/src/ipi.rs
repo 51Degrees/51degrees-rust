@@ -4484,8 +4484,8 @@ mod tests {
     }
 
     /// The value metadata the C library gives is the metadata the shim gave:
-    /// every value of every property, in parts and whole, and the value each
-    /// name finds, with a name no value has.
+    /// the values of every property, in three parts for a long list, and the
+    /// value each name finds, with a name no value has.
     #[test]
     fn value_metadata_from_c_is_what_the_shim_gave() {
         let Some(path) = ipi_data_file() else {

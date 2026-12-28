@@ -21,8 +21,8 @@
  * ********************************************************************* */
 
 //! What Device Detection and IP Intelligence share in reading a data file's
-//! metadata through their shims: the value type, and the readers for the
-//! strings each shim gives.
+//! metadata: the value type, and the readers for the strings the C library
+//! and the shims give.
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_void};
@@ -33,7 +33,7 @@ use fiftyone_pipeline_core::Error;
 /// string, `(size_t)-1` in both shims.
 pub(crate) const STRING_FAILED: usize = usize::MAX;
 
-/// The text of a value, the first string a shim's value reader gives.
+/// The text of a value, the first string a value reader gives.
 pub(crate) const VALUE_NAME: c_int = 0;
 /// The description of a value, given after its text.
 pub(crate) const VALUE_DESCRIPTION: c_int = 1;

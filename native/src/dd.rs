@@ -3770,6 +3770,10 @@ mod tests {
     #[test]
     fn a_property_whose_values_are_not_all_in_the_file_has_none() {
         let Some(path) = data_file() else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "a run in CI needs the data file"
+            );
             eprintln!("no Hash data file found; skipping stored value indexes");
             return;
         };
