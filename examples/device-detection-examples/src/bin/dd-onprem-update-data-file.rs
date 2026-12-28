@@ -134,11 +134,11 @@ pub fn run(options: ExampleOptions) -> Result<()> {
 
     // --- Programmatic (on-demand) update -------------------------------------
     //
-    // Trigger an immediate update check. With automatic updates on, as they
-    // are with a license key, the service polls the update URL. A 304 gives
-    // `NotNeeded`, and `Success` means the engine reloaded its data set from
-    // a newer file. Without a key automatic updates are off, and a check
-    // would only refresh from the file on disk, so the run skips it.
+    // Trigger an immediate update check. With a license key the service
+    // requests the update URL, whether automatic updates are on or off. A 304
+    // gives `NotNeeded`, and `Success` means the engine reloaded its data set
+    // from a newer file. Without a key a check would only refresh from the
+    // file on disk, so the run skips it.
     println!();
     if options.license_key.is_some() {
         println!("Triggering a programmatic update check ...");
@@ -231,9 +231,9 @@ fn describe_update_mechanisms(license_key: Option<&str>, product: Option<&str>) 
     );
     println!(
         "4. Programmatic update. Call DataUpdateService::check_for_update to force \
-         an immediate check. It polls the distributor while automatic updates \
-         are on, and otherwise reloads the data file on disk when that file is \
-         newer. OnPremiseAspectEngine::refresh reloads from disk directly. Useful \
+         an immediate check. With a license key it asks the distributor, whether \
+         automatic updates are on or off. Without one it reloads the data file on \
+         disk when that file is newer. OnPremiseAspectEngine::refresh reloads from disk directly. Useful \
          after placing a file yourself or on an external trigger."
     );
     match (license_key, product) {
@@ -410,15 +410,16 @@ mod tests {
  *   distributor URL with an `If-Modified-Since` header and applies any newer
  *   file. This needs an Enterprise license key.
  * - Programmatic update. `DataUpdateService::check_for_update` forces an immediate
- *   check on demand. It polls the distributor URL while automatic updates are
- *   on, and otherwise reloads the data file on disk when that file is newer.
+ *   check on demand. With a license key it requests the distributor URL, whether
+ *   automatic updates are on or off. Without one it reloads the data file on
+ *   disk when that file is newer.
  *   `OnPremiseAspectEngine::refresh` reloads from disk directly, which is
  *   useful after placing a file yourself or on an external trigger.
  *
  * The example builds an engine wired to a `DataUpdateService` with the watcher
  * and polling configured (but update-on-startup off, so building does not block).
  * With a license key, automatic updates are on and the example makes a
- * programmatic `check_for_update`, which polls the distributor URL. Without a
+ * programmatic `check_for_update`, which requests the distributor URL. Without a
  * key, automatic updates are off and the check would only refresh from the
  * file on disk, so the run skips it. Either way it then makes a direct
  * `engine.refresh(None)`, which always reloads from the file on disk. A reload

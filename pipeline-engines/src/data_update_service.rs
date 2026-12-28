@@ -646,7 +646,8 @@ impl DataUpdateService {
             self.inner
                 .callbacks
                 .start(engine.engine_type_name(), Some(&data_file));
-            startup = self.check_for_update_from_url(&registration);
+            startup =
+                self.check_for_update_from_url(&registration, data_file.formatted_update_url());
             self.inner.callbacks.report(
                 engine.engine_type_name(),
                 Some(&data_file),
@@ -740,11 +741,11 @@ impl DataUpdateService {
         // off. With none, a data file on disk is refreshed from that file, and
         // a memory data source, which has no file, needs no update.
         let data_file = &registration.data_file;
-        let result = if data_file
+        let url = data_file
             .formatted_update_url()
-            .is_some_and(|url| !needs_license_key(&url))
-        {
-            self.check_for_update_from_url(&registration)
+            .filter(|url| !needs_license_key(url));
+        let result = if let Some(url) = url {
+            self.check_for_update_from_url(&registration, Some(url))
         } else if let Some(path) = data_file.data_file_path() {
             Self::refresh_if_newer(engine, data_file, path)
         } else {
@@ -926,12 +927,16 @@ impl DataUpdateService {
     }
 
     /// Poll the remote update URL for a registration and apply any update.
-    fn check_for_update_from_url(&self, registration: &Arc<Registration>) -> DataUpdateResult {
+    fn check_for_update_from_url(
+        &self,
+        registration: &Arc<Registration>,
+        formatted_url: Option<String>,
+    ) -> DataUpdateResult {
         let handle = ServiceHandle {
             client: self.client.clone(),
             inner: Arc::clone(&self.inner),
         };
-        handle.check_for_update_from_url(registration)
+        handle.check_for_update_from_url(registration, formatted_url)
     }
 
     /// Refresh `engine` from the file at `path` when it is newer than the one
@@ -1078,7 +1083,8 @@ impl ServiceHandle {
                 self.inner
                     .callbacks
                     .start(engine.engine_type_name(), Some(&registration.data_file));
-                let result = self.check_for_update_from_url(&registration);
+                let formatted_url = registration.data_file.formatted_update_url();
+                let result = self.check_for_update_from_url(&registration, formatted_url);
                 let applied = matches!(result, Ok(AutoUpdateStatus::Success));
                 log_poll(&result);
                 self.inner.callbacks.finish(
@@ -1218,26 +1224,36 @@ impl ServiceHandle {
     /// Every failing exit comes through here, so no error leaves the service
     /// carrying the data file's licence keys in full, however the poll failed.
     /// A key the message names shows only its last 4 characters.
-    fn check_for_update_from_url(&self, registration: &Arc<Registration>) -> DataUpdateResult {
+    fn check_for_update_from_url(
+        &self,
+        registration: &Arc<Registration>,
+        formatted_url: Option<String>,
+    ) -> DataUpdateResult {
         let keys = &registration
             .data_file
             .configuration()
             .data_update_license_keys;
-        self.poll_update_url(registration).map_err(|mut error| {
-            error.message = redact_with(&error.message, keys).into_owned();
-            error
-        })
+        self.poll_update_url(registration, formatted_url)
+            .map_err(|mut error| {
+                error.message = redact_with(&error.message, keys).into_owned();
+                error
+            })
     }
 
     /// Poll the remote update URL, verify, decompress, write and refresh.
-    /// An engine that has been dropped needs no update.
-    fn poll_update_url(&self, registration: &Arc<Registration>) -> DataUpdateResult {
+    /// `formatted_url` is the URL as the formatter gives it. With none, or an
+    /// engine that has been dropped, there is no update to make.
+    fn poll_update_url(
+        &self,
+        registration: &Arc<Registration>,
+        formatted_url: Option<String>,
+    ) -> DataUpdateResult {
         let data_file = &registration.data_file;
         let config = data_file.configuration();
-        let url = match data_file.data_update_url() {
-            Some(u) => u.to_owned(),
-            None => return Ok(AutoUpdateStatus::NotNeeded),
+        let (Some(url), Some(formatted_url)) = (data_file.data_update_url(), formatted_url) else {
+            return Ok(AutoUpdateStatus::NotNeeded);
         };
+        let url = url.to_owned();
         let Some(engine) = registration.engine() else {
             return Ok(AutoUpdateStatus::NotNeeded);
         };
@@ -1245,9 +1261,7 @@ impl ServiceHandle {
         // The formatter adds the Distributor's query parameters, the licence
         // keys among them, so the formatted URL is used for the request alone
         // and never written into an error.
-        let formatted_url = data_file
-            .formatted_update_url()
-            .unwrap_or_else(|| url.clone());
+        //
         // A product in the configured URL is the configured product, and no
         // other is added. Otherwise the configured product, if any, is added.
         let configured = url_product(&formatted_url).or_else(|| {
@@ -1536,11 +1550,11 @@ impl ServiceHandle {
 
     /// After an engine has taken a download, keep the publish date it read
     /// from the new data, which the next `If-Modified-Since` header carries.
-    /// For an engine that records none since `recorded`, use the current time,
-    /// so the next request is no earlier than this update.
+    /// For an engine that records none since `recorded`, the date of the data
+    /// in use isn't known, so none is kept.
     fn record_published(data_file: &AspectEngineDataFile, recorded: u64) {
         if data_file.published_changes() == recorded {
-            data_file.set_data_published(Utc::now());
+            data_file.clear_data_published();
         }
     }
 }
@@ -1918,7 +1932,7 @@ fn needs_license_key(url: &str) -> bool {
     };
     asked.origin() == own.origin()
         && asked.path().eq_ignore_ascii_case(own.path())
-        && !query_parameters(url).iter().any(|(name, value)| {
+        && !asked.query_pairs().any(|(name, value)| {
             name.eq_ignore_ascii_case(LICENSE_KEYS_PARAMETER)
                 && value.split('|').any(|key| !key.trim().is_empty())
         })
@@ -2839,6 +2853,7 @@ mod tests {
             format!("{own}?Type=HashV41"),
             format!("{own}?LicenseKeys=&Download=True"),
             format!("{own}?LicenseKeys=%20|"),
+            format!("{own}#?LicenseKeys=KEY"),
             own.replace("https://distributor", "HTTPS://Distributor"),
             own.replace(".com/", ".com:443/"),
         ] {

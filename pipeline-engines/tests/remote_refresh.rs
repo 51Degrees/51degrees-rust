@@ -208,7 +208,6 @@ fn remote_update_downloads_verifies_decompresses_and_refreshes() {
         .unwrap();
 
     // Programmatic trigger.
-    let before = Utc::now();
     let status = service.check_for_update(&engine_dyn, None).unwrap();
     assert_eq!(status, AutoUpdateStatus::Success);
 
@@ -216,12 +215,8 @@ fn remote_update_downloads_verifies_decompresses_and_refreshes() {
     assert!(refresh_count.load(Ordering::SeqCst) >= 1);
     assert_eq!(std::fs::read(&path).unwrap(), new_contents);
     assert_eq!(*disk.lock().unwrap(), new_contents);
-    // The engine records no publish date, so the time of the update is kept.
-    let published = data_file.data_published().expect("a publish date");
-    assert!(
-        before <= published && published <= Utc::now(),
-        "{published}"
-    );
+    // The engine records no publish date, so none is known.
+    assert_eq!(data_file.data_published(), None);
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);

@@ -34,6 +34,7 @@
 #[path = "support/distributor.rs"]
 mod distributor;
 
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -61,6 +62,9 @@ const FILE_DATA: &str = "newer data from the file";
 
 /// The data the stand-in serves.
 const SERVED_DATA: &str = "newer data from the update URL";
+
+/// How long a request to a proxy that never answers is waited for.
+const PROXY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How much later than the old file a newer file is.
 const NEWER: Duration = Duration::from_secs(10);
@@ -133,6 +137,8 @@ struct Fixture {
     engine: Arc<TestEngine>,
     shared: Arc<dyn OnPremiseAspectEngine>,
     service: DataUpdateService,
+    /// Takes every request the service sends, when there is no stand-in.
+    proxy: Option<TcpListener>,
 }
 
 impl Fixture {
@@ -167,7 +173,24 @@ impl Fixture {
         data_file.record_product(Some(TAC.to_owned()));
         let engine = Arc::new(TestEngine::new(Arc::clone(&data_file)));
         let shared: Arc<dyn OnPremiseAspectEngine> = engine.clone();
-        let service = DataUpdateService::new();
+        // With no stand-in, a request goes to a proxy that answers nothing, so
+        // that none can leave this machine and the test can see it.
+        let proxy = stand_in
+            .is_none()
+            .then(|| TcpListener::bind("127.0.0.1:0").unwrap());
+        let service = match &proxy {
+            Some(proxy) => {
+                proxy.set_nonblocking(true).unwrap();
+                let url = format!("http://{}", proxy.local_addr().unwrap());
+                let client = reqwest::blocking::Client::builder()
+                    .proxy(reqwest::Proxy::all(url).unwrap())
+                    .timeout(PROXY_TIMEOUT)
+                    .build()
+                    .unwrap();
+                DataUpdateService::with_client(client)
+            }
+            None => DataUpdateService::new(),
+        };
         service
             .register(Arc::clone(&shared), Arc::clone(&data_file))
             .unwrap();
@@ -176,7 +199,13 @@ impl Fixture {
             engine,
             shared,
             service,
+            proxy,
         }
+    }
+
+    /// Whether the service sent a request, where there is no stand-in.
+    fn sent_a_request(&self) -> bool {
+        self.proxy.as_ref().unwrap().accept().is_ok()
     }
 
     fn path(&self) -> PathBuf {
@@ -242,8 +271,7 @@ fn requests(stand_in: &StandIn) -> Vec<(Option<String>, u16)> {
 type Source = fn(DataFileConfigurationBuilder) -> DataFileConfigurationBuilder;
 
 /// The sources that count as no update URL, with automatic updates off and on.
-/// The Distributor's own URL is left at automatic updates off, so that a
-/// check that requests it fails without a poll of its own.
+/// The first scheduled poll is an interval away, after each test ends.
 fn sources_without_a_url() -> Vec<(&'static str, Source)> {
     vec![
         ("no-url", |builder| builder.automatic_updates_enabled(false)),
@@ -256,9 +284,9 @@ fn sources_without_a_url() -> Vec<(&'static str, Source)> {
                 .data_update_url(DISTRIBUTOR_URL)
                 .url_formatter(Some(Arc::new(FiftyOneUrlFormatter)))
         }),
-        ("blank-key", |builder| {
+        ("blank-key-automatic", |builder| {
             builder
-                .automatic_updates_enabled(false)
+                .automatic_updates_enabled(true)
                 .data_update_url(DISTRIBUTOR_URL)
                 .data_update_license_keys([" "])
                 .url_formatter(Some(Arc::new(FiftyOneUrlFormatter)))
@@ -277,6 +305,7 @@ fn with_no_update_url_a_newer_file_is_applied() {
         assert_eq!(status.unwrap(), AutoUpdateStatus::Success, "{name}");
         assert_eq!(fixture.data(), FILE_DATA, "{name}");
         assert_eq!(fixture.file(), FILE_DATA, "{name}");
+        assert!(!fixture.sent_a_request(), "{name}");
     }
 }
 
@@ -290,6 +319,7 @@ fn with_no_update_url_an_unchanged_file_needs_no_update() {
         assert_eq!(status.unwrap(), AutoUpdateStatus::NotNeeded, "{name}");
         assert_eq!(fixture.refreshes(), 0, "{name}");
         assert_eq!(fixture.file(), OLD_DATA, "{name}");
+        assert!(!fixture.sent_a_request(), "{name}");
     }
 }
 
@@ -392,5 +422,50 @@ fn with_no_update_url_a_memory_data_source_needs_no_update() {
 
         assert_eq!(status.unwrap(), AutoUpdateStatus::NotNeeded, "{name}");
         assert_eq!(fixture.refreshes(), 0, "{name}");
+        assert!(!fixture.sent_a_request(), "{name}");
     }
+}
+
+/// The `If-Modified-Since` header of each request the stand-in saw.
+fn dates(stand_in: &StandIn) -> Vec<Option<String>> {
+    stand_in
+        .requests()
+        .into_iter()
+        .map(|request| request.if_modified_since)
+        .collect()
+}
+
+/// This engine records no date for the data it takes, so the date of the old
+/// data is sent until there is new data, and none after that.
+#[test]
+fn no_date_is_sent_once_the_date_of_the_data_is_not_known() {
+    for test in [Some("no-date"), None] {
+        let stand_in = serving();
+        let fixture = Fixture::new(test, Some(&stand_in), |builder| {
+            builder.automatic_updates_enabled(false)
+        });
+        fixture.engine.data_files[0]
+            .set_data_published(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap());
+
+        for _ in 0..2 {
+            let status = fixture.service.check_for_update(&fixture.shared, None);
+            assert_eq!(status.unwrap(), AutoUpdateStatus::Success, "{test:?}");
+        }
+
+        let old = Some("Thu, 01 Jan 2026 00:00:00 GMT".to_owned());
+        assert_eq!(dates(&stand_in), [old.clone(), old, None, None], "{test:?}");
+    }
+}
+
+#[test]
+fn an_update_on_start_up_with_no_known_date_sends_none() {
+    let stand_in = serving();
+    let fixture = Fixture::new(Some("start-up"), Some(&stand_in), |builder| {
+        builder
+            .automatic_updates_enabled(false)
+            .update_on_startup(true)
+    });
+
+    assert_eq!(fixture.data(), SERVED_DATA);
+    assert_eq!(dates(&stand_in), [None, None]);
 }

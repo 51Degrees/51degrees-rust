@@ -532,9 +532,8 @@ impl AspectEngineDataFile {
         }
     }
 
-    /// Clear the publish time, for data that holds none. This does not count
-    /// as setting one, so after a download the data update service still
-    /// records the time of the download.
+    /// Clear the publish time, for data that holds none. The next request for
+    /// an update then has no `If-Modified-Since` header.
     pub fn clear_data_published(&self) {
         self.lock().data_published = None;
     }
