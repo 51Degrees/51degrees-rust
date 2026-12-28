@@ -731,6 +731,63 @@ fn every_present_property_unpacks_as_its_declared_type() {
     );
 }
 
+/// The nine properties of the TAC file that `DeviceData` first lacked, each read
+/// through its own accessor. An accessor of the wrong type gives a no-value
+/// where the property has a value, so each accessor must have a value exactly
+/// where the property read by name does. The Lite file has none of the nine, so
+/// this skips on it.
+#[test]
+fn the_accessors_of_tac_properties_read_what_the_data_file_holds() {
+    let Some(engine) = build_engine() else {
+        eprintln!("no usable device-detection data file; skipping the TAC accessors check");
+        return;
+    };
+    let mut read = std::collections::BTreeSet::new();
+    for user_agent in [
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 \
+         (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
+         Chrome/120.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+    ] {
+        let device = detect(Arc::clone(&engine), user_agent);
+        macro_rules! check {
+            ($($name:literal => $accessor:ident),* $(,)?) => {
+                $(
+                    let typed = device.$accessor();
+                    if let Ok(raw) = device.get($name) {
+                        read.insert($name);
+                        assert!(
+                            typed.value().is_ok(),
+                            "{} holds {raw:?}, and its accessor gave: {:?}",
+                            $name,
+                            typed.no_value_message()
+                        );
+                    } else {
+                        assert!(typed.value().is_err(), "{} has no value by name", $name);
+                    }
+                )*
+            };
+        }
+        check!(
+            "CrawlerLogos" => crawler_logos,
+            "HasWebDriver" => has_web_driver,
+            "HasWebDriverJavaScript" => has_web_driver_java_script,
+            "IsHeadless" => is_headless,
+            "IsVerifiediPhone" => is_verifiedi_phone,
+            "IsVerifiediPhoneJavaScript" => is_verifiedi_phone_java_script,
+            "IsVisible" => is_visible,
+            "IsVisibleJavaScript" => is_visible_java_script,
+            "ServiceWorkers" => service_workers,
+        );
+    }
+    if read.is_empty() {
+        eprintln!("the data file has none of the TAC properties; skipping the TAC accessors check");
+        return;
+    }
+    eprintln!("read through their accessors: {read:?}");
+}
+
 /// The start of the message for a property the data file lacks and whose
 /// tiers are not known, before the pricing link.
 const UPGRADE_MESSAGE: &str = "Property 'HardwareVendor' not found in data for element \

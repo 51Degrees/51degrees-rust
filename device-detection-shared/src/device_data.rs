@@ -46,1026 +46,1627 @@ use fiftyone_pipeline_engines::{AspectData, AspectPropertyValue};
 /// Covers the hardware, operating system, browser and crawler properties of
 /// a device. Each accessor returns an [`AspectPropertyValue`] wrapping the
 /// property's value type, so an absent value carries the no-value reason.
+///
+/// Each accessor has a default body that gives no value, with a reason
+/// naming the property, so an implementation outside these crates keeps
+/// compiling when a property is added. [`DeviceDataBase`] reads
+/// every property from its stores.
 pub trait DeviceData: AspectData {
     /// Indicates what ajax request format should be used.
-    fn ajax_request_type(&self) -> AspectPropertyValue<String>;
+    fn ajax_request_type(&self) -> AspectPropertyValue<String> {
+        not_provided("AjaxRequestType")
+    }
 
     /// Indicates if the browser supports 'window.requestAnimationFrame()' method.
     ///
     /// [More information](<http://www.w3.org/TR/animation-timing/>)
-    fn animation_timing(&self) -> AspectPropertyValue<bool>;
+    fn animation_timing(&self) -> AspectPropertyValue<bool> {
+        not_provided("AnimationTiming")
+    }
 
     /// Indicates the resolution of the device's back camera in megapixels. For a device that has a rotating camera the same value is returned for front and back megapixels properties.
-    fn back_camera_mega_pixels(&self) -> AspectPropertyValue<f64>;
+    fn back_camera_mega_pixels(&self) -> AspectPropertyValue<f64> {
+        not_provided("BackCameraMegaPixels")
+    }
 
     /// Indicates the capacity of the device's standard battery in mAh. This property is not applicable for a device that does not have a battery.
-    fn battery_capacity(&self) -> AspectPropertyValue<i64>;
+    fn battery_capacity(&self) -> AspectPropertyValue<i64> {
+        not_provided("BatteryCapacity")
+    }
 
     /// Indicates the number of bits used to describe the colour of each individual pixel, also known as bit depth or colour depth.
-    fn bits_per_pixel(&self) -> AspectPropertyValue<i64>;
+    fn bits_per_pixel(&self) -> AspectPropertyValue<i64> {
+        not_provided("BitsPerPixel")
+    }
 
     /// Indicates if the browser fully supports BlobBuilder, containing a BlobBuilder interface, a FileSaver interface, a FileWriter interface, and a FileWriterSync interface.
     ///
     /// [More information](<http://dev.w3.org/2009/dap/file-system/file-writer.html#the-blobbuilder-interface>)
-    fn blob_builder(&self) -> AspectPropertyValue<bool>;
+    fn blob_builder(&self) -> AspectPropertyValue<bool> {
+        not_provided("BlobBuilder")
+    }
 
     /// Refers to the list of audio codecs in specific formats supported for Decode by the Web Browser. This list of codecs is supported for playback on a basic browser installation.
-    fn browser_audio_codecs_decode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn browser_audio_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("BrowserAudioCodecsDecode")
+    }
 
     /// Refers to the list of audio codecs in specific formats supported for Encode by the Web Browser. This list of codecs is supported for capture on a basic browser installation.
-    fn browser_audio_codecs_encode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn browser_audio_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("BrowserAudioCodecsEncode")
+    }
 
     /// Indicates the age in months of the browser since the BrowserDiscontinuedYear and BrowserDiscontinuedMonth.
-    fn browser_discontinued_age(&self) -> AspectPropertyValue<i64>;
+    fn browser_discontinued_age(&self) -> AspectPropertyValue<i64> {
+        not_provided("BrowserDiscontinuedAge")
+    }
 
     /// The month in which further development of the browser version is stopped by the browser vendor. This occurs when a new stable version of the browser is released.
-    fn browser_discontinued_month(&self) -> AspectPropertyValue<String>;
+    fn browser_discontinued_month(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserDiscontinuedMonth")
+    }
 
     /// The year in which further development of the browser version is stopped by the browser vendor. This occurs when a new stable version of the browser is released.
-    fn browser_discontinued_year(&self) -> AspectPropertyValue<i64>;
+    fn browser_discontinued_year(&self) -> AspectPropertyValue<i64> {
+        not_provided("BrowserDiscontinuedYear")
+    }
 
     /// Indicates the name of the browser without the default OS or layout engine.
-    fn browser_family(&self) -> AspectPropertyValue<String>;
+    fn browser_family(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserFamily")
+    }
 
     /// A list of logos associated with the Browser. The string contains the caption, followed by the full image URL separated with a tab character.
-    fn browser_logos(&self) -> AspectPropertyValue<Vec<String>>;
+    fn browser_logos(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("BrowserLogos")
+    }
 
     /// Indicates the name of the browser. Many mobile browsers, by default, come with an operating system (OS). Unless specifically named, these browsers are named after the accompanying OS and/or the layout engine.
     ///
     /// [More information](<http://en.wikipedia.org/wiki/Web_browser>)
-    fn browser_name(&self) -> AspectPropertyValue<String>;
+    fn browser_name(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserName")
+    }
 
     /// Indicates the age in months of the browser since the BrowserPreviewYear and BrowserPreviewMonth.
-    fn browser_preview_age(&self) -> AspectPropertyValue<i64>;
+    fn browser_preview_age(&self) -> AspectPropertyValue<i64> {
+        not_provided("BrowserPreviewAge")
+    }
 
     /// The month in which the browser version is originally released as a Beta/Developer version by the browser vendor. This is before it is officially released as a stable version, to ensure wider testing by the community can take place.
-    fn browser_preview_month(&self) -> AspectPropertyValue<String>;
+    fn browser_preview_month(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserPreviewMonth")
+    }
 
     /// The year in which the browser version is originally released as a Beta/Developer version by the browser vendor. This is before it is officially released as a stable version, to ensure wider testing by the community can take place.
-    fn browser_preview_year(&self) -> AspectPropertyValue<i64>;
+    fn browser_preview_year(&self) -> AspectPropertyValue<i64> {
+        not_provided("BrowserPreviewYear")
+    }
 
     /// Indicates the source from which browser properties have been validated. Primary browser data are retrieved from the internal test and populated manually, then they might be validated against an external source such as Caniuse or RingMark.
-    fn browser_property_source(&self) -> AspectPropertyValue<String>;
+    fn browser_property_source(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserPropertySource")
+    }
 
     /// A measure of the popularity of this browser version. All browsers are ordered by the number of events associated with that browser that occurred in the sampling period. The browser with the most events is ranked 1, the second 2 and so on.
-    fn browser_rank(&self) -> AspectPropertyValue<i64>;
+    fn browser_rank(&self) -> AspectPropertyValue<i64> {
+        not_provided("BrowserRank")
+    }
 
     /// Indicates the age in months of the browser since the BrowserReleaseYear and BrowserReleaseMonth.
-    fn browser_release_age(&self) -> AspectPropertyValue<i64>;
+    fn browser_release_age(&self) -> AspectPropertyValue<i64> {
+        not_provided("BrowserReleaseAge")
+    }
 
     /// The month in which the browser version is officially released to users by the browser vendor. This version is called the stable version as any bugs or difficulties highlighted in the Beta/Developer Version will have been fixed for this release.
-    fn browser_release_month(&self) -> AspectPropertyValue<String>;
+    fn browser_release_month(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserReleaseMonth")
+    }
 
     /// The year in which the browser version is officially released to users by the browser vendor. This version is called the stable version as any bugs or difficulties highlighted in the Beta/Developer Version will have been fixed for this release.
-    fn browser_release_year(&self) -> AspectPropertyValue<i64>;
+    fn browser_release_year(&self) -> AspectPropertyValue<i64> {
+        not_provided("BrowserReleaseYear")
+    }
 
     /// Name of the underlying browser source project.
-    fn browser_source_project(&self) -> AspectPropertyValue<String>;
+    fn browser_source_project(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserSourceProject")
+    }
 
     /// Indicates the version or subversion of the underlying browser source project.
-    fn browser_source_project_version(&self) -> AspectPropertyValue<String>;
+    fn browser_source_project_version(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserSourceProjectVersion")
+    }
 
     /// Indicates the name of the company which created the browser.
     ///
     /// [More information](<http://reference.sitepoint.com/css/vendorspecific>)
-    fn browser_vendor(&self) -> AspectPropertyValue<String>;
+    fn browser_vendor(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserVendor")
+    }
 
     /// Indicates the version or subversion of the browser or app. Where the publicly known version of the browser cannot be determined from the evidence, the build number from the evidence will be used. Unknown is returned where it is not possible to determine a browser version from the evidence or where the browser is seen in low volumes.
     ///
     /// [More information](<http://www.webdevelopersnotes.com/how-do-i/check-browser-version.php>)
-    fn browser_version(&self) -> AspectPropertyValue<String>;
+    fn browser_version(&self) -> AspectPropertyValue<String> {
+        not_provided("BrowserVersion")
+    }
 
     /// Refers to the list of video codecs in specific formats supported for Decode by the Web Browser. This list of codecs is supported for playback on a basic browser installation.
-    fn browser_video_codecs_decode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn browser_video_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("BrowserVideoCodecsDecode")
+    }
 
     /// Refers to the list of video codecs in specific formats supported for Encode by the Web Browser. This list of codecs is supported for capture on a basic browser installation.
-    fn browser_video_codecs_encode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn browser_video_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("BrowserVideoCodecsEncode")
+    }
 
     /// Indicates the list of camera types the device has. If the device has a rotating camera, this property refers to both front and back facing cameras.
-    fn camera_types(&self) -> AspectPropertyValue<Vec<String>>;
+    fn camera_types(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("CameraTypes")
+    }
 
     /// Indicates if the browser supports the canvas element, useful for drawing graphics via scripting (usually JavaScript).
     ///
     /// [More information](<http://www.whatwg.org/specs/web-apps/current-work/multipage/the-canvas-element.html>)
-    fn canvas(&self) -> AspectPropertyValue<bool>;
+    fn canvas(&self) -> AspectPropertyValue<bool> {
+        not_provided("Canvas")
+    }
 
     /// Stands for Composite Capability/Preference Profiles.  Refers to the list of MIME types supported by the operating system. The list does not include MIME types that are only enabled through the use of 3rd party applications.
     ///
     /// [More information](<http://en.wikipedia.org/wiki/Composite_Capability/Preference_Profiles>)
-    fn ccpp_accept(&self) -> AspectPropertyValue<Vec<String>>;
+    fn ccpp_accept(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("CcppAccept")
+    }
 
     /// Indicates which version of the Connected Limited Device Configuration the device supports for use with Java ME.
     ///
     /// [More information](<http://java.sun.com/products/cldc/>)
-    fn cldc(&self) -> AspectPropertyValue<f64>;
+    fn cldc(&self) -> AspectPropertyValue<f64> {
+        not_provided("CLDC")
+    }
 
     /// Indicates the contrast ratio of the device.
-    fn contrast_ratio(&self) -> AspectPropertyValue<String>;
+    fn contrast_ratio(&self) -> AspectPropertyValue<String> {
+        not_provided("ContrastRatio")
+    }
 
     /// Indicates if the browser supports http Cookies. However, the user may have disabled Cookies in their own configuration. Where data cannot be validated, it is assumed that the browser supports cookies.
     ///
     /// [More information](<http://en.wikipedia.org/wiki/HTTP_cookie>)
-    fn cookies_capable(&self) -> AspectPropertyValue<bool>;
+    fn cookies_capable(&self) -> AspectPropertyValue<bool> {
+        not_provided("CookiesCapable")
+    }
 
     /// Indicates the official name of the CPU within the SoC, e.g. ARM Cortex A9 or Krait (Qualcomm).
-    fn cpu(&self) -> AspectPropertyValue<String>;
+    fn cpu(&self) -> AspectPropertyValue<String> {
+        not_provided("CPU")
+    }
 
     /// Indicates the number of physical CPU cores the device has.
-    fn cpu_cores(&self) -> AspectPropertyValue<i64>;
+    fn cpu_cores(&self) -> AspectPropertyValue<i64> {
+        not_provided("CPUCores")
+    }
 
     /// Indicates the Semiconductor Company that designed the CPU.
-    fn cpu_designer(&self) -> AspectPropertyValue<String>;
+    fn cpu_designer(&self) -> AspectPropertyValue<String> {
+        not_provided("CPUDesigner")
+    }
 
     /// Indicates the maximum frequency of the CPU of the device in gigahertz (GHz).
-    fn cpu_maximum_frequency(&self) -> AspectPropertyValue<f64>;
+    fn cpu_maximum_frequency(&self) -> AspectPropertyValue<f64> {
+        not_provided("CPUMaximumFrequency")
+    }
 
     /// A list of logos associated with the Crawler. The string contains the caption, followed by the full image URL separated with a tab character.
-    fn crawler_logos(&self) -> AspectPropertyValue<Vec<String>>;
+    fn crawler_logos(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("CrawlerLogos")
+    }
 
     /// Indicates the crawler name when applicable. Returns NotCrawler when the device is not a crawler.
-    fn crawler_name(&self) -> AspectPropertyValue<String>;
+    fn crawler_name(&self) -> AspectPropertyValue<String> {
+        not_provided("CrawlerName")
+    }
 
     /// Identification tokens, defined by the IETF, that a crawler includes in the User-Agent request header field to identify the crawler software.
-    fn crawler_product_tokens(&self) -> AspectPropertyValue<Vec<String>>;
+    fn crawler_product_tokens(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("CrawlerProductTokens")
+    }
 
     /// The url of the web page containing information from the crawler controller about the crawler. Where there is no publicly available information about the crawler, this instead links to their public website.
-    fn crawler_url(&self) -> AspectPropertyValue<String>;
+    fn crawler_url(&self) -> AspectPropertyValue<String> {
+        not_provided("CrawlerUrl")
+    }
 
     /// Indicates the purpose for which a crawler accesses content, including search, AI indexing, AI model training, and archiving data.
-    fn crawler_usage(&self) -> AspectPropertyValue<Vec<String>>;
+    fn crawler_usage(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("CrawlerUsage")
+    }
 
     /// Indicates if the browser supports CSS3 background properties (such as background-image, background-color, etc.) that allow styling of the border and the background of an object, and create a shadow effect.
     ///
     /// [More information](<http://www.w3.org/TR/css3-background/>)
-    fn css_background(&self) -> AspectPropertyValue<bool>;
+    fn css_background(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssBackground")
+    }
 
     /// Indicates if the browser supports border images, allowing decoration of the border around an object.
     ///
     /// [More information](<http://www.w3.org/TR/css3-background/>)
-    fn css_border_image(&self) -> AspectPropertyValue<bool>;
+    fn css_border_image(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssBorderImage")
+    }
 
     /// Indicates if the browser can draw CSS images into a Canvas.
     ///
     /// [More information](<http://www.webkit.org/blog/176/css-canvas-drawing/>)
-    fn css_canvas(&self) -> AspectPropertyValue<bool>;
+    fn css_canvas(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssCanvas")
+    }
 
     /// Indicates if the browser supports CSS3 Color, allowing author control of the foreground colour and opacity of an element.
     ///
     /// [More information](<http://www.w3.org/TR/css3-color/>)
-    fn css_color(&self) -> AspectPropertyValue<bool>;
+    fn css_color(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssColor")
+    }
 
     /// Indicates if the browser supports CSS3 columns for setting column- width and column-count.
     ///
     /// [More information](<http://www.w3schools.com/css3/css3_multiple_columns.asp>)
-    fn css_column(&self) -> AspectPropertyValue<bool>;
+    fn css_column(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssColumn")
+    }
 
     /// Indicates if the browser supports flexbox, allowing the automatic reordering of elements on the page when accessed from devices with different screen sizes.
     ///
     /// [More information](<http://www.w3.org/TR/css3-flexbox/>)
-    fn css_flexbox(&self) -> AspectPropertyValue<bool>;
+    fn css_flexbox(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssFlexbox")
+    }
 
     /// Indicates if the browser supports CSS3 fonts, including non-standard fonts, e.g. @font-face.
     ///
     /// [More information](<http://www.w3.org/TR/css3-fonts/>)
-    fn css_font(&self) -> AspectPropertyValue<bool>;
+    fn css_font(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssFont")
+    }
 
     /// Indicates if the browser supports all CSS grid properties.
-    fn css_grid(&self) -> AspectPropertyValue<bool>;
+    fn css_grid(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssGrid")
+    }
 
     /// Indicates if the browser supports CSS3 images, allowing for fall-back images, gradients and other effects.
     ///
     /// [More information](<http://dev.w3.org/csswg/css3-images/>)
-    fn css_images(&self) -> AspectPropertyValue<bool>;
+    fn css_images(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssImages")
+    }
 
     /// Indicates if the browser supports MediaQueries for dynamic CSS that uses the @media rule.
     ///
     /// [More information](<http://www.w3.org/TR/css3-mediaqueries/>)
-    fn css_media_queries(&self) -> AspectPropertyValue<bool>;
+    fn css_media_queries(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssMediaQueries")
+    }
 
     /// Indicates if the browser supports the CSS 'min-width' and 'max-width' element.
     ///
     /// [More information](<http://www.w3.org/TR/CSS21/visudet.html#min-max-widths>)
-    fn css_min_max(&self) -> AspectPropertyValue<bool>;
+    fn css_min_max(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssMinMax")
+    }
 
     /// Indicates if the browser supports overflowing of clipped blocks.
     ///
     /// [More information](<http://www.w3.org/TR/CSS2/visufx.html>)
-    fn css_overflow(&self) -> AspectPropertyValue<bool>;
+    fn css_overflow(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssOverflow")
+    }
 
     /// Indicates if the browser supports CSS position, allowing for different box placement algorithms, e.g. static, relative, absolute, fixed and initial.
     ///
     /// [More information](<http://www.w3.org/TR/CSS21/visuren.html#choose-position>)
-    fn css_position(&self) -> AspectPropertyValue<bool>;
+    fn css_position(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssPosition")
+    }
 
     /// Indicates if the browser supports all CSS3 text features including: text-overflow, word-wrap and word-break.
     ///
     /// [More information](<http://www.w3.org/TR/css3-text/>)
-    fn css_text(&self) -> AspectPropertyValue<bool>;
+    fn css_text(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssText")
+    }
 
     /// Indicates if the browser supports 2D transformations in CSS3 including rotating, scaling, etc. This property includes support for both transform and transform-origin properties.
     ///
     /// [More information](<http://www.w3.org/TR/css3-2d-transforms/>)
-    fn css_transforms(&self) -> AspectPropertyValue<bool>;
+    fn css_transforms(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssTransforms")
+    }
 
     /// Indicates if the browser supports CSS3 transitions elements, used for animating changes to properties.
     ///
     /// [More information](<http://www.w3schools.com/css3/css3_transitions.asp>)
-    fn css_transitions(&self) -> AspectPropertyValue<bool>;
+    fn css_transitions(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssTransitions")
+    }
 
     /// Indicates if the browser supports CSS UI stylings, including text-overflow, css3-boxsizing and pointer properties.
     ///
     /// [More information](<http://www.w3.org/TR/css3-ui/>)
-    fn css_ui(&self) -> AspectPropertyValue<bool>;
+    fn css_ui(&self) -> AspectPropertyValue<bool> {
+        not_provided("CssUI")
+    }
 
     /// Indicates if the browser has the ability to embed custom data attributes on all HTML elements using the 'data-' prefix.
-    fn data_set(&self) -> AspectPropertyValue<bool>;
+    fn data_set(&self) -> AspectPropertyValue<bool> {
+        not_provided("DataSet")
+    }
 
     /// Indicates if the browser allows encoded data to be contained in a URL.
     ///
     /// [More information](<http://www.ietf.org/rfc/rfc2397>)
-    fn data_url(&self) -> AspectPropertyValue<bool>;
+    fn data_url(&self) -> AspectPropertyValue<bool> {
+        not_provided("DataUrl")
+    }
 
     /// Indicates which app stores are available on the device and come pre-installed by the manufacturer.
-    fn default_app_stores(&self) -> AspectPropertyValue<Vec<String>>;
+    fn default_app_stores(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("DefaultAppStores")
+    }
 
     /// Indicates what certifications apply to this device.
-    fn device_certifications(&self) -> AspectPropertyValue<Vec<String>>;
+    fn device_certifications(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("DeviceCertifications")
+    }
 
     /// Consists of four components separated by a hyphen symbol: Hardware-Platform-Browser-IsCrawler where each Component represents an ID of the corresponding Profile.
-    fn device_id(&self) -> AspectPropertyValue<String>;
+    fn device_id(&self) -> AspectPropertyValue<String> {
+        not_provided("DeviceId")
+    }
 
     /// Indicates if the browser supports DOM events for device orientation, e.g. 'deviceorientation', 'devicemotion' and 'compassneedscalibration'.
     ///
     /// [More information](<http://www.w3.org/TR/orientation-event/>)
-    fn device_orientation(&self) -> AspectPropertyValue<bool>;
+    fn device_orientation(&self) -> AspectPropertyValue<bool> {
+        not_provided("DeviceOrientation")
+    }
 
     /// Indicates the maximum volatile RAM capacity of the device in megabytes (MB). Where a device has different RAM capacity options, the largest option available is returned.
-    fn device_ram(&self) -> AspectPropertyValue<i64>;
+    fn device_ram(&self) -> AspectPropertyValue<i64> {
+        not_provided("DeviceRAM")
+    }
 
     /// Indicates the volatile RAM capacity options for the device in megabytes (MB). If no variants are found, then the value returned will be the same as "DeviceRAM".
-    fn device_ram_variants(&self) -> AspectPropertyValue<Vec<String>>;
+    fn device_ram_variants(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("DeviceRAMVariants")
+    }
 
     /// Indicates the type of the device based on values set in other properties, such as IsMobile, IsTablet, IsSmartphone, IsSmallScreen etc.
-    fn device_type(&self) -> AspectPropertyValue<String>;
+    fn device_type(&self) -> AspectPropertyValue<String> {
+        not_provided("DeviceType")
+    }
 
     /// Used when detection method is not Exact or None. This is an integer value and the larger the value the less confident the detector is in this result.
-    fn difference(&self) -> AspectPropertyValue<i64>;
+    fn difference(&self) -> AspectPropertyValue<i64> {
+        not_provided("Difference")
+    }
 
     /// Total difference in character positions where the substrings hashes were found away from where they were expected.
-    fn drift(&self) -> AspectPropertyValue<i64>;
+    fn drift(&self) -> AspectPropertyValue<i64> {
+        not_provided("Drift")
+    }
 
     /// Indicates the device's Ingress Protection Rating against dust and water (<http://en.wikipedia.org/wiki/IP_Code>).
-    fn durability(&self) -> AspectPropertyValue<Vec<String>>;
+    fn durability(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("Durability")
+    }
 
     /// Indicates the dynamic contrast ratio of the device's screen.
-    fn dynamic_contrast_ratio(&self) -> AspectPropertyValue<String>;
+    fn dynamic_contrast_ratio(&self) -> AspectPropertyValue<String> {
+        not_provided("DynamicContrastRatio")
+    }
 
     /// Indicates the annual energy consumption of the device per year in kWh.
-    fn energy_consumption_per_year(&self) -> AspectPropertyValue<i64>;
+    fn energy_consumption_per_year(&self) -> AspectPropertyValue<i64> {
+        not_provided("EnergyConsumptionPerYear")
+    }
 
     /// Indicates the maximum amount of memory in gigabytes (GB) the expansion slot of the device can support.
-    fn expansion_slot_max_size(&self) -> AspectPropertyValue<i64>;
+    fn expansion_slot_max_size(&self) -> AspectPropertyValue<i64> {
+        not_provided("ExpansionSlotMaxSize")
+    }
 
     /// Indicates the expansion slot type the device can support.
-    fn expansion_slot_type(&self) -> AspectPropertyValue<Vec<String>>;
+    fn expansion_slot_type(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("ExpansionSlotType")
+    }
 
     /// Indicates if the browser supports the Fetch API.
-    fn fetch(&self) -> AspectPropertyValue<bool>;
+    fn fetch(&self) -> AspectPropertyValue<bool> {
+        not_provided("Fetch")
+    }
 
     /// Indicates if the browser supports file reading with events to show progress and errors.
     ///
     /// [More information](<http://www.w3.org/TR/FileAPI/>)
-    fn file_reader(&self) -> AspectPropertyValue<bool>;
+    fn file_reader(&self) -> AspectPropertyValue<bool> {
+        not_provided("FileReader")
+    }
 
     /// Indicates if the browser allows Blobs to be saved to client machines with events to show progress and errors. The End-User may opt to decline these files.
     ///
     /// [More information](<http://www.w3.org/TR/file-writer-api/#idl-def-FileSaver>)
-    fn file_saver(&self) -> AspectPropertyValue<bool>;
+    fn file_saver(&self) -> AspectPropertyValue<bool> {
+        not_provided("FileSaver")
+    }
 
     /// Indicates if the browser allows files to be saved to client machines with events to show progress and errors. The End-User may opt to decline these files.
     ///
     /// [More information](<http://www.w3.org/TR/file-writer-api/>)
-    fn file_writer(&self) -> AspectPropertyValue<bool>;
+    fn file_writer(&self) -> AspectPropertyValue<bool> {
+        not_provided("FileWriter")
+    }
 
     /// Indicates if the browser supports the 'FormData' object. This property also refers to XMLHttpRequest. If the browser supports 'xhr2', the 'FormData' element will be also supported.
     ///
     /// [More information](<http://www.w3.org/TR/XMLHttpRequest/#interface-formdata>)
-    fn form_data(&self) -> AspectPropertyValue<bool>;
+    fn form_data(&self) -> AspectPropertyValue<bool> {
+        not_provided("FormData")
+    }
 
     /// Indicates the list of frequency bands supported by the device.
-    fn frequency_bands(&self) -> AspectPropertyValue<Vec<String>>;
+    fn frequency_bands(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("FrequencyBands")
+    }
 
     /// Indicates the resolution of the device's front camera in megapixels. For a device that has a rotating camera the same value is returned for front and back megapixels' properties.
-    fn front_camera_mega_pixels(&self) -> AspectPropertyValue<f64>;
+    fn front_camera_mega_pixels(&self) -> AspectPropertyValue<f64> {
+        not_provided("FrontCameraMegaPixels")
+    }
 
     /// Indicates if the browser supports requests from a video or canvas element to be displayed in full-screen mode.
     ///
     /// [More information](<http://dvcs.w3.org/hg/fullscreen/raw-file/tip/Overview.html>)
-    fn fullscreen(&self) -> AspectPropertyValue<bool>;
+    fn fullscreen(&self) -> AspectPropertyValue<bool> {
+        not_provided("Fullscreen")
+    }
 
     /// Indicates if the browser supports a feature to acquire the geographical location. For information on which GeoLoc API the browser supports, refer to another property called JavaScriptPreferredGeoLocApi.
     ///
     /// [More information](<http://www.w3.org/TR/geolocation-API/>)
-    fn geo_location(&self) -> AspectPropertyValue<bool>;
+    fn geo_location(&self) -> AspectPropertyValue<bool> {
+        not_provided("GeoLocation")
+    }
 
     /// Indicates the official name of the graphical chip within the SoC.
-    fn gpu(&self) -> AspectPropertyValue<String>;
+    fn gpu(&self) -> AspectPropertyValue<String> {
+        not_provided("GPU")
+    }
 
     /// Indicates the Semiconductor Company that designed the GPU.
-    fn gpu_designer(&self) -> AspectPropertyValue<String>;
+    fn gpu_designer(&self) -> AspectPropertyValue<String> {
+        not_provided("GPUDesigner")
+    }
 
     /// Refers to the list of audio codecs supported for decoding by a Chipset. An audio codec is a program used to playback digital audio files. The values of this property are the codec's common name.
-    fn hardware_audio_codecs_decode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn hardware_audio_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("HardwareAudioCodecsDecode")
+    }
 
     /// Refers to the list of audio codecs supported for encoding by a Chipset. An audio codec is a program used to capture digital audio files. The values of this property are the codec's common name.
-    fn hardware_audio_codecs_encode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn hardware_audio_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("HardwareAudioCodecsEncode")
+    }
 
     /// Indicates the carrier when the device is sold by the HardwareVendor on a single carrier or as indicated via device User-Agent.
-    fn hardware_carrier(&self) -> AspectPropertyValue<String>;
+    fn hardware_carrier(&self) -> AspectPropertyValue<String> {
+        not_provided("HardwareCarrier")
+    }
 
     /// Indicates the name of a group of devices that only differ by model or region but are marketed under the same name, e.g. Galaxy Tab S 10.5.
-    fn hardware_family(&self) -> AspectPropertyValue<String>;
+    fn hardware_family(&self) -> AspectPropertyValue<String> {
+        not_provided("HardwareFamily")
+    }
 
     /// A list of images associated with the device. The string contains the caption, followed by the full image URL separated with a tab character.
-    fn hardware_images(&self) -> AspectPropertyValue<Vec<String>>;
+    fn hardware_images(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("HardwareImages")
+    }
 
     /// Indicates the model name or number used primarily by the hardware vendor to identify the device, e.g.SM-T805S. When a model identifier is not available the HardwareName will be used.
-    fn hardware_model(&self) -> AspectPropertyValue<String>;
+    fn hardware_model(&self) -> AspectPropertyValue<String> {
+        not_provided("HardwareModel")
+    }
 
     /// Indicates all model numbers used by the hardware vendor to identify the device. This property compliments 'HardwareModel', e.g. Hardware Model Variants A1660 and A1778 correlate to the Hardware Model - iPhone 7.
-    fn hardware_model_variants(&self) -> AspectPropertyValue<Vec<String>>;
+    fn hardware_model_variants(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("HardwareModelVariants")
+    }
 
     /// Indicates the common marketing names associated with the device, e.g. Xperia Z5.
-    fn hardware_name(&self) -> AspectPropertyValue<Vec<String>>;
+    fn hardware_name(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("HardwareName")
+    }
 
     /// Marketed name of the device or series (e.g., iPhone). If a device does not have an established naming system, this field will be an empty string.
-    fn hardware_name_prefix(&self) -> AspectPropertyValue<String>;
+    fn hardware_name_prefix(&self) -> AspectPropertyValue<String> {
+        not_provided("HardwareNamePrefix")
+    }
 
     /// Marketed version of the device or series (e.g., 17 Pro Max). If a device does not have an established naming system, this field will be an empty string.
-    fn hardware_name_version(&self) -> AspectPropertyValue<String>;
+    fn hardware_name_version(&self) -> AspectPropertyValue<String> {
+        not_provided("HardwareNameVersion")
+    }
 
     /// Indicates the source of the profile's specifications. This property will return 'Manufacturer' value if the profile data was obtained from the manufacturer of the device or the device itself. This property will return 'Authoritative' value if the profile data was not obtained from the manufacturer or the device itself but other third party sources (this may include retailers, social media, carriers, etc). This property will return 'Legacy' value if the profile data was obtained prior to 51degrees differentiating between Manufacturer and Authoritative. This property will return 'N/A' value if the profile data was not obtained due to unidentifiable User-Agent. The example profiles are: Generic Android Unknown, Unknown Tablet, etc.
-    fn hardware_profile_source(&self) -> AspectPropertyValue<String>;
+    fn hardware_profile_source(&self) -> AspectPropertyValue<String> {
+        not_provided("HardwareProfileSource")
+    }
 
     /// A measure of the popularity of this device model. All models are ordered by the number of events associated with that model that occurred in the sampling period. The device with the most events is ranked 1, the second 2 and so on.
-    fn hardware_rank(&self) -> AspectPropertyValue<i64>;
+    fn hardware_rank(&self) -> AspectPropertyValue<i64> {
+        not_provided("HardwareRank")
+    }
 
     /// Indicates the name of the company that manufactures the device or primarily sells it, e.g. Samsung.
-    fn hardware_vendor(&self) -> AspectPropertyValue<String>;
+    fn hardware_vendor(&self) -> AspectPropertyValue<String> {
+        not_provided("HardwareVendor")
+    }
 
     /// Refers to the list of video codecs supported for decoding by a Chipset. A video codec is a program used to playback digital video files. The values of this property are the codec's common name.
-    fn hardware_video_codecs_decode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn hardware_video_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("HardwareVideoCodecsDecode")
+    }
 
     /// Refers to the list of video codecs supported for encoding by a Chipset. A video codec is a program used to capture digital video files. The values of this property are the codec's common name.
-    fn hardware_video_codecs_encode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn hardware_video_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("HardwareVideoCodecsEncode")
+    }
 
     /// Indicates if the device has a camera capable of taking 3D images.
-    fn has3_d_camera(&self) -> AspectPropertyValue<bool>;
+    fn has3_d_camera(&self) -> AspectPropertyValue<bool> {
+        not_provided("Has3DCamera")
+    }
 
     /// Indicates if the device has a screen capable of displaying 3D images.
-    fn has3_d_screen(&self) -> AspectPropertyValue<bool>;
+    fn has3_d_screen(&self) -> AspectPropertyValue<bool> {
+        not_provided("Has3DScreen")
+    }
 
     /// Indicates if the device has a camera.
-    fn has_camera(&self) -> AspectPropertyValue<bool>;
+    fn has_camera(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasCamera")
+    }
 
     /// Indicates if the device has a click wheel such as found on Apple iPod devices.
-    fn has_click_wheel(&self) -> AspectPropertyValue<bool>;
+    fn has_click_wheel(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasClickWheel")
+    }
 
     /// Indicates if the device has a physical numeric keypad.
-    fn has_keypad(&self) -> AspectPropertyValue<bool>;
+    fn has_keypad(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasKeypad")
+    }
 
     /// Indicates if the device has embedded NFC (Near Field Communication) wireless technology.
-    fn has_nfc(&self) -> AspectPropertyValue<bool>;
+    fn has_nfc(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasNFC")
+    }
 
     /// Indicates if the device has a physical qwerty keyboard.
-    fn has_qwerty_pad(&self) -> AspectPropertyValue<bool>;
+    fn has_qwerty_pad(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasQwertyPad")
+    }
 
     /// Indicates if the device has a removable battery. This property is not applicable for devices that do not have batteries. Unless otherwise stated this property will return a 'False' value for tablets.
-    fn has_removable_battery(&self) -> AspectPropertyValue<bool>;
+    fn has_removable_battery(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasRemovableBattery")
+    }
 
     /// Indicates if the device has a touch screen. This property will return 'False' for a device that does not have an integrated screen.
-    fn has_touch_screen(&self) -> AspectPropertyValue<bool>;
+    fn has_touch_screen(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasTouchScreen")
+    }
 
     /// Indicates if the device has a trackpad or trackball. Examples of devices that support this property are the Nexus One and Blackberry Curve.
-    fn has_track_pad(&self) -> AspectPropertyValue<bool>;
+    fn has_track_pad(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasTrackPad")
+    }
 
     /// Indicates if the device has a virtual qwerty keyboard capability.
-    fn has_virtual_qwerty(&self) -> AspectPropertyValue<bool>;
+    fn has_virtual_qwerty(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasVirtualQwerty")
+    }
 
     /// Indicates whether the browser advertises a web driver, as a browser under automation is required to do. Returns True where the browser advertises a web driver, and False where it advertises none. The value reports what the browser advertises and not what an automated client may be concealing.
-    fn has_web_driver(&self) -> AspectPropertyValue<bool>;
+    fn has_web_driver(&self) -> AspectPropertyValue<bool> {
+        not_provided("HasWebDriver")
+    }
 
     /// JavaScript which overrides the HasWebDriver property to report whether the browser advertised a web driver when the 51Degrees JavaScript ran.
-    fn has_web_driver_java_script(&self) -> AspectPropertyValue<String>;
+    fn has_web_driver_java_script(&self) -> AspectPropertyValue<String> {
+        not_provided("HasWebDriverJavaScript")
+    }
 
     /// Indicates if the browser stores the session history for a web page that contains the URLs visited by the browser's user.
     ///
     /// [More information](<http://www.whatwg.org/specs/web-apps/current-work/multipage/history.html>)
-    fn history(&self) -> AspectPropertyValue<bool>;
+    fn history(&self) -> AspectPropertyValue<bool> {
+        not_provided("History")
+    }
 
     /// Indicates if the browser is able to use media inputs, e.g. webcam and microphone, in a script and as an input for forms, e.g. '&lt;input type="file" accept="image/*" id="capture"&gt;' would prompt image- capturing software to open.
     ///
     /// [More information](<http://www.w3.org/TR/html-media-capture/>)
-    fn html_media_capture(&self) -> AspectPropertyValue<bool>;
+    fn html_media_capture(&self) -> AspectPropertyValue<bool> {
+        not_provided("Html-Media-Capture")
+    }
 
     /// Indicates if the browser supports the new markup in HTML 5 that also refers to 'New Semantic Elements' such as \<header>, \<nav>, \<section>, \<aside>,\<footer> etc.
     ///
     /// [More information](<http://www.w3.org/TR/html5/>)
-    fn html5(&self) -> AspectPropertyValue<bool>;
+    fn html5(&self) -> AspectPropertyValue<bool> {
+        not_provided("Html5")
+    }
 
     /// Lists what audio formats, if any, the browser supports using the HTML5 \<audio> tag.
     ///
     /// [More information](<http://www.w3schools.com/html5/html5_audio.asp>)
-    fn html5_audio(&self) -> AspectPropertyValue<Vec<String>>;
+    fn html5_audio(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("Html5Audio")
+    }
 
     /// Lists what video formats, if any, the browser supports using the HTLM5 \<video> tag.
     ///
     /// [More information](<http://www.w3schools.com/html5/html5_video.asp>)
-    fn html5_video(&self) -> AspectPropertyValue<Vec<String>>;
+    fn html5_video(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("Html5Video")
+    }
 
     /// Refers to the latest version of HyperText Markup Language (HTML) supported by the browser.
     ///
     /// [More information](<http://www.w3schools.com/w3c/w3c_html.asp>)
-    fn html_version(&self) -> AspectPropertyValue<f64>;
+    fn html_version(&self) -> AspectPropertyValue<f64> {
+        not_provided("HtmlVersion")
+    }
 
     /// Indicates if the browser supports HTTP version 2.
-    fn http2(&self) -> AspectPropertyValue<bool>;
+    fn http2(&self) -> AspectPropertyValue<bool> {
+        not_provided("Http2")
+    }
 
     /// Indicates if the browser supports HTTP Live Streaming, also known as HLS.
-    fn http_live_streaming(&self) -> AspectPropertyValue<String>;
+    fn http_live_streaming(&self) -> AspectPropertyValue<String> {
+        not_provided("HttpLiveStreaming")
+    }
 
     /// Indicates if the browser supports the 'Iframe' element, used to embed another document within a current HTML document.
     ///
     /// [More information](<http://dev.w3.org/html5/spec/the-iframe-element.html#the-iframe-element>)
-    fn iframe(&self) -> AspectPropertyValue<bool>;
+    fn iframe(&self) -> AspectPropertyValue<bool> {
+        not_provided("Iframe")
+    }
 
     /// Indicates if the browser supports an indexed local database.
     ///
     /// [More information](<http://www.w3.org/TR/IndexedDB/>)
-    fn indexed_db(&self) -> AspectPropertyValue<bool>;
+    fn indexed_db(&self) -> AspectPropertyValue<bool> {
+        not_provided("IndexedDB")
+    }
 
     /// Indicates the internal persistent storage (ROM capacity) options the device can be supplied with in gigabytes (GB), including the device's Operating System and bundled applications. This could also be referred to as "Electrically Erasable Programmable Read-Only Memory (EEPROM)" or "Non Volatile Random Access Memory (NVRAM)". If no variants are found, then the value returned will be the same as "MaxInternalStorage".
-    fn internal_storage_variants(&self) -> AspectPropertyValue<Vec<String>>;
+    fn internal_storage_variants(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("InternalStorageVariants")
+    }
 
     /// Indicates if a web page is accessed through a VR headset.
-    fn in_vr_mode(&self) -> AspectPropertyValue<bool>;
+    fn in_vr_mode(&self) -> AspectPropertyValue<bool> {
+        not_provided("InVRMode")
+    }
 
     /// Indicates whether the crawler operates for at least one AI related purpose, as defined by the values in the CrawlerUsage property. This is based on our judgement of information available from the crawler controller or other trusted research.
-    fn is_artificial_intelligence(&self) -> AspectPropertyValue<String>;
+    fn is_artificial_intelligence(&self) -> AspectPropertyValue<String> {
+        not_provided("IsArtificialIntelligence")
+    }
 
     /// Indicates if the device is primarily a game console, such as an Xbox or Playstation.
-    fn is_console(&self) -> AspectPropertyValue<bool>;
+    fn is_console(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsConsole")
+    }
 
     /// Indicates if the source of the web traffic identifies itself as operating without human interaction for the purpose of monitoring the availability or performance of a web site, retrieving a response for inclusion in a search engine or is requesting structured data such as via an API. Such sources are often referred to as crawlers, bots, robots, spiders, probes, monitors or HTTP services among other terms. Where the source pretends to be a device operating with human interaction, such as a smartphone or tablet, this property will return, 'False'.
-    fn is_crawler(&self) -> AspectPropertyValue<bool>;
+    fn is_crawler(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsCrawler")
+    }
 
     /// Indicates if the browser may be optimised for low bandwidth. A true value indicates the browser supports a feature that can improve performance on low bandwidth connections, either via the removal of elements, features, a proxy or other methods.
-    fn is_data_minimising(&self) -> AspectPropertyValue<bool>;
+    fn is_data_minimising(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsDataMinimising")
+    }
 
     /// Indicates if the application is an email browser (Outlook, Gmail, YahooMail, etc.) that is primarily used to access and manage emails (usually from mobile devices).
-    fn is_email_browser(&self) -> AspectPropertyValue<bool>;
+    fn is_email_browser(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsEmailBrowser")
+    }
 
     /// Indicates if the mobile device accessing a web page emulates a desktop computer. This property is not applicable for desktops, media hubs, TVs and consoles.
-    fn is_emulating_desktop(&self) -> AspectPropertyValue<bool>;
+    fn is_emulating_desktop(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsEmulatingDesktop")
+    }
 
     /// Indicates a browser that does not correctly identify the physical hardware device and instead reports an emulated device.
-    fn is_emulating_device(&self) -> AspectPropertyValue<bool>;
+    fn is_emulating_device(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsEmulatingDevice")
+    }
 
     /// Indicates if the device is primarily advertised as an e-reader. If the device type is EReader then the device is not classified as a tablet.
-    fn is_e_reader(&self) -> AspectPropertyValue<bool>;
+    fn is_e_reader(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsEReader")
+    }
 
     /// Indicates a profile which contains more than a single hardware device. When this is true all returned properties represent the default value or lowest given specification of all grouped devices. E.g. the profile representing unknown Windows 10 tablets will return true. Apple devices detected through JavascriptHardwareProfile that do not uniquely identify a device will also return true, and HardwareModelVariants will return a list of model numbers associated with that device group.
-    fn is_hardware_group(&self) -> AspectPropertyValue<bool>;
+    fn is_hardware_group(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsHardwareGroup")
+    }
 
     /// Indicates whether the browser identifies itself as running without a visible window, for example through the HeadlessChrome token in the User-Agent. The value reflects what the browser advertises about itself and does not indicate whether the session is automated or controlled by a web driver.
-    fn is_headless(&self) -> AspectPropertyValue<bool>;
+    fn is_headless(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsHeadless")
+    }
 
     /// Indicates if the device is a media hub or set top box that requires an external display(s).
-    fn is_media_hub(&self) -> AspectPropertyValue<bool>;
+    fn is_media_hub(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsMediaHub")
+    }
 
     /// Indicates if the device's primary data connection is wireless and the device is designed to operate mostly by battery power (e.g. mobile phone, smartphone or tablet). This property does not indicate if the device is a mobile phone or not. Laptops are not classified as mobile devices under this definition and so 'IsMobile' will be 'False'.
-    fn is_mobile(&self) -> AspectPropertyValue<bool>;
+    fn is_mobile(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsMobile")
+    }
 
     /// Indicates whether the PlatformVendor is providing a frozen or incorrect platform version in the User-Agent evidence. When True, the PlatformVersion will be the most likely version and may be different to the value provided in the evidence.
-    fn is_platform_version_frozen(&self) -> AspectPropertyValue<bool>;
+    fn is_platform_version_frozen(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsPlatformVersionFrozen")
+    }
 
     /// Indicates whether the device screen is foldable or not. If the device does not have a screen or the screen is not foldable, 'False' is returned.
-    fn is_screen_foldable(&self) -> AspectPropertyValue<bool>;
+    fn is_screen_foldable(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsScreenFoldable")
+    }
 
     /// Indicates if the device is a mobile with a screen size less than 2.5 inches even where the device is marketed as a Smartphone.
-    fn is_small_screen(&self) -> AspectPropertyValue<bool>;
+    fn is_small_screen(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsSmallScreen")
+    }
 
     /// Indicates whether the device can make and receive phone calls, has a screen size greater than or equal to 2.5 inches, runs a modern operating system (Android, iOS, Windows Phone, BlackBerry etc.), is not designed to be a wearable technology and is marketed by the vendor as a Smartphone.
-    fn is_smart_phone(&self) -> AspectPropertyValue<bool>;
+    fn is_smart_phone(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsSmartPhone")
+    }
 
     /// Indicates if the device is a web enabled computerised wristwatch with other capabilities beyond timekeeping, such as push notifications. It runs on a Smart Operating System i.e. Android, WatchOS, Tizen, Ubuntu Touch and is designed to be wearable technology.
-    fn is_smart_watch(&self) -> AspectPropertyValue<bool>;
+    fn is_smart_watch(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsSmartWatch")
+    }
 
     /// Indicates if the device is primarily marketed as a tablet or phablet and has a screen size equal to or greater than 7 inches.
-    fn is_tablet(&self) -> AspectPropertyValue<bool>;
+    fn is_tablet(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsTablet")
+    }
 
     /// Indicates if the device is a TV running on a smart operating system e.g. Android.
-    fn is_tv(&self) -> AspectPropertyValue<bool>;
+    fn is_tv(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsTv")
+    }
 
     /// Indicates whether the device is likely to be a genuine iPhone based on interrogation by JavaScript contained in the JavaScriptHardwareProfile property.
-    fn is_verifiedi_phone(&self) -> AspectPropertyValue<String>;
+    fn is_verifiedi_phone(&self) -> AspectPropertyValue<String> {
+        not_provided("IsVerifiediPhone")
+    }
 
     /// JavaScript which overrides the IsVerifiediPhone property to report whether an iPhone is genuine. This is only used where the device is presenting as an iPhone with the evidence provided. Requires JavascriptHardwareProfile property.
-    fn is_verifiedi_phone_java_script(&self) -> AspectPropertyValue<String>;
+    fn is_verifiedi_phone_java_script(&self) -> AspectPropertyValue<String> {
+        not_provided("IsVerifiediPhoneJavaScript")
+    }
 
     /// Indicates whether the browser window was in view when the 51Degrees JavaScript ran on the page. A false value means the page was in a background tab, in a minimised window, entirely obscured by another window, or on a device whose screen was off at that moment. The value describes that moment only and is not updated if the window later comes into view.
-    fn is_visible(&self) -> AspectPropertyValue<bool>;
+    fn is_visible(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsVisible")
+    }
 
     /// JavaScript which overrides the IsVisible property to report whether the browser window was in view when the 51Degrees JavaScript ran on the page.
-    fn is_visible_java_script(&self) -> AspectPropertyValue<String>;
+    fn is_visible_java_script(&self) -> AspectPropertyValue<String> {
+        not_provided("IsVisibleJavaScript")
+    }
 
     /// Indicates if the browser or app is being used to access a web page through a WebView.
     ///
     /// [More information](<https://en.wikipedia.org/wiki/WebView>)
-    fn is_web_app(&self) -> AspectPropertyValue<bool>;
+    fn is_web_app(&self) -> AspectPropertyValue<bool> {
+        not_provided("IsWebApp")
+    }
 
     /// The number of iterations carried out in order to find a match. This is the number of nodes in the graph which have been visited.
-    fn iterations(&self) -> AspectPropertyValue<i64>;
+    fn iterations(&self) -> AspectPropertyValue<i64> {
+        not_provided("Iterations")
+    }
 
     /// Indicates if the browser supports JavaScript.
     ///
     /// [More information](<http://www.w3schools.com/js/js_intro.asp>)
-    fn javascript(&self) -> AspectPropertyValue<bool>;
+    fn javascript(&self) -> AspectPropertyValue<bool> {
+        not_provided("Javascript")
+    }
 
     /// JavaScript that checks for browser specific features and overrides the ProfileID.
-    fn java_script_browser_override(&self) -> AspectPropertyValue<String>;
+    fn java_script_browser_override(&self) -> AspectPropertyValue<String> {
+        not_provided("JavaScriptBrowserOverride")
+    }
 
     /// Indicates if the browser supports the JavaScript that can manipulate CSS on the browser's web page.
-    fn javascript_can_manipulate_css(&self) -> AspectPropertyValue<bool>;
+    fn javascript_can_manipulate_css(&self) -> AspectPropertyValue<bool> {
+        not_provided("JavascriptCanManipulateCSS")
+    }
 
     /// Indicates if the browser supports the JavaScript that can manipulate the Document Object Model on the browser's web page.
-    fn javascript_can_manipulate_dom(&self) -> AspectPropertyValue<bool>;
+    fn javascript_can_manipulate_dom(&self) -> AspectPropertyValue<bool> {
+        not_provided("JavascriptCanManipulateDOM")
+    }
 
     /// Indicates if the browser supports JavaScript that is able to access HTML elements from their ID using the getElementById method.
-    fn javascript_get_element_by_id(&self) -> AspectPropertyValue<bool>;
+    fn javascript_get_element_by_id(&self) -> AspectPropertyValue<bool> {
+        not_provided("JavascriptGetElementById")
+    }
 
     /// Contains Javascript to get high entropy values.
-    fn javascript_get_high_entropy_values(&self) -> AspectPropertyValue<String>;
+    fn javascript_get_high_entropy_values(&self) -> AspectPropertyValue<String> {
+        not_provided("JavascriptGetHighEntropyValues")
+    }
 
     /// JavaScript that can override the profile found by the server using information on the client device. This property is applicable for Apple devices which do not provide information about the model in the User-Agent string.
-    fn javascript_hardware_profile(&self) -> AspectPropertyValue<String>;
+    fn javascript_hardware_profile(&self) -> AspectPropertyValue<String> {
+        not_provided("JavascriptHardwareProfile")
+    }
 
     /// Refers to the JavaScript snippet used to optimise images.
-    fn javascript_image_optimiser(&self) -> AspectPropertyValue<String>;
+    fn javascript_image_optimiser(&self) -> AspectPropertyValue<String> {
+        not_provided("JavascriptImageOptimiser")
+    }
 
     /// Indicates which GeoLoc API JavaScript the browser supports. If a browser supports a feature to acquire the user's geographical location, another property called 'GeoLocation' will be set to True.
-    fn javascript_preferred_geo_loc_api(&self) -> AspectPropertyValue<String>;
+    fn javascript_preferred_geo_loc_api(&self) -> AspectPropertyValue<String> {
+        not_provided("JavascriptPreferredGeoLocApi")
+    }
 
     /// Indicates if the browser allows registration of event listeners on event targets by using the addEventListener() method.
-    fn javascript_supports_event_listener(&self) -> AspectPropertyValue<bool>;
+    fn javascript_supports_event_listener(&self) -> AspectPropertyValue<bool> {
+        not_provided("JavascriptSupportsEventListener")
+    }
 
     /// Indicates if the browser supports the JavaScript events 'onload', 'onclick' and 'onselect'.
-    fn javascript_supports_events(&self) -> AspectPropertyValue<bool>;
+    fn javascript_supports_events(&self) -> AspectPropertyValue<bool> {
+        not_provided("JavascriptSupportsEvents")
+    }
 
     /// Indicates if the browser supports the JavaScript that is able to insert HTML into a DIV tag.
-    fn javascript_supports_inner_html(&self) -> AspectPropertyValue<bool>;
+    fn javascript_supports_inner_html(&self) -> AspectPropertyValue<bool> {
+        not_provided("JavascriptSupportsInnerHtml")
+    }
 
     /// Indicates which JavaScript version the browser uses. The number refers to JavaScript versioning, not ECMAscript or Jscript. If the browser doesn't support JavaScript then 'NotSupported' value is returned.
-    fn javascript_version(&self) -> AspectPropertyValue<String>;
+    fn javascript_version(&self) -> AspectPropertyValue<String> {
+        not_provided("JavascriptVersion")
+    }
 
     /// Indicates the browser supports JPEG 2000 image format.
-    fn jpeg2000(&self) -> AspectPropertyValue<bool>;
+    fn jpeg2000(&self) -> AspectPropertyValue<bool> {
+        not_provided("Jpeg2000")
+    }
 
     /// Refers to the grade of the level the device has with the jQuery Mobile Framework, as posted by jQuery.
     ///
     /// [More information](<http://jquerymobile.com/gbs/>)
-    fn j_query_mobile_support(&self) -> AspectPropertyValue<String>;
+    fn j_query_mobile_support(&self) -> AspectPropertyValue<String> {
+        not_provided("jQueryMobileSupport")
+    }
 
     /// Indicates if the browser supports the 'JSON' object. This property may need a vendor prefix, e.g. webkit, moz, etc.
     ///
     /// [More information](<http://es5.github.com/x15.12.html>)
-    fn json(&self) -> AspectPropertyValue<bool>;
+    fn json(&self) -> AspectPropertyValue<bool> {
+        not_provided("Json")
+    }
 
     /// Refers to the name of the embedded technology the browser uses to display formatted content on the screen.
     ///
     /// [More information](<http://en.wikipedia.org/wiki/Web_browser_engine>)
-    fn layout_engine(&self) -> AspectPropertyValue<String>;
+    fn layout_engine(&self) -> AspectPropertyValue<String> {
+        not_provided("LayoutEngine")
+    }
 
     /// Indicates if the browser supports the CSS-mask element that allows users to alter the visibility of an item by either partially or fully hiding the item.
     ///
     /// [More information](<http://www.webkit.org/blog/181/css-masks/>)
-    fn masking(&self) -> AspectPropertyValue<bool>;
+    fn masking(&self) -> AspectPropertyValue<bool> {
+        not_provided("Masking")
+    }
 
     /// Indicates the number of hash nodes matched within the evidence.
-    fn matched_nodes(&self) -> AspectPropertyValue<i64>;
+    fn matched_nodes(&self) -> AspectPropertyValue<i64> {
+        not_provided("MatchedNodes")
+    }
 
     /// Indicates the maximum amount of internal persistent storage (ROM capacity) with which the device is supplied in gigabytes (GB), including the space used by the device's Operating System and bundled applications. This could also be referred to as "Electrically Erasable Programmable Read-Only Memory (EEPROM)" or "Non Volatile Random Access Memory (NVRAM)". Where a device has different internal storage options, the largest option available is returned.
-    fn max_internal_storage(&self) -> AspectPropertyValue<f64>;
+    fn max_internal_storage(&self) -> AspectPropertyValue<f64> {
+        not_provided("MaxInternalStorage")
+    }
 
     /// Indicates the maximum number of "Universal Integrated Circuit Cards (UICC - more commonly known as, SIM)" the device can support including both removable and embedded. If the device doesn't support any UICC then a value of '0' is returned.
-    fn max_number_of_sim_cards(&self) -> AspectPropertyValue<i64>;
+    fn max_number_of_sim_cards(&self) -> AspectPropertyValue<i64> {
+        not_provided("MaxNumberOfSIMCards")
+    }
 
     /// Indicates the maximum standby time of the device in hours. This property is not applicable for a device without a battery.
-    fn max_standby_time(&self) -> AspectPropertyValue<i64>;
+    fn max_standby_time(&self) -> AspectPropertyValue<i64> {
+        not_provided("MaxStandbyTime")
+    }
 
     /// Indicates the maximum talk time of the device in minutes. This property is not applicable for a device that does not have a battery or support phone calls.
-    fn max_talk_time(&self) -> AspectPropertyValue<i64>;
+    fn max_talk_time(&self) -> AspectPropertyValue<i64> {
+        not_provided("MaxTalkTime")
+    }
 
     /// Indicates the maximum general usage time of the device in minutes. This property is not applicable for a device without a battery.
-    fn max_usage_time(&self) -> AspectPropertyValue<i64>;
+    fn max_usage_time(&self) -> AspectPropertyValue<i64> {
+        not_provided("MaxUsageTime")
+    }
 
     /// Indicates if the browser supports a meter element that represents a scalar measurement within a known range or fractional value. This property does not indicate whether the browser supports the progress bar indication. For this purpose, the progress property should be used.
     ///
     /// [More information](<http://www.w3.org/TR/html-markup/meter.html>)
-    fn meter(&self) -> AspectPropertyValue<bool>;
+    fn meter(&self) -> AspectPropertyValue<bool> {
+        not_provided("Meter")
+    }
 
     /// The method used to determine the match result.
-    fn method(&self) -> AspectPropertyValue<String>;
+    fn method(&self) -> AspectPropertyValue<String> {
+        not_provided("Method")
+    }
 
     /// Indicates which version of Mobile Information Device Profile the device supports, used with Java ME and CLDC.
-    fn midp(&self) -> AspectPropertyValue<f64>;
+    fn midp(&self) -> AspectPropertyValue<f64> {
+        not_provided("MIDP")
+    }
 
     /// Refers to the 'Retail Branding' value returned for Android Google Play native applications, when the android.os.Build.BRAND javascript is used to display the class. This property is not applicable for hardware running on operating systems other than Android.
-    fn native_brand(&self) -> AspectPropertyValue<Vec<String>>;
+    fn native_brand(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("NativeBrand")
+    }
 
     /// Refers to the 'Device' value returned for Android Google Play native applications, when the android.os.Build.DEVICE javascript is used to display the class. This property is not applicable for hardware running on operating systems other than Android.
-    fn native_device(&self) -> AspectPropertyValue<Vec<String>>;
+    fn native_device(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("NativeDevice")
+    }
 
     /// Refers to the 'Model' value returned for Android Google Play or Amazon native applications when the android.os.Build.MODEL javascript is used to display the class. For Apple devices, this property refers to the device identifier, for example 'iPad5,4'. This may be obtained by calling sysctlbyname and passing hw.machine as a name parameter or alternatively by obtaining "machine" member from a populated utsname structure using uname API.
-    fn native_model(&self) -> AspectPropertyValue<Vec<String>>;
+    fn native_model(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("NativeModel")
+    }
 
     /// NativeName Refers to the 'Marketing Name' value that a device is registered with on the Google Play service. This property is not applicable for hardware running on operating systems other than Android.
-    fn native_name(&self) -> AspectPropertyValue<Vec<String>>;
+    fn native_name(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("NativeName")
+    }
 
     /// Indicates the name of the mobile operating system (iOS, Android) for which an application program has been developed to be used by a device.
-    fn native_platform(&self) -> AspectPropertyValue<String>;
+    fn native_platform(&self) -> AspectPropertyValue<String> {
+        not_provided("NativePlatform")
+    }
 
     /// Indicates the number of screens the device has. This property is not applicable for a device that does not have a screen. A display is only considered a screen if it could be used to display a web page.
-    fn number_of_screens(&self) -> AspectPropertyValue<i64>;
+    fn number_of_screens(&self) -> AspectPropertyValue<i64> {
+        not_provided("NumberOfScreens")
+    }
 
     /// Indicates the name of the company that manufactures the device.
-    fn oem(&self) -> AspectPropertyValue<String>;
+    fn oem(&self) -> AspectPropertyValue<String> {
+        not_provided("OEM")
+    }
 
     /// Indicates the power consumption of the device while switched on.
-    fn on_power_consumption(&self) -> AspectPropertyValue<i64>;
+    fn on_power_consumption(&self) -> AspectPropertyValue<i64> {
+        not_provided("OnPowerConsumption")
+    }
 
     /// The ratio of the resolution in physical pixels to the resolution in CSS pixels. This is approximated by screen resolution and screen size when the value is not known.
-    fn pixel_ratio(&self) -> AspectPropertyValue<f64>;
+    fn pixel_ratio(&self) -> AspectPropertyValue<f64> {
+        not_provided("PixelRatio")
+    }
 
     /// JavaScript that can override the property value found by the server using information on the client device. This property is applicable for browsers that support pixel ratio cookie.
-    fn pixel_ratio_javascript(&self) -> AspectPropertyValue<String>;
+    fn pixel_ratio_javascript(&self) -> AspectPropertyValue<String> {
+        not_provided("PixelRatioJavascript")
+    }
 
     /// Indicates the age in months of the operating system since the PlatformReleaseYear and PlatformReleaseMonth.
-    fn platform_discontinued_age(&self) -> AspectPropertyValue<i64>;
+    fn platform_discontinued_age(&self) -> AspectPropertyValue<i64> {
+        not_provided("PlatformDiscontinuedAge")
+    }
 
     /// The month in which further development for the platform version is stopped by the platform vendor. This occurs when a new stable version of the platform is released.
-    fn platform_discontinued_month(&self) -> AspectPropertyValue<String>;
+    fn platform_discontinued_month(&self) -> AspectPropertyValue<String> {
+        not_provided("PlatformDiscontinuedMonth")
+    }
 
     /// The year in which further development for the platform version is stopped by the platform vendor. This occurs when a new stable version of the platform is released.
-    fn platform_discontinued_year(&self) -> AspectPropertyValue<i64>;
+    fn platform_discontinued_year(&self) -> AspectPropertyValue<i64> {
+        not_provided("PlatformDiscontinuedYear")
+    }
 
     /// A list of logos associated with the Software. The string contains the caption, followed by the full image URL separated with a tab character.
-    fn platform_logos(&self) -> AspectPropertyValue<Vec<String>>;
+    fn platform_logos(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("PlatformLogos")
+    }
 
     /// Indicates the name of the operating system the device is using.
     ///
     /// [More information](<http://en.wikipedia.org/wiki/List_of_operating_systems>)
-    fn platform_name(&self) -> AspectPropertyValue<String>;
+    fn platform_name(&self) -> AspectPropertyValue<String> {
+        not_provided("PlatformName")
+    }
 
     /// Indicates the age in months of the operating system since the PlatformPreviewYear and PlatformPreviewMonth.
-    fn platform_preview_age(&self) -> AspectPropertyValue<i64>;
+    fn platform_preview_age(&self) -> AspectPropertyValue<i64> {
+        not_provided("PlatformPreviewAge")
+    }
 
     /// The month in which the platform version was originally released as a Beta/Developer version by the platform vendor. This is before it is officially released as a stable version, to ensure wider testing by the community can take place.
-    fn platform_preview_month(&self) -> AspectPropertyValue<String>;
+    fn platform_preview_month(&self) -> AspectPropertyValue<String> {
+        not_provided("PlatformPreviewMonth")
+    }
 
     /// The year in which the platform version was originally released as a Beta/Developer version by the platform vendor. This is before it is officially released as a stable version, to ensure wider testing by the community can take place.
-    fn platform_preview_year(&self) -> AspectPropertyValue<i64>;
+    fn platform_preview_year(&self) -> AspectPropertyValue<i64> {
+        not_provided("PlatformPreviewYear")
+    }
 
     /// A measure of the popularity of this software platform (i.e. OS and version). All platforms are ordered by the number of events associated with that platform that occurred in the sampling period. The platform with the most events is ranked 1, the second 2 and so on.
-    fn platform_rank(&self) -> AspectPropertyValue<i64>;
+    fn platform_rank(&self) -> AspectPropertyValue<i64> {
+        not_provided("PlatformRank")
+    }
 
     /// Indicates the age in months of the operating system since the PlatformReleaseYear and PlatformReleaseMonth.
-    fn platform_release_age(&self) -> AspectPropertyValue<i64>;
+    fn platform_release_age(&self) -> AspectPropertyValue<i64> {
+        not_provided("PlatformReleaseAge")
+    }
 
     /// The month in which the platform version was officially released to users by the platform vendor. This version is called the stable version as any bugs or difficulties highlighted in the Beta/Developer version will have been fixed for this release.
-    fn platform_release_month(&self) -> AspectPropertyValue<String>;
+    fn platform_release_month(&self) -> AspectPropertyValue<String> {
+        not_provided("PlatformReleaseMonth")
+    }
 
     /// The year in which the platform version was officially released to users by the platform vendor. This version is called the stable version as any bugs or difficulties highlighted in the Beta/Developer Version will have been fixed for this release.
-    fn platform_release_year(&self) -> AspectPropertyValue<i64>;
+    fn platform_release_year(&self) -> AspectPropertyValue<i64> {
+        not_provided("PlatformReleaseYear")
+    }
 
     /// Indicates the name of the company that developed the operating system.
     ///
     /// [More information](<http://en.wikipedia.org/wiki/Mobile_operating_system>)
-    fn platform_vendor(&self) -> AspectPropertyValue<String>;
+    fn platform_vendor(&self) -> AspectPropertyValue<String> {
+        not_provided("PlatformVendor")
+    }
 
     /// Indicates the version or subversion of the software platform. Where the PlatformVendor is Apple, the PlatformVersion returned will be the most likely version. It may be different to the value provided in the evidence.
     ///
     /// [More information](<http://en.wikipedia.org/wiki/Mobile_operating_system>)
-    fn platform_version(&self) -> AspectPropertyValue<String>;
+    fn platform_version(&self) -> AspectPropertyValue<String> {
+        not_provided("PlatformVersion")
+    }
 
     /// Refers to the number of unique client IPs from which this device has been seen.
-    fn popularity(&self) -> AspectPropertyValue<String>;
+    fn popularity(&self) -> AspectPropertyValue<String> {
+        not_provided("Popularity")
+    }
 
     /// Indicates if the browser supports messages between different documents.
     ///
     /// [More information](<http://www.w3.org/TR/webmessaging/>)
-    fn post_message(&self) -> AspectPropertyValue<bool>;
+    fn post_message(&self) -> AspectPropertyValue<bool> {
+        not_provided("PostMessage")
+    }
 
     /// Indicates if the browser can prefetch resources without executing them.
-    fn preload(&self) -> AspectPropertyValue<bool>;
+    fn preload(&self) -> AspectPropertyValue<bool> {
+        not_provided("Preload")
+    }
 
     /// Indicates a price range describing the recommended retail price of the device at the date of release, inclusive of tax (where applicable).  Prices are in United States Dollars (USD); if the price is not originally in USD it will be converted to USD using the relevant exchange rate at the time of launch. Prices are for the SIM-free version of the device (if applicable). In cases where there are several versions of the same model of the device, the price will reflect the device that was used to populate the specifications.
-    fn price_band(&self) -> AspectPropertyValue<String>;
+    fn price_band(&self) -> AspectPropertyValue<String> {
+        not_provided("PriceBand")
+    }
 
     /// The `Profiles` property.
-    fn profiles(&self) -> AspectPropertyValue<String>;
+    fn profiles(&self) -> AspectPropertyValue<String> {
+        not_provided("Profiles")
+    }
 
     /// Indicates if the browser supports progress reports, such as with HTTP requests. The progress element can be used to display the progress of the task. This property doesn't represent a scalar measurement. If the browser supports a gauge, the meter property should be used.
     ///
     /// [More information](<http://www.w3.org/TR/progress-events/>)
-    fn progress(&self) -> AspectPropertyValue<bool>;
+    fn progress(&self) -> AspectPropertyValue<bool> {
+        not_provided("Progress")
+    }
 
     /// Indicates the level of support for the Promise object. The Promise object represents the eventual completion (or failure) of an asynchronous operation, and its resulting value.
-    fn promise(&self) -> AspectPropertyValue<String>;
+    fn promise(&self) -> AspectPropertyValue<String> {
+        not_provided("Promise")
+    }
 
     /// Indicates if the browser supports simple dialogues (window.alert, window.confirm and window.prompt).
     ///
     /// [More information](<http://www.w3.org/TR/html5/timers.html#user-prompts>)
-    fn prompts(&self) -> AspectPropertyValue<bool>;
+    fn prompts(&self) -> AspectPropertyValue<bool> {
+        not_provided("Prompts")
+    }
 
     /// Indicates the maximum number of frames per second of the output image of the device in Hertz.
-    fn refresh_rate(&self) -> AspectPropertyValue<i64>;
+    fn refresh_rate(&self) -> AspectPropertyValue<i64> {
+        not_provided("RefreshRate")
+    }
 
     /// Indicates the age in months of the device since the ReleaseYear and ReleaseMonth.
-    fn release_age(&self) -> AspectPropertyValue<i64>;
+    fn release_age(&self) -> AspectPropertyValue<i64> {
+        not_provided("ReleaseAge")
+    }
 
     /// Indicates the month in which the device was released or the month in which the device was first seen by 51Degrees (if the release date cannot be identified).
-    fn release_month(&self) -> AspectPropertyValue<String>;
+    fn release_month(&self) -> AspectPropertyValue<String> {
+        not_provided("ReleaseMonth")
+    }
 
     /// Indicates the year in which the device was released or the year in which the device was first seen by 51Degrees (if the release date cannot be identified).
-    fn release_year(&self) -> AspectPropertyValue<i64>;
+    fn release_year(&self) -> AspectPropertyValue<i64> {
+        not_provided("ReleaseYear")
+    }
 
     /// Indicates  the device's supported satellite navigation types.
-    fn satellite_navigation_types(&self) -> AspectPropertyValue<Vec<String>>;
+    fn satellite_navigation_types(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SatelliteNavigationTypes")
+    }
 
     /// Indicates the diagonal size of the device's screen in inches, to a maximum of two decimal points. Where screens have curved corners, the actual viewable area may be less.
-    fn screen_inches_diagonal(&self) -> AspectPropertyValue<f64>;
+    fn screen_inches_diagonal(&self) -> AspectPropertyValue<f64> {
+        not_provided("ScreenInchesDiagonal")
+    }
 
     /// Indicates the diagonal size of the device's screen in inches rounded to the nearest whole number. This property will return the value 'Unknown' for desktop or for devices which do not have an integrated screen.
-    fn screen_inches_diagonal_rounded(&self) -> AspectPropertyValue<i64>;
+    fn screen_inches_diagonal_rounded(&self) -> AspectPropertyValue<i64> {
+        not_provided("ScreenInchesDiagonalRounded")
+    }
 
     /// Refers to the height of the device's screen in inches. This property will return 'Unknown' for desktops or for devices which do not have an integrated screen.
-    fn screen_inches_height(&self) -> AspectPropertyValue<f64>;
+    fn screen_inches_height(&self) -> AspectPropertyValue<f64> {
+        not_provided("ScreenInchesHeight")
+    }
 
     /// Indicates the area of the device's screen in square inches rounded to the nearest whole number. This property will return the value 'Unknown' for desktop or for devices which do not have an integrated screen.
-    fn screen_inches_square(&self) -> AspectPropertyValue<i64>;
+    fn screen_inches_square(&self) -> AspectPropertyValue<i64> {
+        not_provided("ScreenInchesSquare")
+    }
 
     /// Refers to the width of the device's screen in inches. This property will return the value 'Unknown' for desktop or for devices which do not have an integrated screen.
-    fn screen_inches_width(&self) -> AspectPropertyValue<f64>;
+    fn screen_inches_width(&self) -> AspectPropertyValue<f64> {
+        not_provided("ScreenInchesWidth")
+    }
 
     /// Refers to the diagonal size of the screen of the device in millimetres. This property will return 'Unknown' for desktops or for devices which do not have an integrated screen.
-    fn screen_mm_diagonal(&self) -> AspectPropertyValue<f64>;
+    fn screen_mm_diagonal(&self) -> AspectPropertyValue<f64> {
+        not_provided("ScreenMMDiagonal")
+    }
 
     /// Indicate the diagonal size of the device's screen in millimetres rounded to the nearest whole number. This property will return the value 'Unknown' for desktop or for devices which do not have an integrated screen.
-    fn screen_mm_diagonal_rounded(&self) -> AspectPropertyValue<i64>;
+    fn screen_mm_diagonal_rounded(&self) -> AspectPropertyValue<i64> {
+        not_provided("ScreenMMDiagonalRounded")
+    }
 
     /// Refers to the screen height of the device in millimetres. This property will return 'Unknown' for desktops or for devices which do not have an integrated screen. For devices such as tablets or TV which are predominantly used in landscape mode, the screen height will be the smaller value compared to the screen width.
-    fn screen_mm_height(&self) -> AspectPropertyValue<f64>;
+    fn screen_mm_height(&self) -> AspectPropertyValue<f64> {
+        not_provided("ScreenMMHeight")
+    }
 
     /// Indicates the area of the device's screen in square millimetres rounded to the nearest whole number. This property will return the value  'Unknown' for desktop or for devices which do not have an integrated screen.
-    fn screen_mm_square(&self) -> AspectPropertyValue<i64>;
+    fn screen_mm_square(&self) -> AspectPropertyValue<i64> {
+        not_provided("ScreenMMSquare")
+    }
 
     /// Refers to the screen width of the device in millimetres. This property will return 'Unknown' for desktops or for devices which do not have an integrated screen. For devices such as tablets or TV which are predominantly used in landscape mode, the screen height will be the smaller value compared to the screen width.
-    fn screen_mm_width(&self) -> AspectPropertyValue<f64>;
+    fn screen_mm_width(&self) -> AspectPropertyValue<f64> {
+        not_provided("ScreenMMWidth")
+    }
 
     /// Indicates the height of the device's screen in pixels.This property is not applicable for a device that does not have a screen. For devices such as tablets or TV which are predominantly used in landscape mode, the pixel height will be the smaller value compared to the pixel width.
-    fn screen_pixels_height(&self) -> AspectPropertyValue<i64>;
+    fn screen_pixels_height(&self) -> AspectPropertyValue<i64> {
+        not_provided("ScreenPixelsHeight")
+    }
 
     /// JavaScript that can override the property value found by the server using information on the client device. This property is applicable for browsers that support screen pixels height cookie.
-    fn screen_pixels_height_java_script(&self) -> AspectPropertyValue<String>;
+    fn screen_pixels_height_java_script(&self) -> AspectPropertyValue<String> {
+        not_provided("ScreenPixelsHeightJavaScript")
+    }
 
     /// Indicates the height of the device's screen in physical pixels. This property is not applicable for a device that does not have a screen. For devices such as tablets or TV which are predominantly used in landscape mode, the pixel height will be the smaller value compared to the pixel width.
-    fn screen_pixels_physical_height(&self) -> AspectPropertyValue<i64>;
+    fn screen_pixels_physical_height(&self) -> AspectPropertyValue<i64> {
+        not_provided("ScreenPixelsPhysicalHeight")
+    }
 
     /// Indicates the width of the device's screen in physical pixels. This property is not applicable for a device that does not have a screen. For devices such as tablets or TV which are predominantly used in landscape mode, the pixel width will be the larger value compared to the pixel height.
-    fn screen_pixels_physical_width(&self) -> AspectPropertyValue<i64>;
+    fn screen_pixels_physical_width(&self) -> AspectPropertyValue<i64> {
+        not_provided("ScreenPixelsPhysicalWidth")
+    }
 
     /// Indicates the width of the device's screen in pixels. This property is not applicable for a device that does not have a screen. For devices such as tablets or TV which are predominantly used in landscape mode, the pixel width will be the larger value compared to the pixel height.
-    fn screen_pixels_width(&self) -> AspectPropertyValue<i64>;
+    fn screen_pixels_width(&self) -> AspectPropertyValue<i64> {
+        not_provided("ScreenPixelsWidth")
+    }
 
     /// JavaScript that can override the property value found by the server using information on the client device. This property is applicable for browsers that support screen pixels width cookie.
-    fn screen_pixels_width_java_script(&self) -> AspectPropertyValue<String>;
+    fn screen_pixels_width_java_script(&self) -> AspectPropertyValue<String> {
+        not_provided("ScreenPixelsWidthJavaScript")
+    }
 
     /// Indicates the screen type of the device. This property is not applicable for a device that does not have an integrated screen, e.g. a media hub. If the device manufacturer or vendor does not specify what the screen type of the device is then it is assumed the device has an LCD screen.
-    fn screen_type(&self) -> AspectPropertyValue<String>;
+    fn screen_type(&self) -> AspectPropertyValue<String> {
+        not_provided("ScreenType")
+    }
 
     /// Indicates the resolution of the device's second back camera in megapixels.
-    fn second_back_camera_mega_pixels(&self) -> AspectPropertyValue<f64>;
+    fn second_back_camera_mega_pixels(&self) -> AspectPropertyValue<f64> {
+        not_provided("SecondBackCameraMegaPixels")
+    }
 
     /// Indicates the resolution of the device's second front camera in megapixels.
-    fn second_front_camera_mega_pixels(&self) -> AspectPropertyValue<f64>;
+    fn second_front_camera_mega_pixels(&self) -> AspectPropertyValue<f64> {
+        not_provided("SecondFrontCameraMegaPixels")
+    }
 
     /// Indicates the diagonal size of the device's second screen in inches. This property is not applicable for a device that does not have a second screen.
-    fn second_screen_inches_diagonal(&self) -> AspectPropertyValue<f64>;
+    fn second_screen_inches_diagonal(&self) -> AspectPropertyValue<f64> {
+        not_provided("SecondScreenInchesDiagonal")
+    }
 
     /// Indicates the diagonal size of the device's second screen in inches rounded to the nearest whole number. This property will return the value 'N/A' for desktop or for devices which do not have a second screen.
-    fn second_screen_inches_diagonal_rounded(&self) -> AspectPropertyValue<i64>;
+    fn second_screen_inches_diagonal_rounded(&self) -> AspectPropertyValue<i64> {
+        not_provided("SecondScreenInchesDiagonalRounded")
+    }
 
     /// Refers to the height of the device's second screen in inches. This property will return 'N/A' for desktops or for devices which do not have a second screen.
-    fn second_screen_inches_height(&self) -> AspectPropertyValue<f64>;
+    fn second_screen_inches_height(&self) -> AspectPropertyValue<f64> {
+        not_provided("SecondScreenInchesHeight")
+    }
 
     /// Indicates the area of the device's second screen in square inches rounded to the nearest whole number. This property will return the value 'N/A' for desktop or for devices which do not have a second screen.
-    fn second_screen_inches_square(&self) -> AspectPropertyValue<i64>;
+    fn second_screen_inches_square(&self) -> AspectPropertyValue<i64> {
+        not_provided("SecondScreenInchesSquare")
+    }
 
     /// Refers to the width of the device's second screen in inches. This property will return the value 'N/A' for desktop or for devices which do not have a second screen.
-    fn second_screen_inches_width(&self) -> AspectPropertyValue<f64>;
+    fn second_screen_inches_width(&self) -> AspectPropertyValue<f64> {
+        not_provided("SecondScreenInchesWidth")
+    }
 
     /// Refers to the diagonal size of the second screen of the device in millimetres. This property will return 'N/A' for desktops or for devices which do not have a second screen.
-    fn second_screen_mm_diagonal(&self) -> AspectPropertyValue<f64>;
+    fn second_screen_mm_diagonal(&self) -> AspectPropertyValue<f64> {
+        not_provided("SecondScreenMMDiagonal")
+    }
 
     /// Indicate the diagonal size of the device's second screen in millimetres rounded to the nearest whole number. This property will return the value 'N/A' for desktop or for devices which do not have a second screen.
-    fn second_screen_mm_diagonal_rounded(&self) -> AspectPropertyValue<i64>;
+    fn second_screen_mm_diagonal_rounded(&self) -> AspectPropertyValue<i64> {
+        not_provided("SecondScreenMMDiagonalRounded")
+    }
 
     /// Refers to the second screen height of the device in millimetres. This property will return 'N/A' for desktops or for devices which do not have a second screen.
-    fn second_screen_mm_height(&self) -> AspectPropertyValue<f64>;
+    fn second_screen_mm_height(&self) -> AspectPropertyValue<f64> {
+        not_provided("SecondScreenMMHeight")
+    }
 
     /// Indicates the area of the device's second screen in square millimetres rounded to the nearest whole number. This property will return the value  'N/A' for desktop or for devices which do not have a second screen.
-    fn second_screen_mm_square(&self) -> AspectPropertyValue<i64>;
+    fn second_screen_mm_square(&self) -> AspectPropertyValue<i64> {
+        not_provided("SecondScreenMMSquare")
+    }
 
     /// Refers to the second screen width of the device in millimetres. This property will return 'N/A' for desktops or for devices which do not have a second screen.
-    fn second_screen_mm_width(&self) -> AspectPropertyValue<f64>;
+    fn second_screen_mm_width(&self) -> AspectPropertyValue<f64> {
+        not_provided("SecondScreenMMWidth")
+    }
 
     /// Indicates the height of the device's second screen in pixels. This property is not applicable for a device that does not have a second screen.
-    fn second_screen_pixels_height(&self) -> AspectPropertyValue<i64>;
+    fn second_screen_pixels_height(&self) -> AspectPropertyValue<i64> {
+        not_provided("SecondScreenPixelsHeight")
+    }
 
     /// Indicates the width of the device's second screen in pixels. This property is not applicable for a device that does not have a second screen.
-    fn second_screen_pixels_width(&self) -> AspectPropertyValue<i64>;
+    fn second_screen_pixels_width(&self) -> AspectPropertyValue<i64> {
+        not_provided("SecondScreenPixelsWidth")
+    }
 
     /// Indicates if the browser supports the querySelector() method that returns the first element matching a specified CSS selector(s) in the document.
     ///
     /// [More information](<http://www.w3.org/TR/selectors-api2/>)
-    fn selector(&self) -> AspectPropertyValue<bool>;
+    fn selector(&self) -> AspectPropertyValue<bool> {
+        not_provided("Selector")
+    }
 
     /// Indicates if the browser supports service workers, scripts that run in the background separately from any web page. A browser that supports them can still refuse one in a private window.
     ///
     /// [More information](<https://www.w3.org/TR/service-workers/>)
-    fn service_workers(&self) -> AspectPropertyValue<bool>;
+    fn service_workers(&self) -> AspectPropertyValue<bool> {
+        not_provided("ServiceWorkers")
+    }
 
     /// Contains the Accept-CH HTTP header values to add to the HTTP response for the browser component. UACH values Sec-CH-UA, and Sec-CH-UA-Full-Version are relevant. The default value is Unknown if the browser does not fully support UACH.
     ///
     /// [More information](<https://learnclienthints.com>)
-    fn set_header_browser_accept_ch(&self) -> AspectPropertyValue<String>;
+    fn set_header_browser_accept_ch(&self) -> AspectPropertyValue<String> {
+        not_provided("SetHeaderBrowserAccept-CH")
+    }
 
     /// Contains the Accept-CH HTTP header values to add to the HTTP response for the hardware component. UACH values Sec-CH-UA-Model, and Sec-CH-UA-Mobile are relevant. The default value is Unknown if the browser does not fully support UACH.
     ///
     /// [More information](<https://learnclienthints.com>)
-    fn set_header_hardware_accept_ch(&self) -> AspectPropertyValue<String>;
+    fn set_header_hardware_accept_ch(&self) -> AspectPropertyValue<String> {
+        not_provided("SetHeaderHardwareAccept-CH")
+    }
 
     /// Contains the Accept-CH HTTP header values to add to the HTTP response for the platform component. UACH values Sec-CH-UA-Platform, and Sec-CH-UA-Platform-Version are relevant. The default value is Unknown if the browser does not fully support UACH.
     ///
     /// [More information](<https://learnclienthints.com>)
-    fn set_header_platform_accept_ch(&self) -> AspectPropertyValue<String>;
+    fn set_header_platform_accept_ch(&self) -> AspectPropertyValue<String> {
+        not_provided("SetHeaderPlatformAccept-CH")
+    }
 
     /// Indicates the primary marketing name of the System on Chip (chipset) which includes the CPU, GPU and modem. e.g. Snapdragon S4
-    fn so_c(&self) -> AspectPropertyValue<String>;
+    fn so_c(&self) -> AspectPropertyValue<String> {
+        not_provided("SoC")
+    }
 
     /// Indicates the Semiconductor Company that designed the System on Chip (chipset) e.g. Qualcomm, Intel or Mediatek.
-    fn so_c_designer(&self) -> AspectPropertyValue<String>;
+    fn so_c_designer(&self) -> AspectPropertyValue<String> {
+        not_provided("SoCDesigner")
+    }
 
     /// Indicates the official model of the System on Chip (chipset) e.g. MSM8625, MT8312.
-    fn so_c_model(&self) -> AspectPropertyValue<String>;
+    fn so_c_model(&self) -> AspectPropertyValue<String> {
+        not_provided("SoCModel")
+    }
 
     /// Refers to the list of audio codecs supported by an operating system. This list of codecs is supported for playback on a  basic software installation. The values of this property are the codec's common name.
-    fn software_audio_codecs_decode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn software_audio_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SoftwareAudioCodecsDecode")
+    }
 
     /// Refers to the list of audio codecs supported by an operating system. This list of codecs is supported for capture on a basic software installation. The values of this property are the codec's common name.
-    fn software_audio_codecs_encode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn software_audio_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SoftwareAudioCodecsEncode")
+    }
 
     /// Refers to the list of video codecs supported by an operating system. This list of codecs is supported for playback on a  basic software installation. The values of this property are the codec's common name.
-    fn software_video_codecs_decode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn software_video_codecs_decode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SoftwareVideoCodecsDecode")
+    }
 
     /// Refers to the list of video codecs supported by an operating system. This list of codecs is supported for capture on a basic software installation. The values of this property are the codec's common name.
-    fn software_video_codecs_encode(&self) -> AspectPropertyValue<Vec<String>>;
+    fn software_video_codecs_encode(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SoftwareVideoCodecsEncode")
+    }
 
     /// The Specific Absorbtion Rate (SAR) is a measure of the rate at which energy is absorbed by the human body when exposed by a radio frequency electromagnetic field. This property contains values in Watts per Kilogram (W/kg) in accordance with the European Committee for Electrotechnical Standardization (CENELEC).
-    fn specific_absorbtion_rate_eu(&self) -> AspectPropertyValue<f64>;
+    fn specific_absorbtion_rate_eu(&self) -> AspectPropertyValue<f64> {
+        not_provided("SpecificAbsorbtionRateEU")
+    }
 
     /// The Specific Absorbtion Rate (SAR) is a measure of the rate at which energy is absorbed by the human body when exposed by a radio frequency electromagnetic field. This property contains values in Watts per Kilogram (W/kg) in accordance with the Federal Communications Commission (FCC).
-    fn specific_absorbtion_rate_us(&self) -> AspectPropertyValue<f64>;
+    fn specific_absorbtion_rate_us(&self) -> AspectPropertyValue<f64> {
+        not_provided("SpecificAbsorbtionRateUS")
+    }
 
     /// A list of MIME types the device can stream. The list does not include MIME types that are only supported through the use of 3rd party applications.
-    fn streaming_accept(&self) -> AspectPropertyValue<Vec<String>>;
+    fn streaming_accept(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("StreamingAccept")
+    }
 
     /// Refers to the suggested optimum height of a button in millimetres. Ensures the button is touchable on a touch screen and not too large on a non-touch screen. Assumes the actual device DPI (Dots Per Inch) is being used.
-    fn suggested_image_button_height_mms(&self) -> AspectPropertyValue<f64>;
+    fn suggested_image_button_height_mms(&self) -> AspectPropertyValue<f64> {
+        not_provided("SuggestedImageButtonHeightMms")
+    }
 
     /// Refers to the suggested optimum height of a button in millimetres. Ensures the button is touchable on a touch screen and not too large on a non-touch screen.
-    fn suggested_image_button_height_pixels(&self) -> AspectPropertyValue<f64>;
+    fn suggested_image_button_height_pixels(&self) -> AspectPropertyValue<f64> {
+        not_provided("SuggestedImageButtonHeightPixels")
+    }
 
     /// Refers to the suggested optimum height of a hyperlink in pixels. Ensures the link is touchable on a touch screen and not too large on a non-touch screen. Assumes the actual device DPI is being used.
-    fn suggested_link_size_pixels(&self) -> AspectPropertyValue<f64>;
+    fn suggested_link_size_pixels(&self) -> AspectPropertyValue<f64> {
+        not_provided("SuggestedLinkSizePixels")
+    }
 
     /// Refers to the suggested optimum height of a hyperlink in points. Ensures the link is touchable on a touch screen and not too large on a non-touch screen.
-    fn suggested_link_size_points(&self) -> AspectPropertyValue<f64>;
+    fn suggested_link_size_points(&self) -> AspectPropertyValue<f64> {
+        not_provided("SuggestedLinkSizePoints")
+    }
 
     /// Indicates the list of wireless data technologies supported by the device, including Bluetooth and Wi-Fi. For example, 4G cellular network technologies includes 'LTE' (Long Term Evolution), and 5G technologies includes 'NR' (New Radio). If the device supports phone calls, the SMS value is also returned.
     ///
     /// [More information](<http://en.wikipedia.org/wiki/Wireless_Application_Protocol>)
-    fn supported_bearers(&self) -> AspectPropertyValue<Vec<String>>;
+    fn supported_bearers(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SupportedBearers")
+    }
 
     /// Indicates the highest version of Bluetooth the device supports.
-    fn supported_bluetooth(&self) -> AspectPropertyValue<f64>;
+    fn supported_bluetooth(&self) -> AspectPropertyValue<f64> {
+        not_provided("SupportedBluetooth")
+    }
 
     /// Indicates the Bluetooth profiles the device supports.
     ///
     /// [More information](<https://en.wikipedia.org/wiki/List_of_Bluetooth_profiles>)
-    fn supported_bluetooth_profiles(&self) -> AspectPropertyValue<Vec<String>>;
+    fn supported_bluetooth_profiles(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SupportedBluetoothProfiles")
+    }
 
     /// This Property is no longer being supported. Please see Properties, SupportedBluetooth and SupportedBluetoothProfiles for the relevant data.
     ///
     /// [More information](<http://en.wikipedia.org/wiki/Bluetooth>)
-    fn supported_bluetooth_version(&self) -> AspectPropertyValue<String>;
+    fn supported_bluetooth_version(&self) -> AspectPropertyValue<String> {
+        not_provided("SupportedBluetoothVersion")
+    }
 
     /// Indicates the list of features the device's camera supports.
-    fn supported_camera_features(&self) -> AspectPropertyValue<Vec<String>>;
+    fn supported_camera_features(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SupportedCameraFeatures")
+    }
 
     /// Indicates the list of charger types supported by the device. For devices that operate via mains power only, e.g. TVs, MediaHubs (which technically aren't being charged) this property is not applicable.
-    fn supported_charger_types(&self) -> AspectPropertyValue<Vec<String>>;
+    fn supported_charger_types(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SupportedChargerTypes")
+    }
 
     /// Indicates the list of input and output communications the device can support, for example 3.5mm jack, micro-USB etc.
-    fn supported_io(&self) -> AspectPropertyValue<Vec<String>>;
+    fn supported_io(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SupportedI/O")
+    }
 
     /// Indicates the list of sensors supported by the device. This property may be not applicable for devices without sensors, such as most feature phones and media hubs.
-    fn supported_sensor_types(&self) -> AspectPropertyValue<Vec<String>>;
+    fn supported_sensor_types(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SupportedSensorTypes")
+    }
 
     /// Indicates whether the "Universal Integrated Circuit Card (UICC - more commonly known as, SIM)" is removable or embedded. If removable, the form factor of the UICC is returned.
-    fn supported_sim_card_types(&self) -> AspectPropertyValue<Vec<String>>;
+    fn supported_sim_card_types(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("SupportedSIMCardTypes")
+    }
 
     /// Indicates if the device supports 24p; a video format that operates at 24 frames per second.
-    fn supports24p(&self) -> AspectPropertyValue<bool>;
+    fn supports24p(&self) -> AspectPropertyValue<bool> {
+        not_provided("Supports24p")
+    }
 
     /// Indicates if the device can receive and make telephone calls using available bearers without any additional software such as VoIP. Devices that support voice calls do not necessarily support phone calls.
-    fn supports_phone_calls(&self) -> AspectPropertyValue<bool>;
+    fn supports_phone_calls(&self) -> AspectPropertyValue<bool> {
+        not_provided("SupportsPhoneCalls")
+    }
 
     /// Indicates if the browser supports TLS or SSL, essential for secure protocols such as HTTPS.
-    fn supports_tls_ssl(&self) -> AspectPropertyValue<bool>;
+    fn supports_tls_ssl(&self) -> AspectPropertyValue<bool> {
+        not_provided("SupportsTls/Ssl")
+    }
 
     /// Indicates if the browser supports WebGL technology to generate hardware-accelerated 3D graphics.
-    fn supports_web_gl(&self) -> AspectPropertyValue<bool>;
+    fn supports_web_gl(&self) -> AspectPropertyValue<bool> {
+        not_provided("SupportsWebGL")
+    }
 
     /// Indicates if the device supports Wireless Display Technology.
-    fn supports_wi_di(&self) -> AspectPropertyValue<bool>;
+    fn supports_wi_di(&self) -> AspectPropertyValue<bool> {
+        not_provided("SupportsWiDi")
+    }
 
     /// Indicates if the browser supports SVG (scalable vector graphics), useful for 2D animations and applications where all objects within the SVG can be accessed via the DOM and can have assigned event listener elements.
     ///
     /// [More information](<http://www.w3.org/TR/SVG/>)
-    fn svg(&self) -> AspectPropertyValue<bool>;
+    fn svg(&self) -> AspectPropertyValue<bool> {
+        not_provided("Svg")
+    }
 
     /// Indicates the Type Allocation Code (TAC) for devices supporting GSM/3GPP networks which come from multiple sources. This property will return 'N/A' if we cannot determine the device TAC authenticy.
-    fn tac(&self) -> AspectPropertyValue<Vec<String>>;
+    fn tac(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("TAC")
+    }
 
     /// Indicates whether third party cookies are enabled. Where the JavaScript contained in ThirdPartyCookiesEnabledJavaScript has not run this will indicate the likely status.
-    fn third_party_cookies_enabled(&self) -> AspectPropertyValue<String>;
+    fn third_party_cookies_enabled(&self) -> AspectPropertyValue<String> {
+        not_provided("ThirdPartyCookiesEnabled")
+    }
 
     /// Contains JavaScript that can override the property ThirdPartyCookiesEnabled. This property returns NotSupported for browsers which cannot support third party cookies.
-    fn third_party_cookies_enabled_java_script(&self) -> AspectPropertyValue<String>;
+    fn third_party_cookies_enabled_java_script(&self) -> AspectPropertyValue<String> {
+        not_provided("ThirdPartyCookiesEnabledJavaScript")
+    }
 
     /// Indicates if the browser supports the method of registering and interpreting finder (or stylus) activity on touch screens or trackpads.
     ///
     /// [More information](<http://www.w3.org/TR/touch-events/>)
-    fn touch_events(&self) -> AspectPropertyValue<bool>;
+    fn touch_events(&self) -> AspectPropertyValue<bool> {
+        not_provided("TouchEvents")
+    }
 
     /// Indicates if the browser supports a method of tracking text being played with media, e.g. subtitles and captions.
     ///
     /// [More information](<http://www.whatwg.org/specs/web-apps/current-work/multipage/the-video-element.html#the-track-element>)
-    fn track(&self) -> AspectPropertyValue<bool>;
+    fn track(&self) -> AspectPropertyValue<bool> {
+        not_provided("Track")
+    }
 
     /// The matched User-Agents.
-    fn user_agents(&self) -> AspectPropertyValue<Vec<String>>;
+    fn user_agents(&self) -> AspectPropertyValue<Vec<String>> {
+        not_provided("UserAgents")
+    }
 
     /// Indicates if the browser supports the 'Video' element for playing videos on web pages without requiring a plug-in.
     ///
     /// [More information](<http://www.whatwg.org/specs/web-apps/current-work/multipage/the-video-element.html>)
-    fn video(&self) -> AspectPropertyValue<bool>;
+    fn video(&self) -> AspectPropertyValue<bool> {
+        not_provided("Video")
+    }
 
     /// Indicates if the browser supports Viewport, to give control over view for different screen sizes and resolutions of devices accessing a website.
     ///
     /// [More information](<http://www.w3.org/TR/mwabp/#bp-viewport>)
-    fn viewport(&self) -> AspectPropertyValue<bool>;
+    fn viewport(&self) -> AspectPropertyValue<bool> {
+        not_provided("Viewport")
+    }
 
     /// Indicates if the browser supports the WebP image format.
-    fn web_p(&self) -> AspectPropertyValue<bool>;
+    fn web_p(&self) -> AspectPropertyValue<bool> {
+        not_provided("WebP")
+    }
 
     /// Indicates if the browser supports background workers in JavaScript.
     ///
     /// [More information](<http://www.w3.org/TR/workers/>)
-    fn web_workers(&self) -> AspectPropertyValue<bool>;
+    fn web_workers(&self) -> AspectPropertyValue<bool> {
+        not_provided("WebWorkers")
+    }
 
     /// Indicates the weight of the device with battery in grams.
-    fn weight_with_battery(&self) -> AspectPropertyValue<f64>;
+    fn weight_with_battery(&self) -> AspectPropertyValue<f64> {
+        not_provided("WeightWithBattery")
+    }
 
     /// Indicates the weight of the device without battery in grams.
-    fn weight_without_battery(&self) -> AspectPropertyValue<f64>;
+    fn weight_without_battery(&self) -> AspectPropertyValue<f64> {
+        not_provided("WeightWithoutBattery")
+    }
 
     /// Indicates if the browser supports client-to-server communication with XmlHttpRequests. If the browser supports 'Xhr2' will also support 'DataForm' element. This property may need a vendor prefix, e.g. webkit, moz, etc.
     ///
     /// [More information](<http://www.w3.org/TR/XMLHttpRequest/>)
-    fn xhr2(&self) -> AspectPropertyValue<bool>;
+    fn xhr2(&self) -> AspectPropertyValue<bool> {
+        not_provided("Xhr2")
+    }
+}
+
+/// The no-value an accessor gives when the implementation does not provide
+/// the property.
+fn not_provided<T>(name: &str) -> AspectPropertyValue<T> {
+    AspectPropertyValue::no_value(format!(
+        "Property '{name}' is not provided by this implementation of DeviceData."
+    ))
 }
 
 impl DeviceData for DeviceDataBase {
