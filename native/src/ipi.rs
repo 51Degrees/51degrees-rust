@@ -61,7 +61,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::ops::Range;
 use std::os::raw::{c_char, c_int, c_long, c_void};
 use std::path::Path;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fiftyone_ip_intelligence_sys as sys;
@@ -752,8 +752,8 @@ pub struct DataFileProperty {
     pub description: String,
     /// A URL with more about the property, or empty when it has none.
     pub url: String,
-    /// The id of the component the property belongs to. A property whose
-    /// component isn't in the data file can't be read.
+    /// The id of the component the property belongs to, or 0 when the data
+    /// file names none.
     pub component_id: u8,
     /// The order to display the property in among the others.
     pub display_order: u8,
@@ -1023,7 +1023,7 @@ impl Manager {
                 data_set,
                 index,
                 &mut value_type,
-                &mut component_id,
+                ptr::null_mut(),
                 &mut display_order,
                 &mut mandatory,
                 &mut list,
@@ -1039,6 +1039,32 @@ impl Manager {
         if !read || !exception.is_okay() {
             return None;
         }
+        // Safety: as above, and an output can be null.
+        let read = unsafe {
+            sys::fiftyoneDegreesIpiGetProperty(
+                data_set,
+                index,
+                ptr::null_mut(),
+                &mut component_id,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut exception,
+            )
+        };
+        if exception.status == sys::StatusCode::CollectionIndexOutOfRange {
+            // The data file names no component for the property.
+            component_id = 0;
+            exception = sys::Exception::cleared();
+        } else if !read || !exception.is_okay() {
+            return None;
+        }
         let mut first_value_index = 0u32;
         let mut value_count = 0u32;
         let mut default_value_index: c_long = -1;
@@ -1049,12 +1075,28 @@ impl Manager {
                 index,
                 &mut first_value_index,
                 &mut value_count,
-                &mut default_value_index,
+                ptr::null_mut(),
                 &mut exception,
             )
         };
         if !read || !exception.is_okay() {
             return None;
+        }
+        if value_count > 0 {
+            // Safety: as above.
+            let read = unsafe {
+                sys::fiftyoneDegreesIpiGetPropertyValueIndexes(
+                    data_set,
+                    index,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut default_value_index,
+                    &mut exception,
+                )
+            };
+            if !read || !exception.is_okay() {
+                return None;
+            }
         }
         let text = |text| {
             // Safety: the data set is held by the caller, and the buffer is
@@ -1100,10 +1142,7 @@ impl Manager {
                 }
             })
             .collect::<Option<Vec<String>>>()?;
-        // The default value's place among the property's values. The C
-        // library finds the default by name between the first and last value
-        // indexes, so it can give an index outside the values the property
-        // counts, and such a property has no default.
+        // The default value's place among the property's values.
         let default_value = match u32::try_from(default_value_index)
             .ok()
             .and_then(|default| default.checked_sub(first_value_index))
@@ -3991,6 +4030,9 @@ mod tests {
     const STRINGS_HEADER: usize = 74;
     const MAPS_HEADER: usize = 106;
     const PROPERTIES_HEADER: usize = 122;
+    const COMPONENT_INDEX: usize = 0;
+    const PROPERTY_SIZE: usize = 44;
+    const LAST_VALUE_INDEX: usize = 32;
     const MAP_COUNT: usize = 36;
     const FIRST_MAP_INDEX: usize = 40;
 
@@ -4059,6 +4101,77 @@ mod tests {
                 .data_file_properties()
                 .expect("the copy's properties should be read");
             assert_eq!(properties, expected, "{profile:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One property's record changed in a copy of the data file changes what
+    /// is read for that property alone, in a data set opened without it.
+    #[test]
+    fn a_changed_record_changes_only_what_it_holds() {
+        let Some(data_file) = ipi_data_file() else {
+            eprintln!("no IP Intelligence data file found; skipping a changed record");
+            return;
+        };
+        let mut bytes = std::fs::read(&data_file).expect("the data file is read");
+        let start = read_start(&bytes, PROPERTIES_HEADER);
+        let names: Vec<String> = open_found(&data_file, PerformanceProfile::LowMemory)
+            .data_file_properties()
+            .expect("the data file's properties should be read")
+            .into_iter()
+            .map(|property| property.name)
+            .collect();
+        let open = |path: &Path, profile| {
+            Manager::open_with_properties(path, profile, Some(&[names[1].as_str()]))
+                .expect("the data file loads")
+        };
+        let original = open(&data_file, PerformanceProfile::LowMemory)
+            .data_file_properties()
+            .expect("the data file's properties should be read");
+        let changed = 0;
+        assert!(!original[changed].available && original[1].available);
+        assert_ne!(original[changed].component_id, 0);
+        assert!(original[changed].value_count > 0);
+        let record = start + original[changed].index as usize * PROPERTY_SIZE;
+
+        let mut without_component = original.clone();
+        without_component[changed].component_id = 0;
+        let mut without_values = original;
+        without_values[changed].value_count = 0;
+        without_values[changed].default_value = None;
+
+        let dir = std::env::temp_dir().join(format!(
+            "fiftyone-native-ipi-changed-record-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the folder is made");
+        for (name, at, value, expected) in [
+            (
+                "component",
+                COMPONENT_INDEX,
+                vec![u8::MAX],
+                without_component,
+            ),
+            (
+                "values",
+                LAST_VALUE_INDEX,
+                (u32::MAX / 2).to_le_bytes().to_vec(),
+                without_values,
+            ),
+        ] {
+            let field = record + at..record + at + value.len();
+            let before = bytes[field.clone()].to_vec();
+            bytes[field.clone()].copy_from_slice(&value);
+            let copy = dir.join("51Degrees.ipi");
+            std::fs::write(&copy, &bytes).expect("the copy is written");
+            bytes[field].copy_from_slice(&before);
+            for profile in METADATA_PROFILES {
+                let properties = open(&copy, profile)
+                    .data_file_properties()
+                    .unwrap_or_else(|error| panic!("{name} {profile:?}: {error}"));
+                assert_eq!(properties, expected, "{name} {profile:?}");
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4291,6 +4404,10 @@ mod tests {
     #[test]
     fn property_metadata_from_c_is_what_the_shim_gave() {
         let Some(path) = ipi_data_file() else {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "a run in CI needs the data file"
+            );
             eprintln!(
                 "no IP Intelligence data file found; skipping the property metadata comparison"
             );
