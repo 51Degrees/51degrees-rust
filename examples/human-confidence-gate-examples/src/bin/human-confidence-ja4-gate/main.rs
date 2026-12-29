@@ -36,7 +36,7 @@
 //                                  settings
 //   _51DEGREES_CLOUD_ENDPOINT      the API base, ending /api/v4/
 //   _51DEGREES_EXAMPLE_HTTP_PORTS  the port, 5151 unless set
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{LazyLock, Mutex};
@@ -86,16 +86,24 @@ static PORT: LazyLock<u16> = LazyLock::new(|| {
 const VALUES: &str = "derived.humanconfidence,derived.humanconfidencesource";
 // Ask the cloud again after 30 minutes.
 const KEEP: Duration = Duration::from_secs(30 * 60);
+// The oldest session makes room for a new one.
+const MAX_SESSIONS: usize = 10_000;
 // A slow cloud can't hold up the website longer.
 const TIMEOUT: Duration = Duration::from_secs(2);
 // Larger than any browser sends, never forwarded.
 const MAX_BODY: usize = 16384;
-// Headers on the cloud's list that a visitor can set to anything. They are
-// never sent. protocol describes the connection, which only the server
-// knows. Send the signature headers only if your server verifies Web Bot
-// Auth.
-const DROPPED: [&str; 7] = [
+// Headers that are never sent, even when the cloud lists them. protocol and
+// the request- names describe the connection and the request, which only the
+// server knows. Send the signature headers only if your server verifies Web
+// Bot Auth.
+const DROPPED: [&str; 13] = [
+    "cookie",
+    "authorization",
+    "proxy-authorization",
     "protocol",
+    "request-method",
+    "request-path",
+    "request-query",
     "id.usage",
     "id.email",
     "id.salt",
@@ -196,7 +204,12 @@ async fn human_check(visitor: Visitor, headers: &HeaderMap) -> Human {
                 && !DROPPED.contains(&name)
                 && !["ja4", "h2", "client-ip"].contains(&name);
             if let Some(value) = headers.get(name).filter(|_| kept) {
-                if let Ok(value) = value.to_str() {
+                if let Ok(mut value) = value.to_str() {
+                    // The address of the page before, without its query
+                    // string.
+                    if name == "referer" {
+                        value = value.split('?').next().unwrap_or_default();
+                    }
                     evidence.push((name.to_owned(), value.to_owned()));
                 }
             }
@@ -256,6 +269,8 @@ fn user_agent_of(headers: &HeaderMap) -> String {
 
 // Each session is kept on the server, under a random id in its cookie.
 static SESSIONS: LazyLock<Mutex<HashMap<String, Option<Human>>>> = LazyLock::new(Default::default);
+// The ids of the sessions kept, the oldest first.
+static IDS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// The request's session id, and the cookie to set when it's a new one.
 fn session_of(headers: &HeaderMap) -> (String, Option<String>) {
@@ -272,6 +287,12 @@ fn session_of(headers: &HeaderMap) -> (String, Option<String>) {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system has a random source");
     let fresh: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut ids = IDS.lock().unwrap();
+    while ids.len() >= MAX_SESSIONS {
+        let oldest = ids.pop_front().unwrap_or_default();
+        sessions.remove(&oldest);
+    }
+    ids.push_back(fresh.clone());
     sessions.insert(fresh.clone(), None);
     let cookie = format!("sid={fresh}; Path=/; HttpOnly; SameSite=Lax");
     (fresh, Some(cookie))
@@ -338,10 +359,9 @@ async fn answer(id: &str, peer: SocketAddr, request: Request) -> Response {
             Some(human) => human,
             None => {
                 let human = human_check(visitor, headers).await;
-                SESSIONS
-                    .lock()
-                    .unwrap()
-                    .insert(id.to_owned(), Some(human.clone()));
+                if let Some(kept) = SESSIONS.lock().unwrap().get_mut(id) {
+                    *kept = Some(human.clone());
+                }
                 human
             }
         };
@@ -393,4 +413,27 @@ async fn main() {
     println!("Open http://localhost:{}/products/1", *PORT);
     println!("{FIND_OUT_MORE}");
     axum::serve(listener, app).await.expect("the server runs");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_session_takes_the_place_of_the_oldest() {
+        let cookie = |id: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("cookie", format!("sid={id}").parse().unwrap());
+            headers
+        };
+        let (first, _) = session_of(&HeaderMap::new());
+        let (second, _) = session_of(&HeaderMap::new());
+        for _ in 2..=MAX_SESSIONS {
+            session_of(&HeaderMap::new());
+        }
+        assert_eq!(SESSIONS.lock().unwrap().len(), MAX_SESSIONS);
+        // The second is still known, and the first gets a new cookie.
+        assert_eq!(session_of(&cookie(&second)), (second, None));
+        assert!(session_of(&cookie(&first)).1.is_some());
+    }
 }
