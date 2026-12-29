@@ -27,7 +27,9 @@
 //! default for part of its work.
 
 use fiftyone_cloud_request_engine::{PAGE_EVIDENCE, SEALED_RESULT_EVIDENCE};
-use fiftyone_pipeline_core::constants::{EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR};
+use fiftyone_pipeline_core::constants::{
+    EVIDENCE_NEVER_PASSED_ON, EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR,
+};
 use fiftyone_pipeline_engines_fiftyone::constants::{EVIDENCE_SEQUENCE, EVIDENCE_SESSIONID};
 use fiftyone_pipeline_engines_fiftyone::SequenceElement;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -59,8 +61,9 @@ fn url_encode(text: &str) -> String {
 }
 
 /// Every `query.` evidence value whose key an element in the pipeline accepts,
-/// as [Process](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#process)
-/// says, apart from the session id and sequence, and apart from a sealed Human
+/// as [Process](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/javascript-builder.md#process)
+/// says, apart from the session id and sequence, the keys in
+/// [`EVIDENCE_NEVER_PASSED_ON`], and apart from a sealed Human
 /// Confidence result and the page id sent with it, which a package never puts
 /// into the JavaScript Builder's output, as
 /// [What a package never exposes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes)
@@ -77,6 +80,7 @@ pub fn get_parameters(context: &JavaScriptBuilderContext<'_>) -> Vec<(String, St
         let key = entry.key();
         if !key.starts_with(&query_prefix)
             || !accepted.include(key)
+            || EVIDENCE_NEVER_PASSED_ON.contains(&key)
             || key.eq_ignore_ascii_case(EVIDENCE_SESSIONID)
             || key.eq_ignore_ascii_case(EVIDENCE_SEQUENCE)
             || key.eq_ignore_ascii_case(SEALED_RESULT_EVIDENCE)
@@ -302,6 +306,41 @@ mod tests {
                 ("fod-js-object-name".to_owned(), "named".to_owned()),
             ]
         );
+    }
+
+    /// Eight query keys are left out in any letter case though an element
+    /// accepts every key, and a name that only starts or ends like one stays.
+    #[test]
+    fn parameters_leave_out_the_evidence_never_passed_on() {
+        // Every key is checked before the test fails, so it names each one.
+        let mut given = Vec::new();
+        let element = JavaScriptBuilderElement::new();
+        for key in [
+            "query.signature",
+            "query.signature-input",
+            "query.signature-agent",
+            "query.host",
+            "query.protocol",
+            "query.request-method",
+            "query.request-path",
+            "query.request-query",
+        ] {
+            for spelling in [key.to_owned(), key.to_uppercase()] {
+                given.extend(parameters(&[(&spelling, "value")]));
+            }
+            let data =
+                flow_data_accepting(EvidenceKeyFilterWhitelist::new([key]), &[(key, "value")]);
+            let context = JavaScriptBuilderContext::new(&element, &data);
+            given.extend(get_parameters(&context));
+        }
+        assert_eq!(given, []);
+        for name in ["hosts", "a.host", "signature-input-2", "request"] {
+            let key = format!("query.{name}");
+            assert_eq!(
+                parameters(&[(&key, "value")]),
+                [(name.to_owned(), "value".to_owned())]
+            );
+        }
     }
 
     /// Includes one key in one letter case.

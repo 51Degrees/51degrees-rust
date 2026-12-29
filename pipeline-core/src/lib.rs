@@ -143,8 +143,8 @@ mod warning;
 pub use element_data::{ElementData, ElementDataSnapshot, MapElementData};
 pub use error::{Error, FlowError, MissingPropertyReason, NoValueError, Result};
 pub use evidence::{
-    compare_keys, DataKey, Evidence, EvidenceBuilder, EvidenceEntry, EvidenceKeyFilter,
-    EvidenceKeyFilterAggregator, EvidenceKeyFilterWhitelist, EvidencePrefix,
+    compare_keys, passed_on_value, DataKey, Evidence, EvidenceBuilder, EvidenceEntry,
+    EvidenceKeyFilter, EvidenceKeyFilterAggregator, EvidenceKeyFilterWhitelist, EvidencePrefix,
 };
 pub use flow_data::FlowData;
 pub use flow_element::FlowElement;

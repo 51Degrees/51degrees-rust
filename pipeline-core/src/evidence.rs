@@ -156,6 +156,55 @@ pub fn compare_keys(left: &str, right: &str) -> Ordering {
     lp.cmp(&rp).then_with(|| lk.cmp(rk))
 }
 
+/// The headers that hold the credentials of the request.
+const CREDENTIAL_HEADERS: [&str; 2] = ["header.authorization", "header.proxy-authorization"];
+
+/// The header that holds the address of the page before.
+const REFERER_HEADER: &str = "header.referer";
+
+/// Whether `key` is `name`, as the whole key or after a `.`, without regard to
+/// case.
+fn is_key_or_ends_with(key: &str, name: &str) -> bool {
+    let Some(start) = key.len().checked_sub(name.len()) else {
+        return false;
+    };
+    let (rest, end) = key.as_bytes().split_at(start);
+    end.eq_ignore_ascii_case(name.as_bytes())
+        && (rest.is_empty() || rest.ends_with(constants::EVIDENCE_SEPARATOR.as_bytes()))
+}
+
+/// What the cloud request engine and usage sharing pass on of `value`, the
+/// value of the evidence `key`, or `None` where they leave it out.
+///
+/// The Authorization and Proxy-Authorization headers are left out. The Referer
+/// header is passed on up to its first `?`, because the rest is the query
+/// string of another page. Every other value is given back as it is. Each
+/// header is matched as the whole key or after a `.`, without regard to case.
+/// See
+/// [What is never shared](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared).
+///
+/// ```
+/// use fiftyone_pipeline_core::passed_on_value;
+///
+/// assert_eq!(passed_on_value("header.authorization", "Basic YQ=="), None);
+/// assert_eq!(
+///     passed_on_value("header.referer", "https://example.com/a?b=1"),
+///     Some("https://example.com/a")
+/// );
+/// ```
+pub fn passed_on_value<'a>(key: &str, value: &'a str) -> Option<&'a str> {
+    if CREDENTIAL_HEADERS
+        .iter()
+        .any(|name| is_key_or_ends_with(key, name))
+    {
+        return None;
+    }
+    if is_key_or_ends_with(key, REFERER_HEADER) {
+        return value.split('?').next();
+    }
+    Some(value)
+}
+
 /// One stored value, with the key as first spelled when that differs from
 /// the lowercase key the map holds it under.
 #[derive(Debug, Clone)]
@@ -572,6 +621,52 @@ impl EvidenceKeyFilter for EvidenceKeyFilterAggregator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The headers that hold credentials are left out, the Referer header is
+    /// passed on up to its first `?`, and every other value is unchanged.
+    #[test]
+    fn the_value_passed_on_for_a_key() {
+        const PAGE: &str = "https://example.com/a";
+        for key in [
+            "header.authorization",
+            "Header.Authorization",
+            "header.proxy-authorization",
+            "HEADER.PROXY-AUTHORIZATION",
+            "server.header.authorization",
+        ] {
+            assert_eq!(passed_on_value(key, "Basic YQ=="), None, "{key}");
+        }
+        for key in [
+            "header.x-authorization",
+            "header.authorization-x",
+            "authorization",
+            "query.authorization",
+            "myheader.authorization",
+            "\u{e9}eader.authorization",
+            "",
+        ] {
+            assert_eq!(passed_on_value(key, "a?b"), Some("a?b"), "{key}");
+        }
+        for key in ["header.referer", "HEADER.Referer", "server.header.referer"] {
+            for (rest, expected) in [
+                ("", PAGE.to_owned()),
+                ("?", PAGE.to_owned()),
+                ("?q=1?r=2", PAGE.to_owned()),
+                ("#b?q=1", format!("{PAGE}#b")),
+            ] {
+                assert_eq!(
+                    passed_on_value(key, &format!("{PAGE}{rest}")),
+                    Some(expected.as_str()),
+                    "{key} {rest}"
+                );
+            }
+            assert_eq!(passed_on_value(key, "?q=1"), Some(""), "{key}");
+            assert_eq!(passed_on_value(key, ""), Some(""), "{key}");
+        }
+        for key in ["header.x-referer", "query.referer", "myheader.referer"] {
+            assert_eq!(passed_on_value(key, "a?b"), Some("a?b"), "{key}");
+        }
+    }
 
     /// The web request is read through its own accessor, never as one of the
     /// text values, so nothing that reads the text values sees it.

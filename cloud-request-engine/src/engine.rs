@@ -34,12 +34,14 @@ use std::time::Duration;
 
 use fiftyone_caching::PutCache;
 use fiftyone_pipeline_core::constants::{
-    EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_REQUEST_KEY, EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR,
+    EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_REQUEST_KEY, EVIDENCE_NEVER_PASSED_ON,
+    EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR,
 };
 use fiftyone_pipeline_core::redact::{hide_apart, license_keys, mask, redact_with, HIDDEN};
 use fiftyone_pipeline_core::{
-    Error, Evidence, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, EvidencePrefix,
-    FlowData, FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result, TypedKey,
+    passed_on_value, Error, Evidence, EvidenceEntry, EvidenceKeyFilter, EvidenceKeyFilterWhitelist,
+    EvidencePrefix, FlowData, FlowElement, FlowError, PropertyMetaData, PropertyValueType, Result,
+    TypedKey,
 };
 use fiftyone_pipeline_engines::{AspectEngine, AspectPropertyMetaData, EngineDeployment};
 use serde::de::IgnoredAny;
@@ -647,15 +649,17 @@ impl CloudRequestEngine {
     /// `from` names.
     ///
     /// The credentials lead the body, followed by the asked-for property list
-    /// when there is one. Every evidence value [`is_sent`] lets through then has
-    /// its prefix stripped, so `query.user-agent` becomes `user-agent`, apart
-    /// from the reserved names. When two evidence values map to the same
-    /// stripped key in any letter case, the one whose prefix ranks first is
-    /// written, as [`request_precedence`] ranks them. A request names each
-    /// field as the winning key spells it, and the body a stored response is
-    /// found by names it in lowercase, because evidence keys ignore letter
-    /// case. This realises the
-    /// [processing rules](https://github.com/51Degrees/specifications/blob/d72eb074feb014a22e67d19802e1158a27658664/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
+    /// when there is one. Every evidence value [`is_sent`] lets through, apart
+    /// from the keys in [`CONNECTION_EVIDENCE`] the service does not list, is
+    /// written as [`passed_on_value`] gives it, with its prefix stripped, so
+    /// `query.user-agent` becomes `user-agent`, apart from the reserved names.
+    /// When two evidence values map to the same stripped key in any letter
+    /// case, the one whose prefix ranks first is written, as
+    /// [`request_precedence`] ranks them. A request names each field as the
+    /// winning key spells it, and the body a stored response is found by names
+    /// it in lowercase, because evidence keys ignore letter case. This realises
+    /// the
+    /// [processing rules](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
     ///
     /// The property list travels in the form body rather than the query string,
     /// which the service also accepts, because a body has no practical length
@@ -688,6 +692,9 @@ impl CloudRequestEngine {
             .evidence()
             .entries()
             .filter(|entry| is_sent(entry.key(), used))
+            .filter(|entry| {
+                !CONNECTION_EVIDENCE.contains(&entry.key()) || accepted.include(entry.key())
+            })
             .filter(|entry| from == FormEvidence::All || accepted.include(entry.key()))
             .collect();
 
@@ -703,7 +710,10 @@ impl CloudRequestEngine {
         // the last (highest-precedence) writer's name and value.
         let mut stripped: Vec<(String, String, String)> = Vec::new();
         for entry in &entries {
-            let (key, value) = (entry.key(), entry.value());
+            let key = entry.key();
+            let Some(value) = passed_on_value(key, entry.value()) else {
+                continue;
+            };
             let field = strip_prefix(key);
             // The engine writes the credential and the property list itself, and
             // the service advertises `query.values` as accepted evidence, so
@@ -1085,6 +1095,20 @@ fn is_web_request_key(key: &str) -> bool {
 /// `.`.
 const NEVER_SENT: [&str; 3] = ["header.cookie", "request-query", "request-path"];
 
+/// A header a request leaves out, matched as the whole key. The
+/// `request-method` sent is `server.request-method`.
+const REQUEST_METHOD_HEADER: &str = "header.request-method";
+
+/// Evidence of how the request reached this server, which a request to the
+/// service leaves out unless the service lists the key. Matched as the whole
+/// key.
+const CONNECTION_EVIDENCE: [&str; 4] = [
+    "server.request-scheme",
+    "header.forwarded",
+    "header.x-origin-proto",
+    "header.x-forwarded-proto",
+];
+
 /// The evidence a request leaves out unless an element in the pipeline
 /// accepts that exact key, matched as the whole key or after a `.`. The
 /// service needs it to create a 51Did from a hashed email.
@@ -1101,9 +1125,11 @@ fn is_named(key: &str, names: &[&str]) -> bool {
 
 /// Whether a request carries the evidence under `key`, in a pipeline whose
 /// elements accept the keys `used` includes, by the
-/// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
+/// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
 ///
-/// They leave out the web request, the keys in [`NEVER_SENT`], the keys in
+/// They leave out the web request, the keys in [`NEVER_SENT`] and
+/// [`EVIDENCE_NEVER_PASSED_ON`], [`REQUEST_METHOD_HEADER`], the headers
+/// [`passed_on_value`] gives no value for, the keys in
 /// [`SENT_IF_ACCEPTED`] that no element accepts, the cookies whose names do
 /// not start `51D_`, and the parameters whose names do not start `51D_` and
 /// that no element accepts, apart from the sealed Human Confidence result and
@@ -1114,7 +1140,12 @@ fn is_named(key: &str, names: &[&str]) -> bool {
 /// another case is lowered first.
 fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
     let key = key.to_lowercase();
-    if is_web_request_key(&key) || is_named(&key, &NEVER_SENT) {
+    if is_web_request_key(&key)
+        || key == REQUEST_METHOD_HEADER
+        || EVIDENCE_NEVER_PASSED_ON.contains(&key.as_str())
+        || passed_on_value(&key, "").is_none()
+        || is_named(&key, &NEVER_SENT)
+    {
         return false;
     }
     if is_named(&key, &SENT_IF_ACCEPTED) && !used.include(&key) {
@@ -3151,7 +3182,8 @@ mod tests {
     /// evidence would never hold.
     #[test]
     fn what_a_request_leaves_out_matches_in_any_letter_case() {
-        let used = EvidenceKeyFilterWhitelist::new(["query.id.email", "query.tac"]);
+        let used =
+            EvidenceKeyFilterWhitelist::new(["query.id.email", "query.tac", "query.signature"]);
         for key in [
             "Header.COOKIE",
             "Cookie.Session",
@@ -3161,6 +3193,10 @@ mod tests {
             "ID.Salt",
             "Query.Password",
             "Server.HTTP-Request",
+            "Query.Signature",
+            "Header.Request-METHOD",
+            "Header.AUTHORIZATION",
+            "Header.Proxy-Authorization",
         ] {
             assert!(!is_sent(key, &used), "{key} is left out");
         }
