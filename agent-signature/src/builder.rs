@@ -201,13 +201,18 @@ impl AgentSignatureElementBuilder {
 
     /// Add the address of a registry of agent cards. More than one may be
     /// added. Each must be HTTPS with no user information, or building the
-    /// element fails. The registries are read once for the life of the
-    /// element, so a registry or card that cannot be fetched then, for any
-    /// reason, is not tried again until the element is built again. Only the
-    /// card properties are affected.
+    /// element fails. An address that was added before is left out.
+    ///
+    /// A registry, and each card it lists, is kept for one hour from the end
+    /// of its own fetch. The next signature that names a key directory or a
+    /// `jwks_uri` then starts a new read in the background. Until that read has
+    /// a card, the one from the read before is used in its own hour. A
+    /// registry or card that cannot be fetched is tried again at the next read.
+    /// Where two registries have a card for the same keys, the first one added
+    /// counts, once it has its card. Only the card properties are affected.
     pub fn set_registry(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
-        if !url.is_empty() {
+        if !url.is_empty() && !self.registries.contains(&url) {
             self.registries.push(url);
         }
         self
@@ -344,9 +349,19 @@ impl AgentSignatureElementBuilder {
                  information."
             )));
         }
-        let client = match self.http_client {
-            Some(client) => client,
-            None => default_client(self.no_client_message)?,
+        // The built-in client for the registries is another one, so their host
+        // name lookups take none of the places of those for key directories.
+        let (client, registry_client) = match self.http_client {
+            Some(client) => (Arc::clone(&client), client),
+            None => {
+                let client = default_client(self.no_client_message)?;
+                let registry_client = if self.registries.is_empty() {
+                    Arc::clone(&client)
+                } else {
+                    default_client(self.no_client_message)?
+                };
+                (client, registry_client)
+            }
         };
         let fetcher = Fetcher::new(client, self.max_response_bytes);
         let fetcher = Arc::new(fetcher.with_timer(Arc::clone(&self.timer)));
@@ -367,7 +382,11 @@ impl AgentSignatureElementBuilder {
             registries: self.registries,
             reachability_check_url: self.reachability_check_url,
         };
-        Ok(AgentSignatureElement::new(settings, fetcher))
+        Ok(AgentSignatureElement::new(
+            settings,
+            fetcher,
+            registry_client,
+        ))
     }
 }
 

@@ -38,12 +38,11 @@ use serde_json::Value;
 
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
-use crate::element::{
-    load_cards, remember_once, LoggedKeys, MAXIMUM_LOGGED_KEYS, WARNINGS_RESET_MINUTES,
-};
+use crate::element::{remember_once, LoggedKeys, MAXIMUM_LOGGED_KEYS, WARNINGS_RESET_MINUTES};
 use crate::fetcher::{loggable, Fetcher};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::KeyDirectory;
+use crate::registries::RegistrySet;
 use crate::signature_agent::SignatureAgentEntry;
 use crate::signature_base::{build_signature_base, ComponentResolver};
 use crate::signature_input::SignatureCandidate;
@@ -1088,11 +1087,12 @@ fn a_registry_card_is_warned_of_up_to_a_limit_of_its_own() {
     assert_eq!(listed("https://a0.test/"), Debug);
 }
 
-/// Answers a registry with `lines`, reads a card on a host named `read`, and
-/// fails every other as `Failing` does, after the time left for one named
-/// `late`.
+/// Answers a registry with `lines`, reads a card on a host named `read`, does
+/// not return for one named `stuck`, and fails every other as `Failing` does.
 struct Registry {
-    lines: &'static str,
+    lines: String,
+    /// Set once a host named `stuck` was asked.
+    stuck: AtomicBool,
 }
 
 impl HttpClient for Registry {
@@ -1103,12 +1103,18 @@ impl HttpClient for Registry {
 
     fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
         let body = if request.accept == REGISTRY_MEDIA_TYPE {
-            self.lines.to_owned()
+            self.lines.clone()
         } else if request.url.contains("//read") {
-            format!("{{\"client_id\":\"{}\"}}", request.url)
+            format!(
+                "{{\"client_id\":\"{}\",\"jwks_uri\":\"https://keys.test/\"}}",
+                request.url
+            )
         } else {
-            if request.url.contains("//late") {
-                std::thread::sleep(request.timeout);
+            if request.url.contains("//stuck") {
+                self.stuck.store(true, Ordering::SeqCst);
+            }
+            while request.url.contains("//stuck") {
+                std::thread::park();
             }
             return Failing.get_or_failure(request);
         };
@@ -1121,49 +1127,158 @@ impl HttpClient for Registry {
     }
 }
 
+/// What is logged as the registry at `url` is read, by any thread, on lines
+/// that hold `part`, and whether a host named `stuck` was asked.
+fn registry_messages(
+    url: &str,
+    lines: &str,
+    timeout: Duration,
+    part: &str,
+) -> (Vec<(log::Level, String)>, bool) {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let client = Arc::new(Registry {
+        lines: lines.to_owned(),
+        stuck: AtomicBool::new(false),
+    });
+    let stopping = Arc::new(AtomicBool::new(false));
+    let fetcher = Fetcher::new(client.clone(), 1024);
+    let set = Arc::new(RegistrySet::new(
+        fetcher.for_registries(client.clone(), Arc::clone(&stopping)),
+        &[url.to_owned()],
+        timeout,
+        stopping,
+    ));
+    set.start_due();
+    // The read holds the set until it ends.
+    let end = Instant::now() + Duration::from_secs(60);
+    while Arc::strong_count(&set) > 1 {
+        assert!(Instant::now() < end, "the read did not end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let messages = MESSAGES.lock().unwrap();
+    let messages = messages
+        .iter()
+        .filter(|(_, _, message)| message.contains(part))
+        .map(|(_, level, message)| (*level, message.clone()))
+        .collect();
+    (messages, client.stuck.load(Ordering::SeqCst))
+}
+
 /// The read of a registry ends with a warning of how many cards could not be
 /// read. The lines are a comment, a blank line, an address the checks refuse
-/// as text, a card that is read, one whose name is refused, one whose lookup
-/// could not start, one that fails as the time runs out, and one left then.
+/// as text, a card that is read, one for the same keys, one whose name is
+/// refused, one whose lookup could not start, one that fails, and one that is
+/// listed twice.
 #[test]
 fn a_registry_read_ends_with_the_number_of_cards_not_read() {
     use log::Level::{Debug, Warn};
-    let url = "https://registry.test/it's";
-    let levels_and_last = |lines, timeout| {
-        let fetcher = Fetcher::new(Arc::new(Registry { lines }), 1024);
-        let mut messages = logged(|| {
-            load_cards(&fetcher, &[url.to_owned()], timeout);
-        });
-        let levels: Vec<_> = messages.iter().map(|(level, _)| *level).collect();
-        (levels, messages.pop().map(|(_, message)| message))
-    };
-    let lines = "# cards\n\nhttps://10.0.0.1/\nhttps://read.test/\nhttps://refused.test/\n\
-                 https://busy.test/\nhttps://late.test/\nhttps://left.test/\n";
-    let (levels, last) = levels_and_last(lines, Duration::from_secs(2));
-    assert_eq!(levels, [Debug, Debug, Warn, Warn], "{last:?}");
+    let lines = "# cards\n\nhttps://10.0.0.1/\nhttps://read1.counted.test/\n\
+                 https://read2.counted.test/\nhttps://refused.counted.test/\n\
+                 https://busy.counted.test/\nhttps://fails.counted.test/\n\
+                 https://fails.counted.test/\n";
+    let url = "https://registry.counted.test/it's";
+    let (messages, _) = registry_messages(url, lines, Duration::from_secs(60), "counted.test");
+    let levels: Vec<_> = messages.iter().map(|(level, _)| *level).collect();
+    assert_eq!(levels, [Debug, Debug, Debug, Warn, Warn], "{messages:?}");
     assert_eq!(
-        last.unwrap(),
-        r"4 of the 5 agent cards in the registry at 'https://registry.test/it\x27s' could not be read."
+        messages[0].1,
+        "The agent card at 'https://read2.counted.test/' is ignored, because the agent card at \
+         'https://read1.counted.test/' names the same keys and was read first."
     );
-    let lines = "# cards\n\nhttps://10.0.0.1/\nhttps://read.test/\n";
-    let (levels, last) = levels_and_last(lines, Duration::from_secs(60));
-    assert!(levels.is_empty(), "{last:?}");
+    assert_eq!(
+        messages[4].1,
+        r"3 of the 5 agent cards in the registry at 'https://registry.counted.test/it\x27s' could not be read."
+    );
+    let lines = "# cards\n\nhttps://10.0.0.1/\nhttps://read.good.test/\n";
+    let url = "https://registry.good.test/";
+    let (messages, _) = registry_messages(url, lines, Duration::from_secs(60), "good.test");
+    assert!(messages.is_empty(), "{messages:?}");
 }
 
-/// A registry left when the fetch timeout runs out is a warning.
+/// A read that ends where the client does not return says so, and counts the
+/// cards that are left. On a busy machine the time limit can pass before the
+/// client is asked, so a read where it was not is made again.
 #[test]
-fn a_registry_left_unread_is_a_warning() {
-    let lines = "https://late.test/\n";
-    let fetcher = Fetcher::new(Arc::new(Registry { lines }), 1024);
-    let registries = ["https://one.test/", "https://two.test/"].map(str::to_owned);
-    let messages = logged(|| {
-        load_cards(&fetcher, &registries, Duration::from_secs(1));
+fn a_registry_read_that_ends_early_is_a_warning() {
+    let end = Instant::now() + Duration::from_secs(60);
+    let (url, messages) = (0..)
+        .find_map(|read| {
+            assert!(Instant::now() < end, "the client was never asked");
+            let part = format!("early{read}.test");
+            let lines = format!("https://stuck.{part}/\nhttps://read.{part}/\n");
+            let url = format!("https://registry.{part}/");
+            let (messages, stuck) =
+                registry_messages(&url, &lines, Duration::from_millis(50), &part);
+            stuck.then_some((url, messages))
+        })
+        .unwrap();
+    assert_eq!(
+        messages,
+        [
+            (
+                log::Level::Warn,
+                format!(
+                    "The read of the registry at '{url}' ended early because an earlier fetch \
+                     was still running."
+                )
+            ),
+            (
+                log::Level::Warn,
+                format!("2 of the 2 agent cards in the registry at '{url}' could not be read.")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_registry_added_twice_is_read_once() {
+    let element = AgentSignatureElement::builder()
+        .set_http_client(Arc::new(Failing))
+        .set_registry("https://one.test/")
+        .set_registry("https://two.test/")
+        .set_registry("https://one.test/")
+        .build()
+        .unwrap();
+    assert_eq!(
+        element.registries(),
+        ["https://one.test/", "https://two.test/"]
+    );
+}
+
+/// Only a signature that names an address a card could match starts a read.
+/// The last names a key directory, so the ones before it are shown to have
+/// come as far.
+#[test]
+fn only_a_signature_a_card_could_match_starts_a_read() {
+    const REGISTRY: &str = "https://registry.trigger.test/cards";
+    let client = Arc::new(Scripted {
+        documents: HashMap::new(),
+        failures: Mutex::default(),
+        calls: Mutex::default(),
     });
-    let (level, message) = messages.last().unwrap();
-    assert_eq!(*level, log::Level::Warn, "{message}");
-    let expected = "'https://two.test/' could not be read because the fetch timeout ran out \
-                    before it was read.";
-    assert!(message.contains(expected), "{message}");
+    let harness = Harness::new(|builder| {
+        builder
+            .set_http_client(client.clone())
+            .set_registry(REGISTRY)
+    });
+    let agents = [
+        "https://card.test/card\";type=\"cimd",
+        "data:application/http-message-signatures-directory+json,{}",
+    ];
+    for agent in agents {
+        process_unsigned(&harness.pipeline, agent, "k");
+    }
+    // Made too long ago, and it has expired.
+    harness.process(SIGNED_AT - 86400, 60);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(client.calls(REGISTRY), 0);
+    process_unsigned(&harness.pipeline, "https://trigger.test", "k");
+    let end = Instant::now() + Duration::from_secs(60);
+    while client.calls(REGISTRY) == 0 {
+        assert!(Instant::now() < end, "the registry was not read");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// A cache whose fetches use `client`.
@@ -1603,10 +1718,9 @@ impl HttpClient for Scripted {
 }
 
 /// A registry, or a card it lists, whose host name lookup could not start is
-/// not read again, because the registries are read once for the life of the
-/// element. The signature is verified either way.
+/// not read again in the same hour. The signature is verified either way.
 #[test]
-fn a_registry_or_card_whose_lookup_could_not_start_is_not_read_again() {
+fn a_registry_or_card_whose_lookup_could_not_start_waits_for_the_next_read() {
     const REGISTRY: &str = "https://registry.test/cards";
     const CARD: &str = "https://signature-agent.test/card";
     let public = Ed25519KeyPair::from_seed_unchecked(&ED25519_SEED).unwrap();
@@ -1663,6 +1777,9 @@ fn a_registry_or_card_whose_lookup_could_not_start_is_not_read_again() {
         }
         assert_eq!(client.calls(REGISTRY), registry_calls, "{fails}");
         assert_eq!(client.calls(CARD), card_calls, "{fails}");
+        harness.running.fetch_add(60 * 60, Ordering::SeqCst);
+        let data = harness.data(SIGNED_AT, 3600);
+        assert_eq!(data.agent_signature_name().value().unwrap(), "Test Agent");
     }
 }
 

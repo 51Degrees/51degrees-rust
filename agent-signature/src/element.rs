@@ -23,10 +23,10 @@
 //! The agent signature element.
 
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -47,10 +47,12 @@ use crate::builder::{AgentSignatureElementBuilder, Settings};
 use crate::cache::{CacheTimes, DirectoryCache, Lookup};
 use crate::constants::*;
 use crate::data::{AgentSignatureData, AgentSignatureValues, PROPERTY_NAMES};
-use crate::fetcher::{log_registry_failure, loggable, Fetcher};
+use crate::fetcher::{loggable, Fetcher};
+use crate::http::HttpClient;
 use crate::keys::{AgentCard, EARLIEST_UNIX_SECONDS, LATEST_UNIX_SECONDS};
 use crate::messages::*;
-use crate::pending::{lock, Pending};
+use crate::pending::lock;
+use crate::registries::RegistrySet;
 use crate::scheme::{given_scheme, request_scheme, GATEWAY_KEYS};
 use crate::signature_agent::{parse_signature_agents, SignatureAgentEntry};
 use crate::signature_base::{
@@ -84,10 +86,7 @@ const EVIDENCE_ORDER: i32 = 100;
 const NANOSECONDS_PER_SECOND: i128 = 1_000_000_000;
 
 /// The name the background threads carry.
-const BACKGROUND_THREAD_NAME: &str = "fiftyone-agent-signature";
-
-/// The agent cards from the configured registries, keyed by `jwks_uri`.
-type CardsByKeyUrl = Arc<HashMap<String, AgentCard>>;
+pub(crate) const BACKGROUND_THREAD_NAME: &str = "fiftyone-agent-signature";
 
 /// Where one request's signature arrived, and so where every other part of
 /// the request is read from.
@@ -161,11 +160,11 @@ static QUERY_SOURCE: Source = Source {
 /// budget. Where the fetch has not finished by then the request reports
 /// Timeout, and the fetch carries on so that a later request finds the keys.
 ///
-/// The registries of agent cards are read once for the life of the element.
-/// A registry or card that cannot be fetched at that read, for any reason, is
-/// not tried again until the element is built again. That includes one whose
-/// host name lookup could not start, where a key directory is tried again by
-/// the next request. Only the card properties are affected.
+/// A registry of agent cards, and each card it lists, is kept for one hour
+/// from the end of its own fetch. The next signature that a card could match
+/// then starts a new read, and nothing is fetched while none arrives. A
+/// registry or card that cannot be fetched, for any reason, is tried again at
+/// the next read. Only the card properties are affected.
 ///
 /// Build one with [`AgentSignatureElement::builder`].
 pub struct AgentSignatureElement {
@@ -176,7 +175,7 @@ pub struct AgentSignatureElement {
     cache: DirectoryCache,
     absent: Arc<AgentSignatureValues>,
     forwarded_not_trusted: Arc<AgentSignatureValues>,
-    cards: OnceLock<Arc<Pending<CardsByKeyUrl>>>,
+    registries: Arc<RegistrySet>,
     shared_secret_keys_logged: Mutex<LoggedKeys>,
     pending_directories_logged: Mutex<LoggedKeys>,
     disposing: Arc<AtomicBool>,
@@ -264,7 +263,18 @@ impl AgentSignatureElement {
         self.fetcher.max_response_bytes()
     }
 
-    pub(crate) fn new(settings: Settings, fetcher: Arc<Fetcher>) -> Self {
+    pub(crate) fn new(
+        settings: Settings,
+        fetcher: Arc<Fetcher>,
+        registry_client: Arc<dyn HttpClient>,
+    ) -> Self {
+        let disposing = Arc::new(AtomicBool::new(false));
+        let registries = RegistrySet::new(
+            fetcher.for_registries(registry_client, Arc::clone(&disposing)),
+            &settings.registries,
+            settings.fetch_timeout,
+            Arc::clone(&disposing),
+        );
         let times = CacheTimes {
             lifetime: to_time_delta(settings.cache_lifetime),
             negative_lifetime: to_time_delta(settings.negative_cache_lifetime),
@@ -295,10 +305,10 @@ impl AgentSignatureElement {
                 REASON_FORWARDED_NOT_TRUSTED,
                 NO_VALUE_DETAIL_FORWARDED,
             )),
-            cards: OnceLock::new(),
+            registries: Arc::new(registries),
             shared_secret_keys_logged: Mutex::default(),
             pending_directories_logged: Mutex::default(),
-            disposing: Arc::new(AtomicBool::new(false)),
+            disposing,
             settings,
         };
         element.start_reachability_check();
@@ -578,6 +588,11 @@ impl AgentSignatureElement {
             return outcome.fail(STATUS_UNVERIFIED, REASON_NO_AGENT, NO_VALUE_DETAIL_NO_AGENT);
         };
         outcome.agent = Some(agent.value.clone());
+        // Only a card that a registry lists can match the address, and the
+        // card of a cimd member is kept with its keys.
+        if agent.key_url.is_some() && agent.agent_type != AGENT_TYPE_CIMD {
+            self.registries.start_due();
+        }
         // A key set carried in the header is chosen by whoever sent the
         // request, so a signature that checks out against it shows only that
         // the sender holds the matching private key.
@@ -705,53 +720,10 @@ impl AgentSignatureElement {
         let Some(key_url) = outcome.card_key_url.take() else {
             return outcome;
         };
-        if let Some(cards) = self.registry_cards(wait_end) {
-            if let Some(card) = cards.get(&key_url) {
-                apply_card(&mut outcome, card);
-            }
+        if let Some(card) = self.registries.card(&key_url, wait_end) {
+            apply_card(&mut outcome, &card);
         }
         outcome
-    }
-
-    /// The cards from the configured registries. The registries are read
-    /// once, on a thread of its own, the first time a request needs them. A
-    /// request that arrives before the read finishes waits for it until
-    /// `wait_end`, the end of its wait budget, and then gets no card, because
-    /// a card never changes whether a signature is valid.
-    fn registry_cards(&self, wait_end: Instant) -> Option<CardsByKeyUrl> {
-        if self.settings.registries.is_empty() {
-            return None;
-        }
-        let pending = self.cards.get_or_init(|| {
-            let pending = Arc::new(Pending::default());
-            let target = Arc::clone(&pending);
-            let fetcher = Arc::clone(&self.fetcher);
-            let registries = self.settings.registries.clone();
-            let fetch_timeout = self.settings.fetch_timeout;
-            let spawned = thread::Builder::new()
-                .name(BACKGROUND_THREAD_NAME.to_owned())
-                .spawn(move || {
-                    let loaded = catch_unwind(AssertUnwindSafe(|| {
-                        load_cards(&fetcher, &registries, fetch_timeout)
-                    }));
-                    // Completed before it is logged, so a logger that panics
-                    // does not leave it pending.
-                    let completed = loaded.is_ok();
-                    target.complete(Arc::new(loaded.unwrap_or_default()));
-                    if !completed {
-                        log_registry_failure(&registries.join(", "), "the read did not complete");
-                    }
-                });
-            if let Err(error) = spawned {
-                log_registry_failure(
-                    &self.settings.registries.join(", "),
-                    &format!("the read could not be started: {error}"),
-                );
-                pending.complete(Arc::new(HashMap::new()));
-            }
-            pending
-        });
-        pending.wait(wait_end.saturating_duration_since(Instant::now()))
     }
 
     /// A shared secret arriving from an agent points at a misconfigured
@@ -817,7 +789,8 @@ impl AgentSignatureElement {
 impl Drop for AgentSignatureElement {
     fn drop(&mut self) {
         // Read by the reachability check, which would otherwise report an
-        // ordinary shutdown as a deployment that cannot reach the keys.
+        // ordinary shutdown as a deployment that cannot reach the keys, and by
+        // the reads of the registries, which end.
         self.disposing.store(true, Ordering::SeqCst);
     }
 }
@@ -984,48 +957,6 @@ fn apply_card(outcome: &mut Outcome, card: &AgentCard) {
     if outcome.purpose.as_deref().is_none_or(str::is_empty) {
         outcome.purpose = card.purpose.clone();
     }
-}
-
-/// Read every configured registry and the cards it lists, one after another,
-/// all within one fetch timeout. A warning after each registry says how many of
-/// its cards could not be read, those left when the timeout ran out included.
-pub(crate) fn load_cards(
-    fetcher: &Fetcher,
-    registries: &[String],
-    fetch_timeout: Duration,
-) -> HashMap<String, AgentCard> {
-    let deadline = deadline_after(fetch_timeout);
-    let mut cards = HashMap::new();
-    for registry in registries {
-        if Instant::now() >= deadline {
-            log_registry_failure(registry, "the fetch timeout ran out before it was read");
-            continue;
-        }
-        let listed = fetcher.fetch_registry(registry, deadline);
-        let mut unread = 0;
-        for card_url in &listed {
-            let card = if Instant::now() < deadline {
-                fetcher.fetch_card(card_url, deadline)
-            } else {
-                None
-            };
-            let Some(card) = card else {
-                unread += 1;
-                continue;
-            };
-            if let Some(jwks_uri) = card.jwks_uri.clone().filter(|uri| !uri.is_empty()) {
-                cards.insert(jwks_uri, card);
-            }
-        }
-        if unread > 0 {
-            log::warn!(
-                "{unread} of the {} agent cards in the registry at '{}' could not be read.",
-                listed.len(),
-                loggable(registry)
-            );
-        }
-    }
-    cards
 }
 
 /// Whether the signature covers something that ties it to the request it
@@ -1321,7 +1252,7 @@ fn to_time_delta(duration: Duration) -> chrono::TimeDelta {
     chrono::TimeDelta::from_std(duration).unwrap_or(chrono::TimeDelta::MAX)
 }
 
-fn deadline_after(timeout: Duration) -> Instant {
+pub(crate) fn deadline_after(timeout: Duration) -> Instant {
     let now = Instant::now();
     now.checked_add(timeout).unwrap_or(now)
 }

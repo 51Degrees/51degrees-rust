@@ -24,6 +24,7 @@
 //! address before it is fetched and every response before it is used.
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -130,6 +131,9 @@ pub(crate) struct Fetcher {
     /// The request the documents are fetched for, absent where the address is
     /// one the element was configured with or a registry lists.
     request: Option<RequestText>,
+    /// Set once the element is gone, for the registries and their cards, whose
+    /// failures are then at debug level.
+    stopping: Option<Arc<AtomicBool>>,
 }
 
 impl Fetcher {
@@ -146,6 +150,7 @@ impl Fetcher {
             card_failures_logged: Arc::default(),
             logs_failures: true,
             request: None,
+            stopping: None,
         }
     }
 
@@ -173,6 +178,21 @@ impl Fetcher {
             card_failures_logged: Arc::default(),
             logs_failures: false,
             request: None,
+            stopping: None,
+        }
+    }
+
+    /// The same fetcher for the registries and the cards they list, which are
+    /// fetched with `client`. Once `stopping` is set, no failure is a warning.
+    pub(crate) fn for_registries(
+        &self,
+        client: Arc<dyn HttpClient>,
+        stopping: Arc<AtomicBool>,
+    ) -> Self {
+        Fetcher {
+            client,
+            stopping: Some(stopping),
+            ..self.for_reachability_check()
         }
     }
 
@@ -189,6 +209,7 @@ impl Fetcher {
             card_failures_logged: Arc::clone(&self.card_failures_logged),
             logs_failures: self.logs_failures,
             request: Some(request),
+            stopping: self.stopping.clone(),
         }
     }
 
@@ -244,16 +265,45 @@ impl Fetcher {
     /// never stands for that of the same card named by a request.
     pub(crate) fn fetch_card(&self, url: &str, deadline: Instant) -> Option<AgentCard> {
         self.read_card(url, deadline)
-            .map_err(|failure| {
-                log::log!(
-                    self.failure_level(&self.card_failures_logged, url, AGENT_TYPE_CIMD, &failure),
-                    "The agent card at '{}' could not be read because {}. The signature status \
-                     is unaffected.",
-                    loggable(url),
-                    loggable(&failure.reason)
-                );
-            })
+            .map_err(|failure| self.log_card_failure(url, &failure))
             .ok()
+    }
+
+    /// Logs an agent card a registry lists that could not be read.
+    pub(crate) fn log_card_failure(&self, url: &str, failure: &HttpFailure) {
+        log::log!(
+            self.failure_level(&self.card_failures_logged, url, AGENT_TYPE_CIMD, failure),
+            "The agent card at '{}' could not be read because {}. The signature status is \
+             unaffected.",
+            loggable(url),
+            loggable(&failure.reason)
+        );
+    }
+
+    /// Logs a registry of agent cards that could not be read.
+    pub(crate) fn log_registry_failure(&self, url: &str, reason: &str) {
+        log::log!(
+            self.registry_level(),
+            "The agent card registry at '{url}' could not be read because {}. The signature \
+             status is unaffected.",
+            loggable(reason)
+        );
+    }
+
+    /// Whether the element whose registries this fetches is gone.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping
+            .as_ref()
+            .is_some_and(|stopping| stopping.load(Ordering::SeqCst))
+    }
+
+    /// The level of a line about a registry.
+    pub(crate) fn registry_level(&self) -> log::Level {
+        if self.is_stopping() {
+            log::Level::Debug
+        } else {
+            log::Level::Warn
+        }
     }
 
     /// Fetch an agent card, or give the reason it cannot be read.
@@ -280,18 +330,18 @@ impl Fetcher {
         let response = match self.send(url, REGISTRY_MEDIA_TYPE, deadline) {
             Ok(response) => response,
             Err(failure) => {
-                log_registry_failure(url, &failure.reason);
+                self.log_registry_failure(url, &failure.reason);
                 return Vec::new();
             }
         };
         if response.status != STATUS_OK {
-            log_registry_failure(url, &format!("the response status was {}", response.status));
+            self.log_registry_failure(url, &format!("the response status was {}", response.status));
             return Vec::new();
         }
         match self.read_body(&response) {
             Some(body) => parse_registry(&String::from_utf8_lossy(body)),
             None => {
-                log_registry_failure(url, "the registry was too long to read");
+                self.log_registry_failure(url, "the registry was too long to read");
                 Vec::new()
             }
         }
@@ -445,6 +495,9 @@ impl Fetcher {
         agent_type: &str,
         failure: &HttpFailure,
     ) -> log::Level {
+        if self.is_stopping() {
+            return log::Level::Debug;
+        }
         let level = failure.level();
         let key = document_key(url, agent_type);
         if level == log::Level::Warn && !remember_once(logged, &key, (self.timer)()) {
@@ -731,15 +784,6 @@ pub(crate) fn loggable(text: &str) -> String {
         cleaned.push_str(&written);
     }
     cleaned
-}
-
-/// Logs a registry of agent cards that could not be read.
-pub(crate) fn log_registry_failure(url: &str, reason: &str) {
-    log::warn!(
-        "The agent card registry at '{url}' could not be read because {}. The signature \
-         status is unaffected.",
-        loggable(reason)
-    );
 }
 
 #[cfg(test)]

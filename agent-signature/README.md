@@ -236,10 +236,17 @@ its own, so its entries use a copy of the request's evidence, and have
 element has replaced a value in it.
 
 Where registries of agent cards are configured, each must be HTTPS with no
-user information, and they are read once for the life of the element. A
-registry or card that cannot be fetched at that read, for any reason, is not
-tried again until the element is built again. That includes one whose host
-name lookup was refused at the limit. Only the card properties are affected.
+user information. A registry, and each card it lists, is kept for one hour from
+the end of its own fetch. The next signature that names a key directory or a
+`jwks_uri` then starts a new read in the background, and nothing is fetched
+while none arrives. Each fetch has a fetch timeout of its own, and the read goes
+on to the end of the list, unless a client hasn't returned a second after that
+time. Until the new read has a card, the one from the read before is used in its
+own hour. Where neither is there, the request waits within its wait budget and
+the first fetch timeout of the read. A registry or card that cannot be fetched,
+for any reason, is tried again at the next read. Each registry is read on its
+own, and where two have a card for the same keys, the first one set counts, once
+it has its card. Only the card properties are affected.
 
 ## Settings
 
