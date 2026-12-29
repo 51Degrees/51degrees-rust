@@ -116,6 +116,14 @@ impl HttpFailure {
         }
     }
 
+    /// The failure of a fetch that did not start.
+    pub(crate) fn not_started(reason: String) -> Self {
+        HttpFailure {
+            not_started: true,
+            ..reason.into()
+        }
+    }
+
     /// The level the failure is logged at. Only a fetch that was tried is a
     /// warning. One that was not can come with every request, so it is debug,
     /// as a fetch refused at its own limit is.

@@ -197,6 +197,7 @@ mod http;
 mod keys;
 mod messages;
 mod pending;
+mod registries;
 mod request_text;
 mod scheme;
 mod signature_agent;
