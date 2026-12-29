@@ -266,6 +266,7 @@ struct Harness {
     running: Arc<AtomicU64>,
     fetches: Arc<AtomicUsize>,
     available: Arc<AtomicBool>,
+    element: Arc<AgentSignatureElement>,
     pipeline: Arc<Pipeline>,
 }
 
@@ -315,9 +316,9 @@ impl Harness {
             .set_clock(move || {
                 DateTime::<Utc>::from_timestamp(clock.load(Ordering::SeqCst), 0).unwrap()
             });
-        let element = configure(builder).build().unwrap();
+        let element = Arc::new(configure(builder).build().unwrap());
         let pipeline = Pipeline::builder()
-            .add_element(Arc::new(element))
+            .add_element(Arc::clone(&element) as _)
             .build()
             .unwrap();
         Harness {
@@ -325,6 +326,7 @@ impl Harness {
             running,
             fetches,
             available,
+            element,
             pipeline,
         }
     }
@@ -574,7 +576,9 @@ fn each_stored_document_is_aged_on_the_clock_that_never_goes_back() {
         1,
     );
     let mut not_fetched_again = Vec::new();
-    // What is fetched, its lifetime, and the requests one fetch of it makes.
+    // What is fetched, the lifetime it is kept for, and the requests one fetch
+    // of it makes. A card a member of type cimd names is kept as a directory
+    // is, and not for the hour of a registry's cards.
     for (case, agent_type, body, cache_control, lasts, requests) in [
         ("a directory", AGENT_TYPE_JWKS_URI, KEYS, None, 60 * 60, 1),
         (
@@ -601,6 +605,14 @@ fn each_stored_document_is_aged_on_the_clock_that_never_goes_back() {
             60 * 60,
             2,
         ),
+        (
+            "a card kept for a day",
+            AGENT_TYPE_CIMD,
+            own_keys.as_str(),
+            None,
+            24 * 60 * 60,
+            1,
+        ),
     ] {
         let mut headers = vec![("Content-Type".to_owned(), "application/json".to_owned())];
         headers.extend(cache_control.map(|value| ("Cache-Control".to_owned(), value.to_owned())));
@@ -617,7 +629,7 @@ fn each_stored_document_is_aged_on_the_clock_that_never_goes_back() {
         let cache = {
             let fetcher = Fetcher::new(client.clone(), 1024).with_timer(timer(&running));
             let times = CacheTimes {
-                lifetime: TimeDelta::hours(1),
+                lifetime: TimeDelta::seconds(i64::try_from(lasts.max(60 * 60)).unwrap()),
                 negative_lifetime: TimeDelta::minutes(5),
                 fetch_timeout: Duration::from_secs(60),
             };
@@ -1248,7 +1260,8 @@ fn a_registry_added_twice_is_read_once() {
 
 /// Only a signature that names an address a card could match starts a read.
 /// The last names a key directory, so the ones before it are shown to have
-/// come as far.
+/// come as far. A read counts as started before the request goes on, so no
+/// time passes in this.
 #[test]
 fn only_a_signature_a_card_could_match_starts_a_read() {
     const REGISTRY: &str = "https://registry.trigger.test/cards";
@@ -1271,14 +1284,9 @@ fn only_a_signature_a_card_could_match_starts_a_read() {
     }
     // Made too long ago, and it has expired.
     harness.process(SIGNED_AT - 86400, 60);
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(client.calls(REGISTRY), 0);
+    assert!(!harness.element.has_started_a_read());
     process_unsigned(&harness.pipeline, "https://trigger.test", "k");
-    let end = Instant::now() + Duration::from_secs(60);
-    while client.calls(REGISTRY) == 0 {
-        assert!(Instant::now() < end, "the registry was not read");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    assert!(harness.element.has_started_a_read());
 }
 
 /// A cache whose fetches use `client`.

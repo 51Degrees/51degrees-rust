@@ -149,6 +149,14 @@ impl RegistrySet {
         }
     }
 
+    /// Whether a read of any registry was ever started.
+    #[cfg(test)]
+    pub(crate) fn has_started(&self) -> bool {
+        lock(&self.states)
+            .iter()
+            .any(|state| state.fetched.is_some())
+    }
+
     /// The card for the keys at `key_url`, from the first registry that has
     /// one in its hour. Where none has, and a read runs, the request waits for
     /// the card until `wait_end`, the end of its wait budget, and only in the

@@ -226,6 +226,12 @@ impl AgentSignatureElement {
         self.settings.max_lifetime
     }
 
+    /// Whether a read of any registry was ever started.
+    #[cfg(test)]
+    pub(crate) fn has_started_a_read(&self) -> bool {
+        self.registries.has_started()
+    }
+
     /// The addresses of the registries of agent cards.
     pub fn registries(&self) -> &[String] {
         &self.settings.registries
