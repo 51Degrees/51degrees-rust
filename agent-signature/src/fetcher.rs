@@ -756,7 +756,6 @@ mod tests {
             "https://192.0.0.9/keys",
             "https://[2001:3::1]/keys",
             "https://[64:ff9b::808:808]/keys",
-            "https://[fec0::1]/keys",
         ] {
             assert!(is_safe_url(url), "{url}");
         }
@@ -773,6 +772,8 @@ mod tests {
             "https://100.64.0.1/keys",
             "https://0.0.0.0/keys",
             "https://[::1]/keys",
+            "https://[fec0::1]/keys",
+            "https://[feff::1]/keys",
             "https://[::]/keys",
             "https://[fe80::1]/keys",
             "https://[fd00::1]/keys",
