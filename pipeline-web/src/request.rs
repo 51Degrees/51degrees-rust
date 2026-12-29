@@ -89,6 +89,12 @@ pub trait RequestData {
     /// either as one pair for each line or as a single joined value.
     /// [`build_evidence`] makes the pairs of one name, ignoring case, into
     /// one value of every line in order.
+    ///
+    /// The `host` is the authority of the request target without its user
+    /// part where the target has one, and the Host header otherwise. A target
+    /// that starts with `http:` or `https:` and names no host gives no `host`.
+    /// The implementation chooses it, as only the implementation sees the
+    /// target.
     fn headers(&self) -> Vec<(String, String)>;
 
     /// The request cookies as `(name, value)` pairs. Empty if there are none.

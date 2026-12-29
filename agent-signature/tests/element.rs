@@ -512,6 +512,11 @@ fn an_empty_signature_header_line_is_malformed() {
         signature_input,
         ..signed.clone()
     };
+    let agent = one.signature_agent.clone().unwrap();
+    let with_agent = |agent: String| Signed {
+        signature_agent: Some(agent),
+        ..one.clone()
+    };
     let cases = [
         ("first", with_signature(&one, first(&one.signature))),
         (
@@ -525,6 +530,12 @@ fn an_empty_signature_header_line_is_malformed() {
             with_input(&two, middle(&other.signature_input, &one.signature_input)),
         ),
         ("last input", with_input(&one, last(&one.signature_input))),
+        ("first agent", with_agent(first(&agent))),
+        (
+            "middle agent",
+            with_agent(middle("other=\"https://other.test\"", &agent)),
+        ),
+        ("last agent", with_agent(last(&agent))),
     ];
     let malformed = (STATUS_INVALID.to_owned(), REASON_MALFORMED.to_owned());
     let expected: Vec<_> = cases

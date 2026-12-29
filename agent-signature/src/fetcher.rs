@@ -479,9 +479,8 @@ impl Fetcher {
     }
 
     /// The entry for a fetch that failed, which is remembered for the
-    /// negative cache lifetime. One whose host name lookup could not start is
-    /// dated the earliest time there is, as the cache dates a fetch that
-    /// could not start, so the next request tries again.
+    /// negative cache lifetime. One whose host name lookup could not start
+    /// has no date, so the next request tries again.
     pub(crate) fn failed(
         &self,
         url: &str,
