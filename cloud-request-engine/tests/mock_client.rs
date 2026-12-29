@@ -887,6 +887,62 @@ fn evidence_the_service_does_not_list_does_not_change_the_cache_key() {
     assert!(cloud.cache_hit(), "the second request is a cache hit");
 }
 
+/// Which values are part of the cache key, as the number of requests that
+/// three requests with two values send.
+#[test]
+fn the_cache_key_goes_by_the_names_of_the_evidence_keys() {
+    for (key, expected) in [
+        ("query.kept", 2),
+        ("header.kept", 2),
+        ("Header.KEPT", 2),
+        ("server.kept", 2),
+        ("own.kept", 2),
+        ("kept", 2),
+        ("header.dotted.name", 2),
+        ("header.51D_x", 2),
+        ("server.51d_x", 2),
+        ("header.other", 1),
+        ("header.x51D_x", 1),
+        ("cookie.kept", 1),
+        ("query.request-path", 1),
+        ("header.values", 1),
+    ] {
+        let client = Arc::new(FakeClient::default());
+        client.set_evidence_keys(FakeClient::ok(
+            r#"["header.user-agent","query.kept","query.dotted.name","server.request-path"]"#,
+        ));
+        client.set_data(FakeClient::ok(r#"{"device":{"ismobile":true}}"#));
+        let engine = CloudRequestEngine::builder()
+            .resource_key("test-resource-key")
+            .endpoint("https://cloud.example.test/api/v4/")
+            .http_client(client.clone())
+            .cache(Arc::new(RecordingCache::default()))
+            .build()
+            .unwrap();
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(engine))
+            .build()
+            .unwrap();
+        for value in ["first", "second", "first"] {
+            let mut data = pipeline.create_flow_data_with(
+                Evidence::builder()
+                    .add("header.user-agent", "UA")
+                    .add(key, value)
+                    .build(),
+            );
+            data.process().unwrap();
+        }
+        let sent = client
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == HttpMethod::Post)
+            .count();
+        assert_eq!(sent, expected, "{key}");
+    }
+}
+
 /// Evidence keys ignore letter case, so a stored response is found by the
 /// same evidence however its keys are spelled, although each request sends
 /// the names as its keys spell them.
