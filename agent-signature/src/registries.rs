@@ -36,7 +36,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::element::{deadline_after, BACKGROUND_THREAD_NAME};
-use crate::fetcher::{loggable, Fetcher};
+use crate::fetcher::{loggable_address, Fetcher};
 use crate::http::HttpFailure;
 use crate::keys::AgentCard;
 use crate::pending::{lock, Pending, Place};
@@ -144,7 +144,7 @@ impl RegistrySet {
         for (index, error) in not_started {
             log::debug!(
                 "The read of the registry at '{}' could not be started: {error}.",
-                loggable(&self.all[index].url)
+                loggable_address(&self.all[index].url)
             );
         }
     }
@@ -256,7 +256,7 @@ impl RegistrySet {
         if let Some(reason) = ended.filter(|_| !self.fetcher.is_stopping()) {
             log::warn!(
                 "The read of the registry at '{}' ended early because {reason}.",
-                loggable(url)
+                loggable_address(url)
             );
         }
         if unread > 0 {
@@ -264,7 +264,7 @@ impl RegistrySet {
                 self.fetcher.registry_level(),
                 "{unread} of the {} agent cards in the registry at '{}' could not be read.",
                 listed.len(),
-                loggable(url)
+                loggable_address(url)
             );
         }
     }
@@ -346,8 +346,8 @@ impl RegistrySet {
             Some(first) => log::debug!(
                 "The agent card at '{}' is ignored, because the agent card at '{}' names the \
                  same keys and was read first.",
-                loggable(&card.client_id),
-                loggable(&first.client_id)
+                loggable_address(&card.client_id),
+                loggable_address(&first.client_id)
             ),
         }
     }

@@ -1100,7 +1100,9 @@ fn a_registry_card_is_warned_of_up_to_a_limit_of_its_own() {
 }
 
 /// Answers a registry with `lines`, reads a card on a host named `read`, does
-/// not return for one named `stuck`, and fails every other as `Failing` does.
+/// not return for one named `stuck`, gives the address in its reason for one
+/// named `named`, as reqwest does for one named `reqwest`, and the query alone
+/// for one named `query`, and fails every other as `Failing` does.
 struct Registry {
     lines: String,
     /// Set once a host named `stuck` was asked.
@@ -1114,6 +1116,16 @@ impl HttpClient for Registry {
     }
 
     fn get_or_failure(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, HttpFailure> {
+        let parsed = url::Url::parse(request.url).unwrap();
+        let named = match parsed.host_str().and_then(|host| host.split('.').next()) {
+            Some("named") => Some(format!("no answer from {parsed}")),
+            Some("reqwest") => Some(format!("no answer for url ({parsed}): no route")),
+            Some("query") => parsed.query().map(|query| format!("no answer to {query}")),
+            _ => None,
+        };
+        if let Some(reason) = named {
+            return Err(reason.into());
+        }
         let body = if request.accept == REGISTRY_MEDIA_TYPE {
             self.lines.clone()
         } else if request.url.contains("//read") {
@@ -1206,6 +1218,140 @@ fn a_registry_read_ends_with_the_number_of_cards_not_read() {
     let url = "https://registry.good.test/";
     let (messages, _) = registry_messages(url, lines, Duration::from_secs(60), "good.test");
     assert!(messages.is_empty(), "{messages:?}");
+}
+
+/// Each line about a registry or a card gives its address without the query and
+/// the fragment, however the client writes it in its reason. The whole address
+/// is what is counted, so two cards that differ only in the query are each
+/// warned of.
+#[test]
+fn the_lines_of_a_registry_give_addresses_without_the_query() {
+    use log::Level::{Debug, Warn};
+    let lines = "https://fails.shown.test/card?part=1\nhttps://fails.shown.test/card?part=2\n\
+                 HTTPS://named.shown.test/a card?part=1\nhttps://reqwest.shown.test?part=1\n\
+                 https://query.shown.test/card?part=1\nhttps://refused.shown.test/card?part=1\n\
+                 https://read1.shown.test/card?part=1\nhttps://read2.shown.test/card?part=2\n";
+    let url = "https://registry.shown.test/list?part=1#part=2";
+    let (messages, _) = registry_messages(url, lines, Duration::from_secs(60), "shown.test");
+    let card = |level, address: &str, reason: &str| {
+        let text = format!(
+            "The agent card at '{address}' could not be read because {reason}. The signature \
+             status is unaffected."
+        );
+        (level, text)
+    };
+    assert_eq!(
+        messages,
+        [
+            card(Warn, "https://fails.shown.test/card", "failed"),
+            card(Warn, "https://fails.shown.test/card", "failed"),
+            card(
+                Warn,
+                "https://named.shown.test/a%20card",
+                "the HTTP client failed"
+            ),
+            card(Warn, "https://reqwest.shown.test/", "no answer: no route"),
+            card(
+                Warn,
+                "https://query.shown.test/card",
+                "the HTTP client failed"
+            ),
+            card(Debug, "https://refused.shown.test/card", "failed"),
+            (
+                Debug,
+                "The agent card at 'https://read2.shown.test/card' is ignored, because the agent \
+                 card at 'https://read1.shown.test/card' names the same keys and was read first."
+                    .to_owned()
+            ),
+            (
+                Warn,
+                "6 of the 8 agent cards in the registry at 'https://registry.shown.test/list' \
+                 could not be read."
+                    .to_owned()
+            ),
+        ]
+    );
+    for (host, reason) in [
+        ("named", "the HTTP client failed"),
+        ("reqwest", "no answer: no route"),
+    ] {
+        let part = format!("{host}.unread.test");
+        let url = format!("https://{part}/list?part=1#part=2");
+        let (messages, _) = registry_messages(&url, "", Duration::from_secs(60), &part);
+        let text = format!(
+            "The agent card registry at 'https://{part}/list' could not be read because \
+             {reason}. The signature status is unaffected."
+        );
+        assert_eq!(messages, [(Warn, text)]);
+    }
+}
+
+/// A reason of the element is given as it is, whatever the query.
+#[test]
+fn a_status_is_given_whatever_the_query_of_the_registry() {
+    let fetcher = answering_fetcher(Ok(HttpResponse {
+        status: 502,
+        url: "https://status.test/list?2".to_owned(),
+        headers: Vec::new(),
+        body: Vec::new(),
+    }));
+    let end = Instant::now() + Duration::from_secs(60);
+    let messages = logged(|| {
+        fetcher.fetch_registry("https://status.test/list?2", end);
+        fetcher.fetch_card("https://status.test/card?2", end);
+    });
+    let texts: Vec<_> = messages.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "The agent card registry at 'https://status.test/list' could not be read because the \
+             response status was 502. The signature status is unaffected.",
+            "The agent card at 'https://status.test/card' could not be read because the response \
+             status was 502. The signature status is unaffected.",
+        ]
+    );
+}
+
+/// A registry that is not fetched has a line with its address, without its
+/// user information, query, and fragment. One that is no address, and has an
+/// `@`, is given as no more than its scheme.
+#[test]
+fn a_registry_that_may_not_be_fetched_is_logged_without_its_user_information() {
+    for (index, (address, shown)) in [
+        (
+            "https://name:word@registry.test:8443/a%20b?k=v#p",
+            "https://registry.test:8443/a%20b",
+        ),
+        (
+            "http://registry.test/@list?mail=a@b",
+            "http://registry.test/@list",
+        ),
+        (
+            "https://a@corp.test:wo?rd@registry.test/list",
+            "https://...",
+        ),
+        ("https://name:wo/rd?s@registry.test/list", "https://..."),
+        ("https://name:wo#rd@registry.test/list", "https://..."),
+        ("name@registry.test/list", "..."),
+        ("a@b://registry.test/list", "..."),
+        ("a:b@c://registry.test/list", "..."),
+        ("registry.test/list?k=v&back=https://a@b.test", "..."),
+        ("ftp://name:12/3@registry.test/list", "ftp://..."),
+        ("registry.test/list?k=v", "registry.test/list"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let fetcher = answering_fetcher(Err("not asked".into()));
+        let messages = logged(|| {
+            fetcher.fetch_registry(address, Instant::now() + Duration::from_secs(60));
+        });
+        let text = format!(
+            "The agent card registry at '{shown}' could not be read because the address may not \
+             be fetched. The signature status is unaffected."
+        );
+        assert_eq!(messages, [(log::Level::Warn, text)], "{index}");
+    }
 }
 
 /// A read that ends where the client does not return says so, and counts the
