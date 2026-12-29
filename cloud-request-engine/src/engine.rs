@@ -659,7 +659,7 @@ impl CloudRequestEngine {
     /// winning key spells it, and the body a stored response is found by names
     /// it in lowercase, because evidence keys ignore letter case. This realises
     /// the
-    /// [processing rules](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
+    /// [processing rules](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
     ///
     /// The property list travels in the form body rather than the query string,
     /// which the service also accepts, because a body has no practical length
@@ -1125,7 +1125,7 @@ fn is_named(key: &str, names: &[&str]) -> bool {
 
 /// Whether a request carries the evidence under `key`, in a pipeline whose
 /// elements accept the keys `used` includes, by the
-/// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
+/// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
 ///
 /// They leave out the web request, the keys in [`NEVER_SENT`] and
 /// [`EVIDENCE_NEVER_PASSED_ON`], [`REQUEST_METHOD_HEADER`], the headers
