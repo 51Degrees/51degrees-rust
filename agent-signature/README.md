@@ -42,27 +42,12 @@ Each property with no value says why. Almost no traffic is signed today, so a
 request with no signature reports Absent, which is never evidence against the
 request, and the element never fails a request whatever the headers hold.
 
-### A signed request is a crawler's
+### Device detection
 
-A request that carries a Web Bot Auth signature is a crawler's, whether or not
-the signature verifies. So where device detection ran before the element, the
-element sets device detection's `IsCrawler` True for such a request, whatever
-device detection found from the user agent, and Human Confidence after it
-gives Low. A request carries a Web Bot Auth signature when it has both the
-`Signature` and `Signature-Input` headers, and at least one of its signatures
-is tagged `web-bot-auth`, as section 5.2 of the
-[protocol draft](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/)
-says. A `Signature-Agent` header alone, one of the two headers alone, or a
-signature with another tag doesn't count, and leaves `IsCrawler` as device
-detection found it. Where no device detection ran before it, the element sets
-nothing.
-
-Add the element after device detection, and outside any parallel group. A
-member of a group writes only its own element data, so in a group the element
-sets no `IsCrawler`, though it still gives its own properties. The pipeline
-is still built either way, and the build writes a warning where device
-detection runs after the element, or where the element is a member of a
-parallel group.
+The element gives only its own properties, and leaves device detection's as they
+are. So it can go anywhere in the pipeline, in a parallel group too. `IsCrawler`
+is true for a request with a Web Bot Auth signature if the data file has the
+pseudo header for it.
 
 ## Using it
 

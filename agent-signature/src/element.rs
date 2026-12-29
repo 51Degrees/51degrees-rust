@@ -59,7 +59,7 @@ use crate::signature_base::{
     build_authority, build_signature_base, needs_another_form, repeats_an_identifier,
     trim_white_space, BaseFailure, ComponentResolver,
 };
-use crate::signature_input::{carries_web_bot_auth, SignatureCandidate};
+use crate::signature_input::SignatureCandidate;
 use crate::structured_field::{serialize_member, BareItem, HeaderReader, Item};
 use crate::verify::{resolve_algorithm, verify};
 
@@ -379,10 +379,7 @@ impl AgentSignatureElement {
     /// The values for a request. Nearly every request has no signature at
     /// all, so that case is answered before anything is parsed or allocated,
     /// from values shared by every such request.
-    ///
-    /// Beside the values it says whether the request carries a Web Bot Auth
-    /// signature, which makes it a crawler's, verified or not.
-    fn values_for(&self, data: &FlowData) -> (Arc<AgentSignatureValues>, bool) {
+    fn values_for(&self, data: &FlowData) -> Arc<AgentSignatureValues> {
         let evidence = data.evidence();
         let source = self.find_source(evidence);
         let signature = signature_header(evidence, source.signature);
@@ -393,11 +390,10 @@ impl AgentSignatureElement {
             } else {
                 &self.absent
             };
-            return (Arc::clone(values), false);
+            return Arc::clone(values);
         }
         let outcome = self.evaluate(data, source, signature, input);
-        let web_bot_auth = outcome.web_bot_auth;
-        (Arc::new(outcome.into_values()), web_bot_auth)
+        Arc::new(outcome.into_values())
     }
 
     /// The source a request's signature arrived under. Evidence under the
@@ -432,25 +428,13 @@ impl AgentSignatureElement {
                 .zip(reader.dictionary(source.signature)),
             _ => None,
         };
-        // A request carries a Web Bot Auth signature when one tagged pair is
-        // there, whatever the outcome of checking it and whatever other
-        // members the two headers hold, as the protocol draft's section 5.2
-        // has the tag mark one.
-        let web_bot_auth = headers
-            .as_ref()
-            .is_some_and(|(input, signature)| carries_web_bot_auth(input, signature));
         let candidates = headers
             .as_ref()
             .and_then(|(input, signature)| SignatureCandidate::build_all(input, signature));
         let Some(candidates) = candidates else {
-            let mut result =
-                outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
-            result.web_bot_auth = web_bot_auth;
-            return result;
+            return outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
         };
-        let mut result = self.evaluate_signatures(data, source, &candidates, outcome, reader);
-        result.web_bot_auth = web_bot_auth;
-        result
+        self.evaluate_signatures(data, source, &candidates, outcome, reader)
     }
 
     /// Check the request's signatures, once the two headers have been read
@@ -803,35 +787,15 @@ impl Drop for AgentSignatureElement {
 
 impl FlowElement for AgentSignatureElement {
     fn process(&self, data: &mut FlowData) -> Result<()> {
-        let (values, web_bot_auth) = self.values_for(data);
+        let values = self.values_for(data);
         let element_data =
             data.get_or_add(Self::KEY, || AgentSignatureData::new(Arc::clone(&values)))?;
         *element_data = AgentSignatureData::new(values);
-        // A request that carries a Web Bot Auth signature is a crawler's,
-        // whatever device detection found from its user agent, so Human
-        // Confidence after this element gives it Low. Where no device data
-        // was added before this element, nothing is set. A member of a
-        // parallel group writes only its own element data, so there the
-        // value is not set either, and the request still gets this
-        // element's own properties. Neither error set_value gives, being
-        // that the data was added before this element's group or that this
-        // element doesn't share it, leaves the element, and each is written
-        // at debug level. The build has already written one warning for an
-        // element in a group with device detection in the pipeline.
-        if web_bot_auth {
-            if let Err(error) = data.set_value(DEVICE_DATA_KEY, DEVICE_IS_CRAWLER, true) {
-                log::debug!("IsCrawler was not set in the device data: {error}");
-            }
-        }
         Ok(())
     }
 
     fn data_key(&self) -> &str {
         DEFAULT_ELEMENT_DATA_KEY
-    }
-
-    fn shared_data_keys(&self) -> &[&str] {
-        &[DEVICE_DATA_KEY]
     }
 
     fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
@@ -864,8 +828,6 @@ struct Outcome {
     card_key_url: Option<String>,
     /// The message a detail property carries when it has no value.
     missing: &'static str,
-    /// Whether the request carries a Web Bot Auth signature, verified or not.
-    web_bot_auth: bool,
 }
 
 impl Outcome {
@@ -886,7 +848,6 @@ impl Outcome {
             directory_was_read: false,
             card_key_url: None,
             missing,
-            web_bot_auth: false,
         }
     }
 
