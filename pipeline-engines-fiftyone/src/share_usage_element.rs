@@ -942,8 +942,8 @@ impl ShareUsageElement {
     /// shared. Each key is read from the evidence, and from the web request
     /// only when the shared evidence filter includes it or it is one that is
     /// never passed on, so any other key of the request that is not shared
-    /// never stops a request being shared. A key in both has the evidence's value. `used`
-    /// is the pipeline's filter.
+    /// never stops a request being shared. A key in both has the evidence's
+    /// value. `used` is the pipeline's filter.
     fn is_ignored(&self, evidence: &Evidence, used: &dyn EvidenceKeyFilter) -> bool {
         self.config
             .ignore_flow_data_evidence_filter
@@ -1993,8 +1993,8 @@ mod tests {
             .add("Query.HumanConfidence", "never-shared-6")
             .add("query.humanconfidencepage", "never-shared-7")
             .add("header.Cookie", "cookie-header")
-            .add("Header.Authorization", "never-shared-6")
-            .add("header.PROXY-Authorization", "never-shared-7")
+            .add("Header.Authorization", "never-shared-8")
+            .add("header.PROXY-Authorization", "never-shared-9")
             .add("session.51D_Seen", "session-51d")
             .add("Session.Other", "session-other")
             .build()

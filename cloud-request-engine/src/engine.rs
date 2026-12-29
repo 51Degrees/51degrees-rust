@@ -996,7 +996,7 @@ const PER_REQUEST_FIELDS: [&str; 4] = ["session-id", "sequence", "ja4", "h2"];
 /// Whether the flow data carries any of [`PER_REQUEST_FIELDS`], under any
 /// prefix and in any letter case. Every key in the evidence counts, also one
 /// the request leaves out, as the
-/// [caching specification](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/features/caching.md)
+/// [caching specification](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/caching.md)
 /// says.
 fn carries_per_request_evidence(data: &FlowData) -> bool {
     data.evidence().entries().any(|entry| {

@@ -122,7 +122,7 @@ impl CloudRequestData {
     }
 
     /// The Human Confidence Properties kept for a request that carries a
-    /// sealed result, if the engine kept any. [`crate::human_confidence`]
+    /// sealed result, if the engine kept any. [`fn@crate::human_confidence`]
     /// reads them.
     pub(crate) fn human_confidence(&self) -> Option<SealedHumanConfidence> {
         self.human_confidence.clone()
