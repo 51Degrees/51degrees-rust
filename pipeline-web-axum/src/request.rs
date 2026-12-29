@@ -59,6 +59,9 @@
 //! - **Protocol** is `https` when an `X-Forwarded-Proto` header says so, when a
 //!   `Forwarded` header carries `proto=https`, or when the request URI carries
 //!   an `https` scheme. Otherwise it is `http`.
+//! - **Scheme of the connection** is empty, because axum does not say whether
+//!   the connection is secured. Where an element needs it, as the agent
+//!   signature element can, set its fixed scheme.
 //! - **Method** is the one attached with [`AxumRequestData::with_method`], as
 //!   the middleware and the endpoint handlers do, and absent otherwise.
 //! - **Request target** is the request URI's path and query, whose bytes are
@@ -304,6 +307,10 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
         self.uri
             .scheme_str()
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
+    }
+
+    fn connection_scheme(&self) -> Option<String> {
+        Some(String::new())
     }
 
     fn method(&self) -> Option<String> {

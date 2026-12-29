@@ -27,7 +27,7 @@
 //! [`add_builders`] adds `AgentSignatureElementBuilder`, which a
 //! configuration can also name `AgentSignatureElement`, with the 14
 //! settings of .NET's builder, read and checked as .NET reads and checks
-//! them:
+//! them, and `SetFixedScheme`:
 //!
 //! - `SetCacheSize` and `SetMaxResponseBytes`, each at least 1.
 //! - `SetCacheLifetime`, `SetNegativeCacheLifetime`, `SetWaitBudget`,
@@ -36,6 +36,7 @@
 //!   `00:00:00.350`, from zero to 365 days.
 //! - `SetRegistry`, which adds one registry of agent cards, and
 //!   `SetReachabilityCheckUrl`, each an address.
+//! - `SetFixedScheme`, `http` or `https`.
 //! - `SetTrustForwardedEvidence`, `SetAllowLegacySignatureAgent` and
 //!   `SetAllowInlineDirectory`, each `true` or `false`.
 //! - `SetHttpClient` takes its value in code only, so naming it fails as it
@@ -192,6 +193,10 @@ fn agent_signature_element_builder() -> BuilderDefinition<AgentSignatureElementB
         |builder: AgentSignatureElementBuilder, trust: bool| {
             builder.set_trust_forwarded_evidence(trust)
         },
+    )
+    .setting(
+        "SetFixedScheme",
+        |builder: AgentSignatureElementBuilder, scheme: String| builder.set_fixed_scheme(scheme),
     )
     .setting(
         "SetReachabilityCheckUrl",

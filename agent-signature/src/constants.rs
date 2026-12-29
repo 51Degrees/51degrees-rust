@@ -115,6 +115,12 @@ pub const STATUS_VERIFIED: &str = "Verified";
 /// only spaces and tabs counts as not present.
 pub const REASON_NO_SIGNATURE: &str = "NoSignature";
 
+/// The request has no signature headers, and its query string or form has a
+/// Web Bot Auth signature that another server passed on. The element does not
+/// check it, because forwarded evidence is not trusted. Reported with
+/// Unverified.
+pub const REASON_FORWARDED_NOT_TRUSTED: &str = "ForwardedNotTrusted";
+
 /// One of the two headers was present without the other, or one of the three
 /// headers could not be read.
 pub const REASON_MALFORMED: &str = "Malformed";

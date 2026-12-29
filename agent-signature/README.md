@@ -26,7 +26,7 @@ It reports twelve properties under the element data key `agent-signature`.
 | Property | What it holds |
 | --- | --- |
 | `AgentSignature` | Absent, Invalid, Unverified, Timeout or Verified. Always has a value. |
-| `AgentSignatureReason` | Why, as one of eighteen reason codes. Always has a value. |
+| `AgentSignatureReason` | Why, as one of 19 reason codes. Always has a value. |
 | `AgentSignatureAgent` | The `Signature-Agent` member value as the agent sent it. |
 | `AgentSignatureKeyId` | The `keyid` parameter, the thumbprint of the key. |
 | `AgentSignatureAlgorithm` | The algorithm the signature was checked with. |
@@ -110,14 +110,15 @@ where its adapter supplies the request line.
 With `set_trust_forwarded_evidence` on, the element also accepts the same
 eight names under `query.`, such as `query.signature` and
 `query.request-path`, for a service that receives evidence forwarded by a
-caller's own pipeline. It accepts no other key. With the option off, which is
-the default, it accepts no `query.` key at all. With it on, the element reads
+caller's own pipeline. With the option off, which is the default, it accepts
+`query.signature` and `query.signature-input` alone. With it on, the element reads
 the `query.` keys where `query.signature` or `query.signature-input` holds
 something, and the request's own headers where both are blank or missing. It
 never reads a mix of the `query.` keys and the `header.` and `server.` keys.
 
 A signature may cover any request header, but the element reads a covered
-header only from the keys above, under the prefix the signature arrived under.
+header only from the first eight keys above, under the prefix the signature
+arrived under.
 A signature covering any other header, such as `content-type`, reports
 Unverified with the reason ComponentUnavailable, with forwarded evidence
 trusted or not. The element does not read such a header from other evidence or
@@ -127,6 +128,33 @@ ETag and the `Vary` header, so a cached Verified answer could otherwise be
 given to a request that differs only in that header. A signature covering
 `@authority` and `signature-agent`, as the protocol draft's own example does,
 needs only the accepted headers.
+
+A signature can cover the scheme of the request, on its own or as part of the
+address. For a signature under the `query.` keys, the scheme is
+`query.protocol` and nothing else, whatever `set_fixed_scheme` says. For any
+other, the element takes the scheme from the first of these that applies.
+
+1. The scheme set with `set_fixed_scheme`.
+2. The `Forwarded`, `X-Origin-Proto`, and `X-Forwarded-Proto` headers, if
+   `set_trust_forwarded_evidence` is on. If two of them disagree, or one can't
+   be read, the scheme isn't known.
+3. `server.request-scheme`, the scheme of the connection.
+4. `header.protocol`, if there's no `server.request-scheme` and none of those
+   three headers.
+
+If the scheme isn't known, a signature that needs it is Unverified with the
+reason ComponentUnavailable.
+
+axum doesn't say if a connection is secured, so `fiftyone-pipeline-web-axum`
+gives an empty `server.request-scheme`. Call `set_fixed_scheme("https")` if
+people reach your site over HTTPS. That's also the right setting if your
+gateway takes HTTPS and calls your site over HTTP.
+
+Sometimes a request has no signature headers, but its query string or form has
+a `signature` and a `signature-input` that says `web-bot-auth`. That's a
+signature another server passed on. The element doesn't check it and reports
+Unverified with the reason ForwardedNotTrusted. The server that received the
+headers is the place to check it.
 
 The element also holds what it reads to these rules.
 
@@ -228,7 +256,8 @@ properties are affected.
 | `set_clock_skew` | 60 seconds |
 | `set_max_lifetime` | No limit |
 | `set_registry` | None |
-| `set_trust_forwarded_evidence` | Off |
+| `set_trust_forwarded_evidence` | Off. Turn it on only in a service of your own that only your own servers can call |
+| `set_fixed_scheme` | None. Otherwise `http` or `https` |
 | `set_allow_legacy_signature_agent` | On |
 | `set_allow_inline_directory` | Off |
 | `set_max_response_bytes` | 262,144 bytes |

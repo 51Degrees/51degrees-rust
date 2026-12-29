@@ -37,6 +37,7 @@ use crate::constants::{
 use crate::element::AgentSignatureElement;
 use crate::fetcher::{is_https_without_user_info, Fetcher};
 use crate::http::HttpClient;
+use crate::scheme::{HTTP, HTTPS};
 use crate::{Clock, Timer};
 
 /// What a build with no client and no built-in one says, for a caller of
@@ -58,6 +59,7 @@ pub(crate) struct Settings {
     pub(crate) allow_legacy_signature_agent: bool,
     pub(crate) allow_inline_directory: bool,
     pub(crate) trust_forwarded_evidence: bool,
+    pub(crate) fixed_scheme: Option<&'static str>,
     pub(crate) registries: Vec<String>,
     pub(crate) reachability_check_url: Option<String>,
 }
@@ -85,6 +87,7 @@ pub struct AgentSignatureElementBuilder {
     allow_legacy_signature_agent: bool,
     allow_inline_directory: bool,
     trust_forwarded_evidence: bool,
+    fixed_scheme: Option<String>,
     max_response_bytes: usize,
     registries: Vec<String>,
     reachability_check_url: Option<String>,
@@ -107,6 +110,7 @@ impl Default for AgentSignatureElementBuilder {
             allow_legacy_signature_agent: DEFAULT_ALLOW_LEGACY_SIGNATURE_AGENT,
             allow_inline_directory: DEFAULT_ALLOW_INLINE_DIRECTORY,
             trust_forwarded_evidence: DEFAULT_TRUST_FORWARDED_EVIDENCE,
+            fixed_scheme: None,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             registries: Vec::new(),
             reachability_check_url: None,
@@ -217,11 +221,21 @@ impl AgentSignatureElementBuilder {
     /// other `query.` key. The `query.` keys are then read where
     /// `query.signature` or `query.signature-input` holds something, and the
     /// request's own headers where both are blank or missing.
-    /// Only a service that knows it receives evidence forwarded by a
-    /// caller's own pipeline may turn this on, because forwarded evidence
-    /// and a typed query string cannot be told apart once they have arrived.
+    ///
+    /// With it on, the scheme a gateway gives in `Forwarded`,
+    /// `X-Origin-Proto`, or `X-Forwarded-Proto` counts too. Turn it on only
+    /// in a service of your own that only your own servers can call.
     pub fn set_trust_forwarded_evidence(mut self, trust: bool) -> Self {
         self.trust_forwarded_evidence = trust;
+        self
+    }
+
+    /// The scheme of every request to the site, `http` or `https`. Any other
+    /// value is refused when the element is built. Default none, which takes
+    /// the scheme from the evidence of each request. Set it to `https` for a
+    /// site whose gateway takes HTTPS and calls it over HTTP.
+    pub fn set_fixed_scheme(mut self, scheme: impl Into<String>) -> Self {
+        self.fixed_scheme = Some(scheme.into());
         self
     }
 
@@ -309,6 +323,16 @@ impl AgentSignatureElementBuilder {
                 "The response limit must allow at least one byte to be read.",
             ));
         }
+        let fixed_scheme = match self.fixed_scheme.as_deref() {
+            None => None,
+            Some(HTTP) => Some(HTTP),
+            Some(HTTPS) => Some(HTTPS),
+            Some(_) => {
+                return Err(Error::configuration(
+                    "The fixed scheme must be 'http' or 'https', in lower case, or left out.",
+                ))
+            }
+        };
         // A registry read over plain HTTP would let anyone on the network
         // path add a card naming a real agent's keys.
         if let Some(registry) = self
@@ -340,6 +364,7 @@ impl AgentSignatureElementBuilder {
             allow_legacy_signature_agent: self.allow_legacy_signature_agent,
             allow_inline_directory: self.allow_inline_directory,
             trust_forwarded_evidence: self.trust_forwarded_evidence,
+            fixed_scheme,
             registries: self.registries,
             reachability_check_url: self.reachability_check_url,
         };

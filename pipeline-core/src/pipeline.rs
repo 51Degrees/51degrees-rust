@@ -727,4 +727,8 @@ impl EvidenceKeyFilter for ElementEvidenceFilter {
     fn named_keys(&self) -> Option<Vec<String>> {
         self.element.evidence_key_filter().named_keys()
     }
+
+    fn unlisted_vary_keys(&self) -> Vec<String> {
+        self.element.evidence_key_filter().unlisted_vary_keys()
+    }
 }

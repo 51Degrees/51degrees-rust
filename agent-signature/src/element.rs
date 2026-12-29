@@ -22,9 +22,7 @@
 
 //! The agent signature element.
 
-#[cfg(test)]
-use std::cell::Cell;
-use std::cell::RefCell;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +34,7 @@ use chrono::{DateTime, Utc};
 use fiftyone_pipeline_core::constants::{
     EVIDENCE_HTTP_HEADER_PREFIX, EVIDENCE_PROTOCOL_KEY, EVIDENCE_QUERY_PREFIX,
     EVIDENCE_REQUEST_METHOD_KEY, EVIDENCE_REQUEST_PATH_KEY, EVIDENCE_REQUEST_QUERY_KEY,
+    EVIDENCE_REQUEST_SCHEME_KEY,
 };
 use fiftyone_pipeline_core::{
     Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
@@ -52,13 +51,14 @@ use crate::fetcher::{log_registry_failure, loggable, Fetcher};
 use crate::keys::{AgentCard, EARLIEST_UNIX_SECONDS, LATEST_UNIX_SECONDS};
 use crate::messages::*;
 use crate::pending::{lock, Pending};
+use crate::scheme::{given_scheme, request_scheme, GATEWAY_KEYS};
 use crate::signature_agent::{parse_signature_agents, SignatureAgentEntry};
 use crate::signature_base::{
     build_authority, build_signature_base, needs_another_form, repeats_an_identifier,
     trim_white_space, BaseFailure, ComponentResolver,
 };
 use crate::signature_input::{carries_web_bot_auth, SignatureCandidate};
-use crate::structured_field::{parse_dictionary, serialize_member, BareItem, Dictionary, Item};
+use crate::structured_field::{serialize_member, BareItem, HeaderReader, Item};
 use crate::verify::{resolve_algorithm, verify};
 
 /// The number of signatures carrying the Web Bot Auth tag one request has
@@ -104,7 +104,7 @@ struct Source {
 }
 
 impl Source {
-    /// The eight evidence keys the element accepts for this source.
+    /// The eight evidence keys a signature from this source is checked with.
     fn keys(&self) -> [&'static str; 8] {
         [
             self.signature,
@@ -170,11 +170,12 @@ static QUERY_SOURCE: Source = Source {
 /// Build one with [`AgentSignatureElement::builder`].
 pub struct AgentSignatureElement {
     settings: Settings,
-    filter: EvidenceKeyFilterWhitelist,
+    filter: AcceptedEvidence,
     properties: Vec<PropertyMetaData>,
     fetcher: Arc<Fetcher>,
     cache: DirectoryCache,
     absent: Arc<AgentSignatureValues>,
+    forwarded_not_trusted: Arc<AgentSignatureValues>,
     cards: OnceLock<Arc<Pending<CardsByKeyUrl>>>,
     shared_secret_keys_logged: Mutex<LoggedKeys>,
     pending_directories_logged: Mutex<LoggedKeys>,
@@ -237,6 +238,11 @@ impl AgentSignatureElement {
         self.settings.trust_forwarded_evidence
     }
 
+    /// The scheme every request to the site is taken to have, if one is set.
+    pub fn fixed_scheme(&self) -> Option<&str> {
+        self.settings.fixed_scheme
+    }
+
     /// The address fetched once when the element was built, if any.
     pub fn reachability_check_url(&self) -> Option<&str> {
         self.settings.reachability_check_url.as_deref()
@@ -272,11 +278,23 @@ impl AgentSignatureElement {
             })
             .collect();
         let element = AgentSignatureElement {
-            filter: accepted_evidence(settings.trust_forwarded_evidence),
+            filter: AcceptedEvidence::new(
+                settings.trust_forwarded_evidence,
+                settings.fixed_scheme.is_some(),
+            ),
             properties,
             fetcher,
             cache,
-            absent: Arc::new(absent_values()),
+            absent: Arc::new(values_with_no_detail(
+                STATUS_ABSENT,
+                REASON_NO_SIGNATURE,
+                NO_VALUE_DETAIL_ABSENT,
+            )),
+            forwarded_not_trusted: Arc::new(values_with_no_detail(
+                STATUS_UNVERIFIED,
+                REASON_FORWARDED_NOT_TRUSTED,
+                NO_VALUE_DETAIL_FORWARDED,
+            )),
             cards: OnceLock::new(),
             shared_secret_keys_logged: Mutex::default(),
             pending_directories_logged: Mutex::default(),
@@ -354,7 +372,12 @@ impl AgentSignatureElement {
         let signature = signature_header(evidence, source.signature);
         let input = signature_header(evidence, source.input);
         if signature.is_none() && input.is_none() {
-            return (Arc::clone(&self.absent), false);
+            let values = if was_passed_on(evidence) {
+                &self.forwarded_not_trusted
+            } else {
+                &self.absent
+            };
+            return (Arc::clone(values), false);
         }
         let outcome = self.evaluate(data, source, signature, input);
         let web_bot_auth = outcome.web_bot_auth;
@@ -386,10 +409,11 @@ impl AgentSignatureElement {
         input: Option<&str>,
     ) -> Outcome {
         let outcome = Outcome::new(NO_VALUE_DETAIL_NOT_SENT);
+        let reader = HeaderReader::new(data.evidence());
         let headers = match (signature, input) {
-            (Some(signature), Some(input)) => {
-                parse_dictionary(input).zip(parse_dictionary(signature))
-            }
+            (Some(_), Some(_)) => reader
+                .dictionary(source.input)
+                .zip(reader.dictionary(source.signature)),
             _ => None,
         };
         // A request carries a Web Bot Auth signature when one tagged pair is
@@ -408,24 +432,27 @@ impl AgentSignatureElement {
             result.web_bot_auth = web_bot_auth;
             return result;
         };
-        let mut result = self.evaluate_signatures(data, source, &candidates, outcome);
+        let mut result = self.evaluate_signatures(data, source, &candidates, outcome, reader);
         result.web_bot_auth = web_bot_auth;
         result
     }
 
     /// Check the request's signatures, once the two headers have been read
     /// into them.
-    fn evaluate_signatures(
+    fn evaluate_signatures<'a>(
         &self,
-        data: &FlowData,
-        source: &Source,
+        data: &'a FlowData,
+        source: &'a Source,
         candidates: &[SignatureCandidate],
         mut outcome: Outcome,
+        reader: HeaderReader<'a>,
     ) -> Outcome {
         let mut agents = None;
         if let Some(header) = signature_header(data.evidence(), source.agent) {
             let Some(parsed) =
-                parse_signature_agents(header, self.settings.allow_legacy_signature_agent)
+                parse_signature_agents(header, self.settings.allow_legacy_signature_agent, || {
+                    reader.dictionary(source.agent)
+                })
             else {
                 return outcome.fail(STATUS_INVALID, REASON_MALFORMED, NO_VALUE_DETAIL_MALFORMED);
             };
@@ -443,6 +470,15 @@ impl AgentSignatureElement {
         let wait_end = Instant::now()
             .checked_add(self.settings.wait_budget)
             .unwrap_or_else(Instant::now);
+        let resolver = EvidenceResolver {
+            evidence: data.evidence(),
+            source,
+            fixed_scheme: self.settings.fixed_scheme,
+            trust_forwarded_evidence: self.settings.trust_forwarded_evidence,
+            scheme: OnceCell::new(),
+            authority: OnceCell::new(),
+            reader,
+        };
         let mut first_tagged = None;
         let tagged = candidates
             .iter()
@@ -453,7 +489,7 @@ impl AgentSignatureElement {
             attempt.agent = outcome.agent.clone();
             let result = self.evaluate_candidate(
                 data,
-                source,
+                &resolver,
                 candidate,
                 agents.as_deref(),
                 attempt,
@@ -481,7 +517,7 @@ impl AgentSignatureElement {
     fn evaluate_candidate(
         &self,
         data: &FlowData,
-        source: &Source,
+        resolver: &EvidenceResolver<'_>,
         candidate: &SignatureCandidate,
         agents: Option<&[SignatureAgentEntry]>,
         mut outcome: Outcome,
@@ -562,18 +598,10 @@ impl AgentSignatureElement {
                 NO_VALUE_DETAIL_UNBOUND,
             );
         }
-        let resolver = EvidenceResolver {
-            evidence: data.evidence(),
-            source,
-            filter: &self.filter,
-            dictionaries: RefCell::new(HashMap::new()),
-            #[cfg(test)]
-            readings: Cell::new(0),
-        };
         let base = match build_signature_base(
             &candidate.covered_components,
             &candidate.signature_params,
-            &resolver,
+            resolver,
         ) {
             Ok(base) => base,
             Err(BaseFailure::Unavailable) => {
@@ -928,17 +956,18 @@ impl Outcome {
     }
 }
 
-/// The values for a request with no signature headers.
-fn absent_values() -> AgentSignatureValues {
+/// The values for a request whose signature was not looked for any further,
+/// each detail with the same sentence.
+fn values_with_no_detail(status: &str, reason: &str, detail: &str) -> AgentSignatureValues {
     AgentSignatureValues {
-        status: AspectPropertyValue::new(STATUS_ABSENT.to_owned()),
-        reason: AspectPropertyValue::new(REASON_NO_SIGNATURE.to_owned()),
-        agent: AspectPropertyValue::no_value(NO_VALUE_DETAIL_ABSENT),
-        key_id: AspectPropertyValue::no_value(NO_VALUE_DETAIL_ABSENT),
-        algorithm: AspectPropertyValue::no_value(NO_VALUE_DETAIL_ABSENT),
-        created: AspectPropertyValue::no_value(NO_VALUE_DETAIL_ABSENT),
-        expires: AspectPropertyValue::no_value(NO_VALUE_DETAIL_ABSENT),
-        nonce: AspectPropertyValue::no_value(NO_VALUE_DETAIL_ABSENT),
+        status: AspectPropertyValue::new(status.to_owned()),
+        reason: AspectPropertyValue::new(reason.to_owned()),
+        agent: AspectPropertyValue::no_value(detail),
+        key_id: AspectPropertyValue::no_value(detail),
+        algorithm: AspectPropertyValue::no_value(detail),
+        created: AspectPropertyValue::no_value(detail),
+        expires: AspectPropertyValue::no_value(detail),
+        nonce: AspectPropertyValue::no_value(detail),
         purpose: AspectPropertyValue::no_value(NO_VALUE_PURPOSE_NOT_READ),
         name: AspectPropertyValue::no_value(NO_VALUE_NO_CARD),
         product_token: AspectPropertyValue::no_value(NO_VALUE_NO_CARD),
@@ -1018,6 +1047,16 @@ fn signature_header<'a>(evidence: &'a Evidence, key: &str) -> Option<&'a str> {
         .filter(|value| !trim_white_space(value).is_empty())
 }
 
+/// Whether another server passed on a Web Bot Auth signature, which this one
+/// does not check, asked only once no signature was found to check. The text
+/// is looked for and nothing is parsed. `query.signature-input` is looked at
+/// first, as almost no request has it.
+fn was_passed_on(evidence: &Evidence) -> bool {
+    signature_header(evidence, QUERY_SOURCE.input)
+        .is_some_and(|input| input.contains(TAG_WEB_BOT_AUTH))
+        && signature_header(evidence, QUERY_SOURCE.signature).is_some()
+}
+
 /// The `Signature-Agent` member the signature covers. A member the signature
 /// does not cover says nothing about the agent, because anyone can add a
 /// header to a request.
@@ -1051,44 +1090,53 @@ fn find_agent<'a>(
 struct EvidenceResolver<'a> {
     evidence: &'a Evidence,
     source: &'a Source,
-    filter: &'a EvidenceKeyFilterWhitelist,
-    /// Each covered header read as a dictionary, by name, so a header is
-    /// read once however many components name its members.
-    dictionaries: RefCell<HashMap<String, Option<Dictionary>>>,
-    /// How many headers were read as a dictionary, counted for the test.
-    #[cfg(test)]
-    readings: Cell<usize>,
+    fixed_scheme: Option<&'static str>,
+    trust_forwarded_evidence: bool,
+    /// One scheme for `@scheme`, the default port of `@authority`, and the
+    /// start of `@target-uri`, settled when the first of them is rebuilt.
+    scheme: OnceCell<Option<&'static str>>,
+    /// One authority for `@authority` and `@target-uri`, settled in the same
+    /// way.
+    authority: OnceCell<Option<String>>,
+    /// Reads each header once for the request.
+    reader: HeaderReader<'a>,
 }
 
-impl EvidenceResolver<'_> {
-    fn host(&self) -> Option<&str> {
-        self.evidence.get(self.source.host)
+impl<'a> EvidenceResolver<'a> {
+    fn authority(&self) -> Option<&str> {
+        self.authority
+            .get_or_init(|| build_authority(self.evidence.get(self.source.host)?, self.scheme()))
+            .as_deref()
     }
 
-    /// A header the signature covers, read from the evidence under the
-    /// signature's own prefix. Only a header the element accepts is read,
-    /// because any other is outside the cache keys, the ETag and the Vary
-    /// header, and a cached answer could then be given to a request that
-    /// differs only in that header. Any other gives no value, so the
-    /// signature reports ComponentUnavailable.
-    fn covered_header(&self, name: &str) -> Option<&str> {
-        let key = format!("{}.{}", self.source.prefix, name);
-        if !self.filter.include(&key) {
-            return None;
-        }
-        self.evidence.get(&key)
+    /// The evidence key of a header the signature covers, under the
+    /// signature's own prefix. Only a header among the source's eight keys is
+    /// read, as those are the ones the cache keys, the ETag, and the Vary
+    /// header hold. Any other gives no key, so the signature reports
+    /// ComponentUnavailable.
+    fn covered_key(&self, name: &str) -> Option<&'static str> {
+        let key = format!("{}.{}", self.source.prefix, name).to_ascii_lowercase();
+        self.source.keys().into_iter().find(|read| *read == key)
     }
 
-    fn scheme(&self) -> Option<String> {
-        self.evidence
-            .get(self.source.protocol)
-            .map(|protocol| trim_white_space(protocol).to_ascii_lowercase())
+    fn scheme(&self) -> Option<&'static str> {
+        *self.scheme.get_or_init(|| {
+            if self.source.prefix == EVIDENCE_QUERY_PREFIX {
+                given_scheme(self.evidence.get(self.source.protocol))
+            } else {
+                request_scheme(
+                    self.evidence,
+                    self.fixed_scheme,
+                    self.trust_forwarded_evidence,
+                )
+            }
+        })
     }
 
     fn derived(&self, name: &str) -> Option<String> {
         match name {
-            "@authority" => build_authority(self.host()?, self.scheme().as_deref()),
-            "@scheme" => self.scheme(),
+            "@authority" => self.authority().map(str::to_owned),
+            "@scheme" => self.scheme().map(str::to_owned),
             // RFC 9421 section 2.2.1 takes the method as the request carried
             // it, with no change to its case.
             "@method" => self
@@ -1120,10 +1168,9 @@ impl EvidenceResolver<'_> {
     /// its query is a different address.
     fn target_uri(&self) -> Option<String> {
         let scheme = self.scheme()?;
-        let host = self.host()?;
+        let authority = self.authority()?;
         let path = self.evidence.get(self.source.path)?;
         let query = self.evidence.get(self.source.query)?;
-        let authority = build_authority(host, Some(&scheme))?;
         // The evidence holds the query without its '?', so a request with no
         // query and one with an empty query look the same, and the common
         // case, no query at all, is what is built.
@@ -1150,37 +1197,85 @@ impl ComponentResolver for EvidenceResolver<'_> {
         if name.starts_with('@') {
             return self.derived(name);
         }
-        let header = self.covered_header(name)?;
+        let key = self.covered_key(name)?;
         if component.parameter("key").is_some() {
             // A key that isn't a String names no member, as RFC 9421 section
             // 2.1.2 has the key be "a String value".
             let label = component.string_only_parameter("key")?;
             // RFC 9421 section 2.1.2 puts the strict serialisation of the
             // member value on the line, not the text the sender wrote.
-            let mut dictionaries = self.dictionaries.borrow_mut();
-            let dictionary = dictionaries.entry(name.to_owned()).or_insert_with(|| {
-                #[cfg(test)]
-                self.readings.set(self.readings.get() + 1);
-                parse_dictionary(header)
-            });
-            return dictionary.as_ref()?.get(label).map(serialize_member);
+            return self
+                .reader
+                .dictionary(key)?
+                .get(label)
+                .map(serialize_member);
         }
-        Some(trim_white_space(header).to_owned())
+        self.reader.trimmed(key).map(str::to_owned)
     }
 }
 
 /// The evidence the element accepts, being the three signature headers, the
-/// host, the protocol and the request line, and where forwarded evidence is
-/// trusted, the same eight names under the query prefix. No other query
-/// string parameter is accepted, so an ordinary one never reaches a cache
-/// key or the ETag. A signature covering any other header reports
-/// ComponentUnavailable.
-fn accepted_evidence(trust_forwarded: bool) -> EvidenceKeyFilterWhitelist {
-    let mut keys = HEADER_SOURCE.keys().to_vec();
-    if trust_forwarded {
-        keys.extend(QUERY_SOURCE.keys());
+/// host, the protocol, and the request line, which it names, and these, which
+/// it does not name, because a caller learns from the names what to send:
+///
+/// - Under the query prefix, the same eight names where forwarded evidence is
+///   trusted, and otherwise only the two that say a signature was passed on.
+/// - Without a fixed scheme, the scheme of the connection and the three
+///   headers a gateway gives a scheme in. The Vary header names the three
+///   where they count.
+///
+/// No other query string parameter is accepted, so an ordinary one never
+/// reaches a cache key or the ETag.
+struct AcceptedEvidence {
+    named: EvidenceKeyFilterWhitelist,
+    all: EvidenceKeyFilterWhitelist,
+    vary: &'static [&'static str],
+}
+
+impl AcceptedEvidence {
+    fn new(trust_forwarded: bool, has_fixed_scheme: bool) -> Self {
+        let filter = |keys: &[&'static str]| {
+            EvidenceKeyFilterWhitelist::with_orders(keys.iter().map(|key| (*key, EVIDENCE_ORDER)))
+        };
+        let named = HEADER_SOURCE.keys();
+        let mut all = named.to_vec();
+        if trust_forwarded {
+            all.extend(QUERY_SOURCE.keys());
+        } else {
+            all.extend([QUERY_SOURCE.signature, QUERY_SOURCE.input]);
+        }
+        if !has_fixed_scheme {
+            all.push(EVIDENCE_REQUEST_SCHEME_KEY);
+            all.extend(GATEWAY_KEYS);
+        }
+        AcceptedEvidence {
+            named: filter(&named),
+            all: filter(&all),
+            vary: if trust_forwarded && !has_fixed_scheme {
+                &GATEWAY_KEYS
+            } else {
+                &[]
+            },
+        }
     }
-    EvidenceKeyFilterWhitelist::with_orders(keys.into_iter().map(|key| (key, EVIDENCE_ORDER)))
+}
+
+impl EvidenceKeyFilter for AcceptedEvidence {
+    fn include(&self, key: &str) -> bool {
+        self.all.include(key)
+    }
+
+    fn order(&self, key: &str) -> Option<i32> {
+        self.all.order(key)
+    }
+
+    fn named_keys(&self) -> Option<Vec<String>> {
+        self.named.named_keys()
+    }
+
+    fn unlisted_vary_keys(&self) -> Vec<String> {
+        self.vary.iter().map(|key| (*key).to_owned()).collect()
+    }
 }
 
 /// The key ids or addresses a warning was written for since they were last
@@ -1234,7 +1329,7 @@ fn deadline_after(timeout: Duration) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::structured_field::Member;
+    use crate::structured_field::{parse_dictionary, Member};
 
     /// Each covered header is read as a dictionary once, however many
     /// components name its members, and each member is still the one named.
@@ -1246,13 +1341,14 @@ mod tests {
                 "a=\"https://a.example\", b=\"https://b.example\", c=\"https://c.example\"",
             )
             .build();
-        let filter = accepted_evidence(false);
         let resolver = EvidenceResolver {
             evidence: &evidence,
             source: &HEADER_SOURCE,
-            filter: &filter,
-            dictionaries: RefCell::new(HashMap::new()),
-            readings: Cell::new(0),
+            fixed_scheme: None,
+            trust_forwarded_evidence: false,
+            scheme: OnceCell::new(),
+            authority: OnceCell::new(),
+            reader: HeaderReader::new(&evidence),
         };
         let input = parse_dictionary(
             "sig=(\"signature-agent\";key=\"a\" \"signature-agent\";key=\"b\" \
@@ -1275,6 +1371,6 @@ mod tests {
                 None,
             ]
         );
-        assert_eq!(resolver.readings.get(), 1);
+        assert_eq!(resolver.reader.readings.get(), 1);
     }
 }

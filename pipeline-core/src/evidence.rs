@@ -505,6 +505,14 @@ pub trait EvidenceKeyFilter: Send + Sync {
     fn named_keys(&self) -> Option<Vec<String>> {
         None
     }
+
+    /// The `header.` keys, lowercased, that a `Vary` header names beside
+    /// those in [`EvidenceKeyFilter::named_keys`]. A filter gives here a
+    /// header that can change its element's result and that a caller should
+    /// not learn to send. The default is none.
+    fn unlisted_vary_keys(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// An [`EvidenceKeyFilter`] that includes only the keys present in a fixed
@@ -615,6 +623,18 @@ impl EvidenceKeyFilter for EvidenceKeyFilterAggregator {
         keys.sort();
         keys.dedup();
         Some(keys)
+    }
+
+    /// The union of the children's keys.
+    fn unlisted_vary_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .filters
+            .iter()
+            .flat_map(|filter| filter.unlisted_vary_keys())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
     }
 }
 

@@ -41,11 +41,13 @@ use axum::{Router, ServiceExt};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use fiftyone_agent_signature::constants::{
-    DIRECTORY_MEDIA_TYPE, REASON_COMPONENT_UNAVAILABLE, REASON_NO_SIGNATURE, REASON_VERIFIED,
-    STATUS_ABSENT, STATUS_UNVERIFIED, STATUS_VERIFIED,
+    DIRECTORY_MEDIA_TYPE, REASON_COMPONENT_UNAVAILABLE, REASON_NO_SIGNATURE,
+    REASON_SIGNATURE_MISMATCH, REASON_VERIFIED, STATUS_ABSENT, STATUS_INVALID, STATUS_UNVERIFIED,
+    STATUS_VERIFIED,
 };
 use fiftyone_agent_signature::{
-    AgentSignatureData, AgentSignatureElement, HttpClient, HttpRequest, HttpResponse,
+    AgentSignatureData, AgentSignatureElement, AgentSignatureElementBuilder, HttpClient,
+    HttpRequest, HttpResponse,
 };
 use fiftyone_pipeline_core::FlowElement;
 use fiftyone_pipeline_web::{build_evidence, RequestData, WebIntegrationOptions, WebPipeline};
@@ -118,13 +120,21 @@ impl HttpClient for DirectoryClient {
     }
 }
 
-/// The web pipeline with the Agent Signature element in it.
+/// The web pipeline with the Agent Signature element in it, whose fixed
+/// scheme is the one the test server is called with, because axum does not
+/// give the scheme of a connection.
 fn web_pipeline() -> WebPipeline {
-    let element = AgentSignatureElement::builder()
+    web_pipeline_with(|builder| builder.set_fixed_scheme("http"))
+}
+
+/// The same, with other settings of the element.
+fn web_pipeline_with(
+    configure: impl FnOnce(AgentSignatureElementBuilder) -> AgentSignatureElementBuilder,
+) -> WebPipeline {
+    let builder = AgentSignatureElement::builder()
         .set_http_client(Arc::new(DirectoryClient))
-        .set_wait_budget(Duration::from_secs(WAIT_BUDGET_SECONDS))
-        .build()
-        .unwrap();
+        .set_wait_budget(Duration::from_secs(WAIT_BUDGET_SECONDS));
+    let element = configure(builder).build().unwrap();
     let elements: Vec<Arc<dyn FlowElement>> = vec![Arc::new(element)];
     WebPipeline::build(elements, WebIntegrationOptions::default()).unwrap()
 }
@@ -412,6 +422,61 @@ async fn a_signed_request_over_http2_gives_the_same_answer_as_the_web_crate() {
         send_http2(address, &target, &signed).await,
         format!("{expected} HTTP/2.0 host:false")
     );
+}
+
+/// With no fixed scheme, the scheme of the request is not known, whatever the
+/// target says and whatever header a client adds. A signature over
+/// `@authority` alone needs no scheme.
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_fixed_scheme_a_signature_that_needs_the_scheme_is_not_checked() {
+    let web = web_pipeline_with(|builder| builder);
+    let address = serve(app(&web)).await;
+    let origin = format!("{PATH}?{QUERY}");
+    for target in [origin.clone(), format!("http://{AUTHORITY}{origin}")] {
+        for header in [None, Some(("x-forwarded-proto", "http".to_owned()))] {
+            for (signed, expected) in [
+                (
+                    sign(PATH, QUERY),
+                    format!("{STATUS_UNVERIFIED}/{REASON_COMPONENT_UNAVAILABLE}"),
+                ),
+                (
+                    sign_authority(),
+                    format!("{STATUS_VERIFIED}/{REASON_VERIFIED}"),
+                ),
+            ] {
+                let mut headers = signed;
+                headers.extend(header.clone());
+                assert_eq!(
+                    send_http1(address, &target, &headers).await,
+                    format!("{expected} HTTP/1.1 host:true"),
+                    "{target} {header:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Where the element trusts forwarded evidence, the header a gateway adds
+/// gives the scheme.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trusted_gateway_gives_the_scheme() {
+    let web = web_pipeline_with(|builder| builder.set_trust_forwarded_evidence(true));
+    let address = serve(app(&web)).await;
+    let target = format!("{PATH}?{QUERY}");
+    for (scheme, expected) in [
+        ("http", format!("{STATUS_VERIFIED}/{REASON_VERIFIED}")),
+        (
+            "https",
+            format!("{STATUS_INVALID}/{REASON_SIGNATURE_MISMATCH}"),
+        ),
+    ] {
+        let mut headers = sign(PATH, QUERY);
+        headers.push(("forwarded", format!("for=192.0.2.1;proto={scheme}")));
+        assert_eq!(
+            send_http1(address, &target, &headers).await,
+            format!("{expected} HTTP/1.1 host:true")
+        );
+    }
 }
 
 /// A target in absolute form gives `@authority` and `@target-uri` its own
