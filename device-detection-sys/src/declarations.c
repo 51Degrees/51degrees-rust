@@ -133,6 +133,117 @@ size_t fiftyoneDegreesHashGetHardwareProfileScript(
 	char *buffer,
 	size_t length);
 
+uint32_t fiftyoneDegreesHashGetPropertyCount(
+	fiftyoneDegreesDataSetHash *dataSet);
+
+bool fiftyoneDegreesHashGetProperty(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t propertyIndex,
+	uint8_t *valueType,
+	uint8_t *componentId,
+	uint8_t *displayOrder,
+	bool *isMandatory,
+	bool *isList,
+	bool *isObsolete,
+	bool *show,
+	bool *showValues,
+	uint32_t *mapCount,
+	bool *isAvailable,
+	int *requiredPropertyIndex,
+	fiftyoneDegreesException *exception);
+
+bool fiftyoneDegreesHashGetPropertyValueIndexes(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t propertyIndex,
+	uint32_t *firstValueIndex,
+	uint32_t *valueCount,
+	long *defaultValueIndex,
+	fiftyoneDegreesException *exception);
+
+char* fiftyoneDegreesHashGetPropertyText(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t propertyIndex,
+	fiftyoneDegreesPropertyText text,
+	char *buffer,
+	size_t bufferLength,
+	fiftyoneDegreesException *exception);
+
+char* fiftyoneDegreesHashGetPropertyMapText(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t propertyIndex,
+	uint32_t mapIndex,
+	char *buffer,
+	size_t bufferLength,
+	fiftyoneDegreesException *exception);
+
+bool fiftyoneDegreesHashGetValue(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t valueIndex,
+	uint32_t *propertyIndex,
+	void *state,
+	void (*method)(
+		void *state,
+		fiftyoneDegreesValueText text,
+		const char *value),
+	fiftyoneDegreesException *exception);
+
+long fiftyoneDegreesHashGetValueIndex(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t propertyIndex,
+	const char *valueName,
+	fiftyoneDegreesException *exception);
+
+char* fiftyoneDegreesHashGetValueText(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t valueIndex,
+	fiftyoneDegreesValueText text,
+	char *buffer,
+	size_t bufferLength,
+	fiftyoneDegreesException *exception);
+
+uint32_t fiftyoneDegreesHashGetComponentCount(
+	fiftyoneDegreesDataSetHash *dataSet);
+
+bool fiftyoneDegreesHashGetComponent(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t componentIndex,
+	uint8_t *componentId,
+	uint32_t *defaultProfileId,
+	fiftyoneDegreesException *exception);
+
+char* fiftyoneDegreesHashGetComponentName(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t componentIndex,
+	char *buffer,
+	size_t bufferLength,
+	fiftyoneDegreesException *exception);
+
+uint32_t fiftyoneDegreesHashGetProfileCount(
+	fiftyoneDegreesDataSetHash *dataSet);
+
+bool fiftyoneDegreesHashGetProfile(
+	fiftyoneDegreesDataSetHash *dataSet,
+	uint32_t profileIndex,
+	uint32_t *profileId,
+	uint8_t *componentId,
+	fiftyoneDegreesException *exception);
+
+/* Rust passes these enumerations as an int, and has the values as constants. */
+#define CHECK_TEXT(c, value) typedef char check_##c[c == value ? 1 : -1]
+
+typedef int RustPropertyText;
+CHECK_SIZE(RustPropertyText, fiftyoneDegreesPropertyText);
+typedef int RustValueText;
+CHECK_SIZE(RustValueText, fiftyoneDegreesValueText);
+CHECK_TEXT(FIFTYONE_DEGREES_PROPERTY_TEXT_NAME, 0);
+CHECK_TEXT(FIFTYONE_DEGREES_PROPERTY_TEXT_DESCRIPTION, 1);
+CHECK_TEXT(FIFTYONE_DEGREES_PROPERTY_TEXT_CATEGORY, 2);
+CHECK_TEXT(FIFTYONE_DEGREES_PROPERTY_TEXT_URL, 3);
+CHECK_TEXT(FIFTYONE_DEGREES_PROPERTY_TEXT_DEFAULT_VALUE, 4);
+CHECK_TEXT(FIFTYONE_DEGREES_VALUE_TEXT_NAME, 0);
+CHECK_TEXT(FIFTYONE_DEGREES_VALUE_TEXT_DESCRIPTION, 1);
+CHECK_TEXT(FIFTYONE_DEGREES_VALUE_TEXT_URL, 2);
+
 /* fiftyone-common-sys */
 
 typedef struct {

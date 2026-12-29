@@ -30,8 +30,9 @@
 //! The prefix of a key is everything before its first `.`, and keys are
 //! compared without regard to case.
 //!
-//! `id.email`, `id.salt`, `request-query` and `request-path`, as the whole key
-//! or after a `.`, are never shared, even when sharing all evidence. So
+//! `id.email`, `id.salt`, `request-query`, `request-path`, `humanconfidence`
+//! and `humanconfidencepage`, as the whole key or after a `.`, are never
+//! shared, even when sharing all evidence. So
 //! `server.request-path` and `query.id.email` are never shared, while
 //! `query.valid.email` is an ordinary query string parameter. Nor is the key
 //! `server.http-request`, under which a web integration gives the web
@@ -76,13 +77,17 @@ use crate::constants::{
 /// session to the repeat evidence tracker, and is the part of a URL most
 /// likely to carry a name or an identifier. `header.cookie` is the Cookie
 /// header, which carries every cookie. The `51D_` cookies are shared under
-/// their own `cookie.` keys instead.
-const NEVER_SHARED: [&str; 5] = [
+/// their own `cookie.` keys instead. `humanconfidence` is a sealed result,
+/// which is redeemed once, and `humanconfidencepage` names the page it came
+/// from.
+const NEVER_SHARED: [&str; 7] = [
     "id.email",
     "id.salt",
     "request-query",
     "request-path",
     "header.cookie",
+    "humanconfidence",
+    "humanconfidencepage",
 ];
 
 /// True if the lowercase `key` is one of [`NEVER_SHARED`], or ends with a `.`
@@ -390,6 +395,9 @@ mod tests {
         "query.id.salt",
         "header.request-path",
         "header.cookie",
+        "humanconfidence",
+        "query.humanconfidence",
+        "query.humanconfidencepage",
     ];
 
     /// `key` as given, in upper case, and with each letter after a `.` or
@@ -471,6 +479,18 @@ mod tests {
                     filter.include_for(key, &used([key])),
                     "{name}: {key} not shared"
                 );
+            }
+        }
+    }
+
+    /// Neither is shared though the pipeline uses both.
+    #[test]
+    fn a_sealed_result_and_its_page_are_never_shared() {
+        let keys = ["query.humanconfidence", "query.humanconfidencepage"];
+        let used = fiftyone_pipeline_core::EvidenceKeyFilterWhitelist::new(keys);
+        for (name, filter) in both_filters() {
+            for key in keys {
+                assert!(!filter.include_for(key, &used), "{name}: {key} shared");
             }
         }
     }
