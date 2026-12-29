@@ -229,7 +229,7 @@ AfterAll {
 Describe 'ci/check-packages.ps1' {
     It 'passes on this repository' {
         $result = Invoke-Check $script:Root
-        $result.Output | Should -BeLike '*matches the 30 crates*'
+        $result.Output | Should -BeLike '*matches the 31 crates*'
         $result.Failed | Should -BeFalse
     }
 
@@ -449,7 +449,7 @@ Describe 'The release plan of the crates' {
         git -C $script:Repo tag '4.5.19'
         try {
             { Get-Plan $script:Repo } | Should -Throw ('*repository tag 4.5.19 is ' +
-                'above*of 30 crate(s)*ci/start-crate-tags.ps1 -Push*')
+                'above*of 31 crate(s)*ci/start-crate-tags.ps1 -Push*')
         } finally {
             git -C $script:Repo tag -d '4.5.19'
         }

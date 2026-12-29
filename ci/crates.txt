@@ -44,3 +44,4 @@ fiftyone-device-detection-property-keyed
 fiftyone-device-detection-robots-txt
 fiftyone-pipeline-translation
 fiftyone-ip-intelligence-translation
+fiftyone-agent-signature

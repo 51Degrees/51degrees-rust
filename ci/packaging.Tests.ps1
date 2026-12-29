@@ -21,8 +21,11 @@ BeforeDiscovery {
     # The JavaScript builder's performance test reads
     # .github/workflows/nightly-performance.yml and
     # ci/run-performance-tests.ps1.
+    # The agent signature tests use the test-helpers crate, which is not
+    # published.
     $script:TestsReadOutside = @(
         'fiftyone-javascript-builder'
+        'fiftyone-agent-signature'
     )
 }
 
