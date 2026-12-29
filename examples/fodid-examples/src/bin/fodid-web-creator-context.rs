@@ -73,9 +73,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Context;
-use axum::body::Body;
-use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::body::{to_bytes, Body};
+use axum::extract::{OriginalUri, Query, Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::{from_fn, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
@@ -105,11 +106,118 @@ const FIND_OUT_MORE: &[(&str, &str)] = &[
 /// The route the demo page's relative stylesheet URL resolves to.
 const PAGE_CSS_ROUTE: &str = "/examples-main.min.css";
 
-/// The request headers something terminating the connection in front of this
-/// server uses to pass on the TLS and HTTP/2 fingerprints it worked out. These
-/// are the names the service accepts as evidence, so a header that arrives is
-/// forwarded to it unchanged and the page says nothing is missing.
-const FINGERPRINT_HEADERS: [&str; 2] = ["ja4", "h2"];
+/// The largest form body the route through this server reads, the same limit
+/// the web crate's JSON endpoint applies.
+const MAX_FORM_BYTES: usize = 64 * 1024;
+
+/// Whether a request header, URL parameter or form field of this name carries
+/// a value the service would take as the visitor's JA4, HTTP/2 settings or IP
+/// address. The browser can set any of these, so for Human Confidence they
+/// must come from this server and never from the visitor. X-Forwarded-For is
+/// one too, because the web crate takes the client IP from it before the
+/// connection's own address.
+fn is_visitor_transport(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "ja4" || name == "h2" || name == "x-forwarded-for" || name.contains("client-ip")
+}
+
+/// A form or query string without the parameters
+/// [`is_visitor_transport`] names. The other parameters are kept as sent.
+fn without_visitor_parameters(encoded: &str) -> String {
+    encoded
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or_default();
+            !is_visitor_transport(&decode_parameter_name(name))
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// A parameter name with its URL encoding undone, so an encoded name such as
+/// `%6Aa4` is recognised too.
+fn decode_parameter_name(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => decoded.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or_default();
+                match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => {
+                        decoded.push(byte);
+                        i += 2;
+                    }
+                    Err(_) => decoded.push(b'%'),
+                }
+            }
+            other => decoded.push(other),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// A URI with the parameters [`is_visitor_transport`] names taken out of its
+/// query string.
+fn without_visitor_query(uri: &Uri) -> Uri {
+    let Some(query) = uri.query() else {
+        return uri.clone();
+    };
+    let kept = without_visitor_parameters(query);
+    let path_and_query = if kept.is_empty() {
+        uri.path().to_owned()
+    } else {
+        format!("{}?{kept}", uri.path())
+    };
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = path_and_query.parse().ok();
+    Uri::from_parts(parts).unwrap_or_else(|_| uri.clone())
+}
+
+/// Takes the visitor's JA4, HTTP/2 and IP address values out of a request to
+/// the route through this server, from its headers, its query string and its
+/// form body, before the web crate turns them into evidence. Without this a
+/// visitor could choose the values the service judges for Human Confidence.
+/// The web crate then takes the client IP from this connection, which is the
+/// address this server measured.
+async fn strip_visitor_transport(request: Request, next: Next) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let names: Vec<_> = parts
+        .headers
+        .keys()
+        .filter(|name| is_visitor_transport(name.as_str()))
+        .cloned()
+        .collect();
+    for name in names {
+        parts.headers.remove(name);
+    }
+    parts.uri = without_visitor_query(&parts.uri);
+    if let Some(OriginalUri(original)) = parts.extensions.get::<OriginalUri>().cloned() {
+        parts
+            .extensions
+            .insert(OriginalUri(without_visitor_query(&original)));
+    }
+    let body = if parts.method == Method::POST {
+        let Ok(bytes) = to_bytes(body, MAX_FORM_BYTES).await else {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        };
+        let Ok(form) = std::str::from_utf8(&bytes) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let kept = without_visitor_parameters(form);
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(kept.len()));
+        Body::from(kept)
+    } else {
+        body
+    };
+    next.run(Request::from_parts(parts, body)).await
+}
 
 /// Where the page sends a visitor whose account holds no licence keys, so the
 /// licence-scoped identifiers the demo shows cannot be created.
@@ -222,7 +330,8 @@ fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
     Ok(Router::new()
         .route(&javascript_route, get(javascript_handler))
         .route(&json_route, post(json_handler))
-        .with_state(state))
+        .with_state(state)
+        .layer(from_fn(strip_visitor_transport)))
 }
 
 // [example]
@@ -245,16 +354,21 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         "51Did creator context demo listening on http://localhost:{}/",
         bound.port()
     );
-    axum::serve(listener, app)
-        .await
-        .context("serving the application")
+    // With the connection's address, which the web crate gives the service as
+    // the client IP on the route through this server.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .context("serving the application")
 }
 // [example]
 
 /// The page, with a fresh single-use challenge per load. The challenge is bound
 /// through both verification steps by the cloud, so a result verified under one
 /// page load cannot be redeemed under another.
-async fn home(State(demo): State<Demo>, headers: HeaderMap) -> Response {
+async fn home(State(demo): State<Demo>) -> Response {
     let mut random = [0u8; 16];
     if let Err(error) = getrandom::fill(&mut random) {
         return (
@@ -264,14 +378,6 @@ async fn home(State(demo): State<Demo>, headers: HeaderMap) -> Response {
             .into_response();
     }
     let challenge: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let fingerprints = if FINGERPRINT_HEADERS
-        .iter()
-        .any(|name| headers.contains_key(*name))
-    {
-        "present"
-    } else {
-        "absent"
-    };
     Html(
         page_with_find_out_more()
             .replace("__RESOURCE__", demo.client.resource_key())
@@ -281,7 +387,6 @@ async fn home(State(demo): State<Demo>, headers: HeaderMap) -> Response {
                 "__PROXY_SCRIPT__",
                 &WebIntegrationOptions::default().javascript_endpoint,
             )
-            .replace("__FINGERPRINTS__", fingerprints)
             .replace("__PROXY__", if demo.proxy { "on" } else { "off" })
             .replace("__CONTACT__", &CONTACT_URL.replace('&', "&amp;")),
     )
@@ -658,35 +763,78 @@ mod tests {
         )
     }
 
-    /// The page warns that the transport factors are missing only when no
-    /// fingerprint reached this server. Something terminating the connection
-    /// in front of it passes one on under the name the service accepts, and
-    /// the warning then has nothing to say.
+    /// The route through this server takes every JA4, HTTP/2 and client IP
+    /// value the browser sends out of the request before the web crate
+    /// turns it into evidence, from the headers, the query string and the
+    /// form body alike, and keeps everything else as sent.
     #[tokio::test]
-    async fn the_page_reports_a_fingerprint_only_when_a_header_carries_one() {
-        let app = app_over(FakeCloud {
-            public_key_pem: String::new(),
-            redeem_status: 500,
-            redeem_body: "",
-        });
-
-        let page = body_string(get(&app, "/").await).await;
-        assert!(page.contains("var FINGERPRINTS = \"absent\""));
-
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/")
-                    .header("ja4", "t13d1516h2_8daaf6152771_b186095e22b6")
-                    .body(Body::empty())
-                    .unwrap(),
+    async fn the_route_through_this_server_drops_the_visitors_transport_values() {
+        // Answers with what reached the handler, as the web crate sees it.
+        async fn echo(request: Request<Body>) -> String {
+            let (parts, body) = request.into_parts();
+            let mut headers: Vec<String> =
+                parts.headers.keys().map(|name| name.to_string()).collect();
+            headers.sort();
+            let original = parts
+                .extensions
+                .get::<OriginalUri>()
+                .map(|OriginalUri(uri)| uri.to_string())
+                .unwrap_or_default();
+            let body = to_bytes(body, MAX_FORM_BYTES).await.unwrap();
+            format!(
+                "headers={}\nuri={}\noriginal={original}\nbody={}",
+                headers.join(","),
+                parts.uri,
+                String::from_utf8_lossy(&body)
             )
-            .await
-            .unwrap();
-        let page = body_string(response).await;
-        assert!(page.contains("var FINGERPRINTS = \"present\""));
+        }
+        let app = Router::new()
+            .route("/script.js", axum::routing::get(echo))
+            .route("/json", axum::routing::post(echo))
+            .layer(from_fn(strip_visitor_transport));
+        let visitor = "ja4=t13d&h2=1:65536&client-ip=203.0.113.7\
+            &true-client-ip-51d=203.0.113.8&Client-IP-51d=203.0.113.9&%6Aa4=x";
+        for (method, path, body) in [
+            (
+                "GET",
+                format!("/script.js?id.usage=non-marketing&{visitor}"),
+                String::new(),
+            ),
+            (
+                "POST",
+                "/json".to_owned(),
+                format!("sequence=2&51D_BT7=a&{visitor}"),
+            ),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header("ja4", "t13d")
+                .header("h2", "1:65536")
+                .header("client-ip", "203.0.113.7")
+                .header("true-client-ip-51d", "203.0.113.8")
+                .header("x-forwarded-for", "203.0.113.10")
+                .header("user-agent", "Mozilla/5.0")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap();
+            let seen = body_string(app.clone().oneshot(request).await.unwrap()).await;
+            for name in ["ja4", "h2", "client-ip", "203.0.113", "x-forwarded-for"] {
+                assert!(
+                    !seen.to_ascii_lowercase().contains(name),
+                    "{name} reached the handler in {seen}"
+                );
+            }
+            assert!(seen.contains("user-agent"), "{seen}");
+            if method == "GET" {
+                assert!(
+                    seen.contains("uri=/script.js?id.usage=non-marketing\n"),
+                    "{seen}"
+                );
+            } else {
+                assert!(seen.contains("body=sequence=2&51D_BT7=a"), "{seen}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -716,7 +864,6 @@ mod tests {
             "__RESOURCE__",
             "__CHALLENGE__",
             "__PROXY_SCRIPT__",
-            "__FINGERPRINTS__",
             "__PROXY__",
             "__CONTACT__",
         ] {

@@ -1,0 +1,25 @@
+[package]
+publish = false  # internal example crate, not for crates.io
+name = "human-confidence-gate-examples"
+version = "4.5.2"
+description = "Two Human Confidence gates in front of a retailer's product pages and price API: one with a holding page that redeems the sealed value, and one that sends the JA4 and HTTP/2 settings a TLS terminator measures. Neither uses a 51Degrees crate."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+# The same web server the other web examples use.
+axum.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net"] }
+# The HTTP client the cloud crates already bring in, with form bodies, JSON
+# answers and a whole-request timeout.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "form", "json"] }
+serde_json.workspace = true
+# Random session ids and transaction values. The standard library has none.
+getrandom = "0.3"
+
+[lints]
+workspace = true
