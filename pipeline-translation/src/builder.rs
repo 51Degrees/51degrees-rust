@@ -79,7 +79,8 @@ impl TranslationEngineBuilder {
     /// It is a locale, such as `fr_FR` or `fr-FR`, or a language, such as
     /// `fr`, in any letter case. A language is the first locale of it in
     /// alphabetical order that has a source, so `fr` is `fr_FR` where that is
-    /// the only French source. The evidence is never used, even where no
+    /// the only French source. A locale with no source is taken as its
+    /// language, so `fr_CA` is `fr_FR` there too. The evidence is never used, even where no
     /// source matches, and the missing translation behavior then applies. A
     /// blank text fixes no language.
     pub fn set_fixed_language(mut self, language: impl Into<String>) -> Self {
@@ -297,24 +298,26 @@ fn find_locale(text: &str) -> Option<&str> {
 /// [`TranslationEngineBuilder::set_fixed_language`] says. A text that is
 /// neither a locale nor a language with a source is given as it is.
 fn fixed_locale(language: &str, languages: &Languages) -> String {
-    if let Some(locale) = find_locale(language) {
-        return locale.to_owned();
-    }
     let is_letters = |text: &str| text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic());
-    if let Some((name, country)) = language.split_once(['_', '-']) {
-        if is_letters(name) && is_letters(country) {
-            return format!("{}_{}", name.to_lowercase(), country.to_uppercase());
-        }
-    }
-    let first = is_letters(language)
-        .then(|| format!("{}_", language.to_lowercase()))
-        .and_then(|prefix| {
-            languages
-                .locales()
-                .filter(|locale| locale.starts_with(&prefix))
-                .min()
-        });
-    first.unwrap_or(language).to_owned()
+    let locale = find_locale(language).map(str::to_owned).or_else(|| {
+        let (name, country) = language.split_once(['_', '-'])?;
+        (is_letters(name) && is_letters(country))
+            .then(|| format!("{}_{}", name.to_lowercase(), country.to_uppercase()))
+    });
+    let name = match &locale {
+        Some(locale) if languages.translator(locale).is_some() => return locale.clone(),
+        Some(locale) => &locale[..2],
+        None if is_letters(language) => language,
+        None => return language.to_owned(),
+    };
+    let prefix = format!("{}_", name.to_lowercase());
+    languages
+        .locales()
+        .filter(|locale| locale.starts_with(&prefix))
+        .min()
+        .map(str::to_owned)
+        .or(locale)
+        .unwrap_or_else(|| language.to_owned())
 }
 
 /// The locale a source's name gives, from its second last part between dots.
@@ -397,6 +400,9 @@ mod tests {
             ("FR", "fr_FR"),
             ("es", "es_ES"),
             ("en", "en_GB"),
+            // No source has the locale, so its language decides.
+            ("es_AR", "es_ES"),
+            ("en-us", "en_GB"),
             // No source has these.
             ("de_DE", "de_DE"),
             ("de", "de"),
