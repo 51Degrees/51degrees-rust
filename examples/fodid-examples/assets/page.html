@@ -65,12 +65,10 @@
     transport are therefore not recorded, and every other factor is
     checked as normal. The third party route above does have them,
     because there the browser connects to the service itself.</p>
-    <p>A real deployment need not lose them either. Whatever terminates
-    the connection in front of the server, which is usually a CDN, works
-    the two fingerprints out and passes them on as the <code>ja4</code>
-    and <code>h2</code> request headers, which this example forwards to
-    the service as evidence with no code of its own. Where they arrive
-    this notice does not appear.</p>
+    <p>This server drops any <code>ja4</code>, <code>h2</code> or client
+    IP value the browser sends, because the browser can set them to
+    anything. It gives the service the address of its own connection to
+    the browser as the client IP instead.</p>
   </div>
 
   <h3 class="c-eg-page__heading">Result</h3>
@@ -238,9 +236,6 @@
   // "on" when this server mounted that route at start, and "off" when it
   // could not, in which case only the direct route is offered.
   var PROXY = "__PROXY__";
-  // Whether a JA4 or H2 fingerprint reached this server from whatever
-  // terminates the connection in front of it.
-  var FINGERPRINTS = "__FINGERPRINTS__";
   // The email address the deterministic identifier derives from when
   // the box is left as it ships.
   var DEFAULT_EMAIL = "demo@51did.example";
@@ -281,7 +276,7 @@
   if (/^http:/i.test(API)) {
     document.getElementById("plain-http").style.display = "";
   }
-  if (mode === "proxy" && FINGERPRINTS !== "present") {
+  if (mode === "proxy") {
     document.getElementById("proxy-note").style.display = "";
   }
 

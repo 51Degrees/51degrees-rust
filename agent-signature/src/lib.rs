@@ -52,21 +52,12 @@
 //! Absent, which is never evidence against the request. The element never
 //! fails a request, whatever the headers hold.
 //!
-//! ## A signed request is a crawler's
+//! ## Device detection
 //!
-//! A request that carries a Web Bot Auth signature is a crawler's, whether or
-//! not the signature verifies. The element shares device detection's element
-//! data, under the key `device`, and where device detection ran before it,
-//! sets `IsCrawler` True for such a request, whatever device detection found
-//! from the user agent, so Human Confidence after it gives Low. A request
-//! carries a Web Bot Auth signature when it has both the `Signature` and
-//! `Signature-Input` headers and at least one of its signatures is tagged
-//! `web-bot-auth`, as section 5.2 of
-//! [the protocol draft](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/)
-//! says, whatever its status. A `Signature-Agent` header alone, one of the
-//! two headers alone, or a signature with another tag leaves `IsCrawler` as
-//! device detection found it. Where no device detection ran before the
-//! element, it sets nothing.
+//! The element gives only its own properties, and leaves device detection's
+//! as they are. So it can go anywhere in the pipeline, in a parallel group
+//! too. `IsCrawler` is true for a request with a Web Bot Auth signature if
+//! the data file has the pseudo header for it.
 //!
 //! ## The evidence
 //!
@@ -85,8 +76,10 @@
 //! also accepts the same eight names under `query.`, being `query.signature`,
 //! `query.signature-input`, `query.signature-agent`, `query.host`,
 //! `query.protocol`, `query.request-method`, `query.request-path` and
-//! `query.request-query`. It accepts no other key. With the option off, which
-//! is the default, it accepts no `query.` key at all. With it on, the element
+//! `query.request-query`. With the option off, which is the default, it accepts
+//! `query.signature` and `query.signature-input` alone, and a Web Bot Auth
+//! signature found there reports Unverified with the reason
+//! ForwardedNotTrusted. With it on, the element
 //! reads the `query.` keys where `query.signature` or `query.signature-input`
 //! holds something, and the request's own headers where both are blank or
 //! missing. It never reads a mix of the `query.` keys and the `header.` and
@@ -97,9 +90,21 @@
 //! leave out an empty port, as in `example.com:`, the same way as the default
 //! port of the scheme.
 //!
+//! Where no scheme is set with
+//! [`AgentSignatureElementBuilder::set_fixed_scheme`], the element also accepts
+//! `server.request-scheme`, `header.forwarded`, `header.x-origin-proto`, and
+//! `header.x-forwarded-proto`. They settle the scheme of `@scheme`,
+//! `@target-uri`, and the default port of `@authority`, and the three headers
+//! count only with forwarded evidence trusted. A signature read from the
+//! `query.` keys takes its scheme from `query.protocol` alone, whether or not
+//! one is set. Where the scheme is not known, a signature that needs it reports
+//! Unverified with the reason ComponentUnavailable. The element names none of
+//! these keys, nor any `query.` key, in the list a caller reads to learn what
+//! to send.
+//!
 //! A signature may cover any request header, but the element reads a covered
-//! header only from the keys above, under the prefix the signature arrived
-//! under. A signature covering any other header, such as `content-type`,
+//! header only from the first eight keys above, under the prefix the signature
+//! arrived under. A signature covering any other header, such as `content-type`,
 //! reports Unverified with the reason ComponentUnavailable, with forwarded
 //! evidence trusted or not. The element does not read such a header from
 //! other evidence or from the web request a web integration gives as
@@ -184,6 +189,9 @@ mod http;
 mod keys;
 mod messages;
 mod pending;
+mod registries;
+mod request_text;
+mod scheme;
 mod signature_agent;
 mod signature_base;
 mod signature_input;

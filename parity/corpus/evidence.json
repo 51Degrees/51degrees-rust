@@ -1176,7 +1176,7 @@
   },
   {
     "id": "agent-signature-query-string",
-    "about": "The signed request of agent-signature-verified put in the query string, which the element does not trust by default.",
+    "about": "The signed request of agent-signature-verified put in the query string. The element does not trust it by default and says so.",
     "pipeline": "agent-signature",
     "evidence": {
       "header.host": "example.com",

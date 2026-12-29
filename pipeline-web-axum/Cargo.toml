@@ -39,8 +39,8 @@ fiftyone-json-builder = { version = "4.5.2", path = "../json-builder" }
 fiftyone-javascript-builder = { version = "4.5.2", path = "../javascript-builder" }
 # The request line test serves a real socket over HTTP/1.1 and HTTP/2, with a
 # hyper client for each, and checks a signed request with the Agent Signature
-# element. That crate is not published, so it is named by path alone, which
-# cargo publish leaves out of the published manifest.
+# element. That crate is published after this one, so it is named by path
+# alone, which cargo publish leaves out of the published manifest.
 axum = { workspace = true, features = ["http2"] }
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

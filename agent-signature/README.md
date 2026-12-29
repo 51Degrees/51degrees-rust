@@ -26,7 +26,7 @@ It reports twelve properties under the element data key `agent-signature`.
 | Property | What it holds |
 | --- | --- |
 | `AgentSignature` | Absent, Invalid, Unverified, Timeout or Verified. Always has a value. |
-| `AgentSignatureReason` | Why, as one of eighteen reason codes. Always has a value. |
+| `AgentSignatureReason` | Why, as one of 19 reason codes. Always has a value. |
 | `AgentSignatureAgent` | The `Signature-Agent` member value as the agent sent it. |
 | `AgentSignatureKeyId` | The `keyid` parameter, the thumbprint of the key. |
 | `AgentSignatureAlgorithm` | The algorithm the signature was checked with. |
@@ -42,44 +42,21 @@ Each property with no value says why. Almost no traffic is signed today, so a
 request with no signature reports Absent, which is never evidence against the
 request, and the element never fails a request whatever the headers hold.
 
-### A signed request is a crawler's
+### Device detection
 
-A request that carries a Web Bot Auth signature is a crawler's, whether or not
-the signature verifies. So where device detection ran before the element, the
-element sets device detection's `IsCrawler` True for such a request, whatever
-device detection found from the user agent, and Human Confidence after it
-gives Low. A request carries a Web Bot Auth signature when it has both the
-`Signature` and `Signature-Input` headers, and at least one of its signatures
-is tagged `web-bot-auth`, as section 5.2 of the
-[protocol draft](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/)
-says. A `Signature-Agent` header alone, one of the two headers alone, or a
-signature with another tag doesn't count, and leaves `IsCrawler` as device
-detection found it. Where no device detection ran before it, the element sets
-nothing.
-
-Add the element after device detection, and outside any parallel group. A
-member of a group writes only its own element data, so in a group the element
-sets no `IsCrawler`, though it still gives its own properties. The pipeline
-is still built either way, and the build writes a warning where device
-detection runs after the element, or where the element is a member of a
-parallel group.
+The element gives only its own properties, and leaves device detection's as they
+are. So it can go anywhere in the pipeline, in a parallel group too. `IsCrawler`
+is true for a request with a Web Bot Auth signature if the data file has the
+pseudo header for it.
 
 ## Using it
-
-The crate isn't published on crates.io, so take it from this repository. Take
-`fiftyone-pipeline-core`, and every other 51Degrees crate your application
-uses, from the same place, so that they all share one copy of each crate. A
-51Degrees crate from crates.io beside them would bring a second copy of
-`fiftyone-pipeline-core`, and the element wouldn't fit your pipeline. Pin a
-commit with `rev`, so that a build doesn't move with the branch.
 
 Turn on the `reqwest-client` feature for the built-in HTTP client, which
 follows no redirects, or supply a client of your own with `set_http_client`.
 
-```toml
-[dependencies]
-fiftyone-agent-signature = { git = "https://github.com/51Degrees/51degrees-rust", rev = "<commit>", features = ["reqwest-client"] }
-fiftyone-pipeline-core = { git = "https://github.com/51Degrees/51degrees-rust", rev = "<commit>" }
+```sh
+cargo add fiftyone-pipeline-core
+cargo add fiftyone-agent-signature --features reqwest-client
 ```
 
 ```rust
@@ -110,14 +87,15 @@ where its adapter supplies the request line.
 With `set_trust_forwarded_evidence` on, the element also accepts the same
 eight names under `query.`, such as `query.signature` and
 `query.request-path`, for a service that receives evidence forwarded by a
-caller's own pipeline. It accepts no other key. With the option off, which is
-the default, it accepts no `query.` key at all. With it on, the element reads
+caller's own pipeline. With the option off, which is the default, it accepts
+`query.signature` and `query.signature-input` alone. With it on, the element reads
 the `query.` keys where `query.signature` or `query.signature-input` holds
 something, and the request's own headers where both are blank or missing. It
 never reads a mix of the `query.` keys and the `header.` and `server.` keys.
 
 A signature may cover any request header, but the element reads a covered
-header only from the keys above, under the prefix the signature arrived under.
+header only from the first eight keys above, under the prefix the signature
+arrived under.
 A signature covering any other header, such as `content-type`, reports
 Unverified with the reason ComponentUnavailable, with forwarded evidence
 trusted or not. The element does not read such a header from other evidence or
@@ -127,6 +105,33 @@ ETag and the `Vary` header, so a cached Verified answer could otherwise be
 given to a request that differs only in that header. A signature covering
 `@authority` and `signature-agent`, as the protocol draft's own example does,
 needs only the accepted headers.
+
+A signature can cover the scheme of the request, on its own or as part of the
+address. For a signature under the `query.` keys, the scheme is
+`query.protocol` and nothing else, whatever `set_fixed_scheme` says. For any
+other, the element takes the scheme from the first of these that applies.
+
+1. The scheme set with `set_fixed_scheme`.
+2. The `Forwarded`, `X-Origin-Proto`, and `X-Forwarded-Proto` headers, if
+   `set_trust_forwarded_evidence` is on. If two of them disagree, or one can't
+   be read, the scheme isn't known.
+3. `server.request-scheme`, the scheme of the connection.
+4. `header.protocol`, if there's no `server.request-scheme` and none of those
+   three headers.
+
+If the scheme isn't known, a signature that needs it is Unverified with the
+reason ComponentUnavailable.
+
+axum doesn't say if a connection is secured, so `fiftyone-pipeline-web-axum`
+gives an empty `server.request-scheme`. Call `set_fixed_scheme("https")` if
+people reach your site over HTTPS. That's also the right setting if your
+gateway takes HTTPS and calls your site over HTTP.
+
+Sometimes a request has no signature headers, but its query string or form has
+a `signature` and a `signature-input` that says `web-bot-auth`. That's a
+signature another server passed on. The element doesn't check it and reports
+Unverified with the reason ForwardedNotTrusted. The server that received the
+headers is the place to check it.
 
 The element also holds what it reads to these rules.
 
@@ -165,21 +170,32 @@ a lookup was refused at the limit, so that failure is remembered as any other
 is. A fetch connects only to an address that the IANA IPv4 and IPv6
 Special-Purpose Address Registries don't mark as not globally reachable (RFC
 6890 sections 2.2.2 and 2.2.3, with globally reachable as RFC 8190 section 2.1
-defines it), and never to a multicast address. An IPv6 address that carries an
-IPv4 address is held to the same rule for the IPv4 address it carries. The
-rule covers an address written in the URI and every address a host name
-resolves to. `ReqwestClient` resolves the name itself, once, checks each
+defines it), and never to a multicast or IPv6 site-local (RFC 3879) address. An
+IPv6 address that carries an IPv4 address is held to the same rule for the IPv4
+address it carries. The rule covers an address written in the URI and every
+address a host name resolves to. `ReqwestClient` resolves the name itself, once, checks each
 address and connects only to one that passed, and it reads no proxy from the
-environment. A client supplied with `set_http_client` resolves names itself,
-so it must apply the same rule when it connects, or send the fetches through a
-proxy that does. A document that arrives from any address other than the one
-asked for is refused.
+environment. Where several passed, it tries a TCP connection to each in order,
+except the last, and tries at most eight. Each attempt has an equal share of the
+time left among the addresses still to try. The request then goes, over a
+connection of its own, to the first address that took one, or to the last where
+none did. Where the request's own connection can't be made, the addresses after
+that one are tried in the same way. That connection has all the time that is
+left and not a share, so where the address gives it no answer, the fetch ends at
+its timeout and no other address is tried. All of it is within the one fetch
+timeout. The request is sent by a reqwest client that sends one at a time and
+has a thread of its own. It is taken once the address is chosen, is built when
+none is idle, and is kept for later fetches, so there are at most as many as
+requests that were being sent at once. A client supplied with `set_http_client`
+resolves names itself, so it must apply the same rule when it connects, or send
+the fetches through a proxy that does. A document that arrives from any address
+other than the one asked for is refused.
 
 A warning is logged once an hour for each address and kind of document whose
-fetch was tried and failed, for up to 1,000 of them an hour. An address the
-element does not fetch is logged at debug level, except that a name a client of
-your own refuses is logged as a warning, because the element cannot tell why
-that client failed. A client that never returns is not stopped, and each hour's
+fetch was tried and failed, for up to 1,000 of them an hour. A key directory's
+or card's address that the element does not fetch is logged at debug level,
+except that a name a client of your own refuses is logged as a warning, because
+the element cannot tell why that client failed. A client that never returns is not stopped, and each hour's
 first Timeout for that directory is logged as a warning. The cards that
 registries list are held to the same rule and limit, counted apart from the
 cards that requests name. A warning at the end of each registry read says how
@@ -188,11 +204,28 @@ address is not one to fetch is not counted as a card. The warning of a shared
 secret, once an hour for each key id, and the one of a first Timeout, once an
 hour for each directory, have the same limit.
 
-Where registries of agent cards are configured, each must be HTTPS with no
-user information, and they are read once for the life of the element. A
-registry or card that cannot be fetched at that read, for any reason, is not
-tried again until the element is built again. That includes one whose host
-name lookup was refused at the limit. Only the card properties are affected.
+Each address, key id, and failure reason in a log entry about a request is
+written as `FlowData::error_log_text` gives it, before it is cut to 200
+characters. A cloud request engine in the same pipeline leaves out the License
+Key, the sealed result, and the transaction there. A fetch runs on a thread of
+its own, so its entries use a copy of the request's evidence, and have
+`(hidden)` alone for an address or a reason where the pipeline is gone or an
+element has replaced a value in it.
+
+Where registries of agent cards are configured, each must be HTTPS with no user
+information. A registry at an address that a fetch doesn't connect to isn't
+read, and a warning in the log says so. A registry, and each card it lists, is
+kept for one hour from the end of its own fetch. The next signature that names a
+key directory or a `jwks_uri` then starts a new read in the background, and
+nothing is fetched while none arrives. Each fetch has a fetch timeout of its
+own, and the read goes on to the end of the list, unless a client hasn't
+returned a second after that time. Until the new read has a card, the one from
+the read before is used in its own hour. Where neither is there, the request
+waits within its wait budget and the first fetch timeout of the read. A registry
+or card that cannot be fetched, for any reason, is tried again at the next read.
+Each registry is read on its own, and where two have a card for the same keys,
+the first one set counts, once it has its card. Only the card properties are
+affected.
 
 ## Settings
 
@@ -207,7 +240,8 @@ name lookup was refused at the limit. Only the card properties are affected.
 | `set_clock_skew` | 60 seconds |
 | `set_max_lifetime` | No limit |
 | `set_registry` | None |
-| `set_trust_forwarded_evidence` | Off |
+| `set_trust_forwarded_evidence` | Off. Turn it on only in a service of your own that only your own servers can call |
+| `set_fixed_scheme` | None. Otherwise `http` or `https` |
 | `set_allow_legacy_signature_agent` | On |
 | `set_allow_inline_directory` | Off |
 | `set_max_response_bytes` | 262,144 bytes |

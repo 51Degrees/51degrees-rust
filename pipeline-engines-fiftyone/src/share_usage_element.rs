@@ -44,7 +44,9 @@
 //! [error-handling section](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/usage-sharing-element.md#error-handling)
 //! requires. Each failed send is logged with what the endpoint answered, as
 //! the specification's request detail requires, and the back-off below
-//! bounds how many there can be. A full queue is logged at most once a
+//! bounds how many there can be. That entry leaves out each License Key,
+//! sealed Human Confidence result, page id, transaction, and challenge in the
+//! evidence sent, under any prefix. A full queue is logged at most once a
 //! minute, with a count of the records discarded since the last message.
 //!
 //! # Back-off after failed sends
@@ -82,9 +84,10 @@
 //! request as `server.http-request` (read with
 //! [`Evidence::http_request`]), every value of that request. A key found in
 //! both is shared once, with the evidence's value. Which of the keys it finds
-//! are shared is decided by [`ShareUsageElement::shared_evidence_filter`].
-//! The ignore filter reads every key of the evidence, but only the keys of
-//! the web request that are shared.
+//! are shared is decided by [`ShareUsageElement::shared_evidence_filter`], and
+//! the `Referer` header is shared up to its first `?`.
+//! The ignore filter reads every key of the evidence. Of the web request it
+//! reads the keys that are shared and the ones that are never passed on.
 //!
 //! # Transport and the `share-usage-transport` feature
 //!
@@ -133,8 +136,8 @@ use std::time::{Duration, Instant};
 
 use fiftyone_pipeline_core::constants::EVIDENCE_CLIENT_IP_KEY;
 use fiftyone_pipeline_core::{
-    Error, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
-    Pipeline, PropertyMetaData, Result,
+    passed_on_value, Error, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData,
+    FlowElement, Pipeline, PropertyMetaData, Result,
 };
 
 use crate::constants::{
@@ -149,10 +152,12 @@ use crate::constants::{
     SHARE_USAGE_FAILURES_TO_ENTER_RECOVERY_MIN, SHARE_USAGE_FAILURES_WINDOW_SECONDS_MIN,
     SHARE_USAGE_RECOVERY_MULTIPLIER_MIN,
 };
-use crate::evidence_filter::{EvidenceKeyFilterShareUsage, EvidenceKeyFilterShareUsageTracker};
+use crate::evidence_filter::{
+    is_never_passed_on, EvidenceKeyFilterShareUsage, EvidenceKeyFilterShareUsageTracker,
+};
 use crate::sequence_element::parse_sequence;
 use crate::share_usage_tracker::ShareUsageTracker;
-use crate::usage_record::{write_document, StaticInfo, UsageRecord};
+use crate::usage_record::{write_document, StaticInfo, UsageRecord, Withheld};
 use crate::usage_sink::{UsageBatch, UsageSink};
 
 /// The smallest value accepted for the minimum entries per message. A message
@@ -654,6 +659,7 @@ impl HttpUsageSink {
 #[cfg(feature = "share-usage-transport")]
 impl UsageSink for HttpUsageSink {
     fn receive(&self, batch: UsageBatch) -> std::result::Result<(), SinkError> {
+        let withheld = Withheld::of(batch.records());
         let body = batch
             .gzip()
             .map_err(|e| format!("The message could not be compressed: {e}"))?;
@@ -669,7 +675,8 @@ impl UsageSink for HttpUsageSink {
         if status == reqwest::StatusCode::OK {
             return Ok(());
         }
-        let content = response.text().unwrap_or_default();
+        // The values are left out, and then the text is cut.
+        let content = withheld.leave_out(&response.text().unwrap_or_default());
         let content: String = content
             .chars()
             .take(MAX_LOGGED_RESPONSE_CHARACTERS)
@@ -933,10 +940,10 @@ impl ShareUsageElement {
 
     /// True if a pair in the ignore filter matches, so the request is not
     /// shared. Each key is read from the evidence, and from the web request
-    /// only when the shared evidence filter includes it, so a key of the
-    /// request that is not shared and that no element accepts never stops a
-    /// request being shared. A key in both has the evidence's value. `used`
-    /// is the pipeline's filter.
+    /// only when the shared evidence filter includes it or it is one that is
+    /// never passed on, so any other key of the request that is not shared
+    /// never stops a request being shared. A key in both has the evidence's
+    /// value. `used` is the pipeline's filter.
     fn is_ignored(&self, evidence: &Evidence, used: &dyn EvidenceKeyFilter) -> bool {
         self.config
             .ignore_flow_data_evidence_filter
@@ -945,7 +952,7 @@ impl ShareUsageElement {
                 let found = evidence.get(key).or_else(|| {
                     evidence
                         .http_request()
-                        .filter(|_| self.filter.include_for(key, used))
+                        .filter(|_| self.filter.include_for(key, used) || is_never_passed_on(key))
                         .and_then(|request| request.get(key))
                 });
                 found == Some(value.as_str())
@@ -1181,20 +1188,30 @@ impl EvidenceKeyFilter for ForPipeline<'_> {
 /// evidence and, when a web integration gave it, the web request. A key in
 /// both has the evidence's value and the web request's place and spelling,
 /// so a record lists the request's values in the order the request gave
-/// them, followed by the evidence the request does not hold. Borrowed when
-/// there is no web request.
+/// them, followed by the evidence the request does not hold. Each value is as
+/// [`passed_on_value`] gives it, so a record and the repeat check hold the
+/// same. Borrowed when there is no web request and no value differs.
 pub(crate) fn found_evidence(evidence: &Evidence) -> Cow<'_, Evidence> {
-    let Some(request) = evidence.http_request() else {
+    // The filter decides which keys are shared, so none is left out here.
+    fn shared<'a>(key: &str, value: &'a str) -> &'a str {
+        passed_on_value(key, value).unwrap_or(value)
+    }
+    let request = evidence.http_request();
+    if request.is_none()
+        && evidence
+            .iter()
+            .all(|(key, value)| shared(key, value).len() == value.len())
+    {
         return Cow::Borrowed(evidence);
-    };
+    }
     let mut found = Evidence::builder();
-    for entry in request.entries() {
+    for entry in request.iter().flat_map(|request| request.entries()) {
         let value = evidence.get(entry.key()).unwrap_or(entry.value());
-        found = found.add(entry.key_as_given(), value);
+        found = found.add(entry.key_as_given(), shared(entry.key(), value));
     }
     for entry in evidence.entries() {
-        if !request.contains_key(entry.key()) {
-            found = found.add(entry.key_as_given(), entry.value());
+        if !request.is_some_and(|request| request.contains_key(entry.key())) {
+            found = found.add(entry.key_as_given(), shared(entry.key(), entry.value()));
         }
     }
     Cow::Owned(found.build())
@@ -1512,6 +1529,7 @@ impl Worker {
         if batch.is_empty() {
             return true;
         }
+        let withheld = Withheld::of(&batch);
         match self.deliver(batch) {
             Ok(()) => {
                 self.success_count.fetch_add(1, Ordering::Relaxed);
@@ -1520,9 +1538,13 @@ impl Worker {
             Err(detail) => {
                 // Expendable: a failure is counted and logged, never
                 // propagated. Each failure is logged with what the endpoint
-                // answered, and the back-off bounds how many there can be.
+                // answered, without the values `Withheld` names, and the
+                // back-off bounds how many there can be.
                 self.fail_count.fetch_add(1, Ordering::Relaxed);
-                log::warn!("Usage sharing failed to deliver a message. {detail}.");
+                log::warn!(
+                    "Usage sharing failed to deliver a message. {}.",
+                    withheld.leave_out(&detail)
+                );
                 false
             }
         }
@@ -1986,7 +2008,11 @@ mod tests {
             .add("Query.ID.Email", "never-shared-3")
             .add("Id.Salt", "never-shared-4")
             .add("request-path", "/never-shared-5")
+            .add("Query.HumanConfidence", "never-shared-6")
+            .add("query.humanconfidencepage", "never-shared-7")
             .add("header.Cookie", "cookie-header")
+            .add("Header.Authorization", "never-shared-8")
+            .add("header.PROXY-Authorization", "never-shared-9")
             .add("session.51D_Seen", "session-51d")
             .add("Session.Other", "session-other")
             .build()
@@ -2148,6 +2174,36 @@ mod tests {
         share(config, capture.clone(), Vec::new(), requests);
         let xml = capture.messages().concat();
         assert!(xml.contains(">one</"), "{xml}");
+    }
+
+    /// A pair on a key that is never passed on stops a request being shared,
+    /// in the evidence and in the web request, whatever the case of its key.
+    #[test]
+    fn the_ignore_filter_reads_the_keys_never_passed_on() {
+        for key in [
+            "Header.Authorization",
+            "header.proxy-authorization",
+            "Query.Signature",
+            "query.request-path",
+        ] {
+            for in_request in [false, true] {
+                let capture = Capture::default();
+                share(
+                    ShareUsageConfig::builder()
+                        .ignore_flow_data_evidence_filter([(key, "1")])
+                        .build(),
+                    capture.clone(),
+                    Vec::new(),
+                    vec![
+                        holding(in_request, &[(key, "1"), ("header.x-test", "a")]),
+                        holding(in_request, &[(key, "2"), ("header.x-test", "b")]),
+                    ],
+                );
+                let xml = capture.messages().concat();
+                assert_eq!(capture.devices(), 1, "{key} {in_request}: {xml}");
+                assert!(xml.contains(">b</"), "{key} {in_request}: {xml}");
+            }
+        }
     }
 
     #[test]
@@ -2949,6 +3005,136 @@ mod tests {
                         "{case}, campaign used {campaign}: {xml}"
                     );
                 }
+            }
+        }
+    }
+
+    /// Evidence with `values`, or with `in_request`, a web request with them.
+    fn holding(in_request: bool, values: &[(&str, &str)]) -> Evidence {
+        let mut held = Evidence::builder();
+        for (key, value) in values {
+            held = held.add(key, *value);
+        }
+        if in_request {
+            Evidence::builder().http_request(held.build()).build()
+        } else {
+            held.build()
+        }
+    }
+
+    /// The two headers that hold credentials are not shared and the Referer
+    /// header is shared up to its first `?`, whatever the configuration and
+    /// whatever an element accepts.
+    #[test]
+    fn credentials_are_not_shared_and_the_referer_has_no_query_string() {
+        for share_all in [false, true] {
+            for in_request in [false, true] {
+                let case = format!("share all {share_all}, in the web request {in_request}");
+                let capture = Capture::default();
+                share(
+                    ShareUsageConfig::builder()
+                        .share_all_evidence(share_all)
+                        .build(),
+                    capture.clone(),
+                    vec![accepts([
+                        "header.authorization",
+                        "header.proxy-authorization",
+                        "header.referer",
+                    ])],
+                    vec![holding(
+                        in_request,
+                        &[
+                            ("header.Authorization", "secret-1"),
+                            ("header.Proxy-Authorization", "secret-2"),
+                            ("header.Referer", "https://example.com/a?secret-3"),
+                            ("header.X-Test", "a?b"),
+                        ],
+                    )],
+                );
+                let xml = capture.messages().concat();
+                assert!(!xml.contains("secret"), "{case}: {xml}");
+                assert!(!xml.contains("uthorization"), "{case}: {xml}");
+                assert!(
+                    xml.contains(
+                        "<header Name=\"Referer\">https://example.com/a</header>\
+                         <header Name=\"X-Test\">a?b</header>"
+                    ),
+                    "{case}: {xml}"
+                );
+            }
+        }
+    }
+
+    /// Requests that would share the same values are a repeat, so the Referer
+    /// header is compared without its query string and credentials are not
+    /// compared.
+    #[test]
+    fn a_repeat_is_found_by_the_values_shared() {
+        for in_request in [false, true] {
+            let capture = Capture::default();
+            let request = |page: &str, credentials: &str| {
+                holding(
+                    in_request,
+                    &[
+                        ("header.referer", &format!("https://example.com/{page}")),
+                        ("header.authorization", credentials),
+                    ],
+                )
+            };
+            share(
+                ShareUsageConfig::default(),
+                capture.clone(),
+                Vec::new(),
+                vec![
+                    request("one?a=1", "1"),
+                    request("one?a=2", "1"),
+                    request("one", "2"),
+                    request("two?a=1", "1"),
+                ],
+            );
+            assert_eq!(capture.devices(), 2, "{:?}", capture.messages());
+        }
+    }
+
+    /// The eight query keys are not shared from the evidence or from the web
+    /// request, though an element accepts them, and the headers are.
+    #[test]
+    fn the_evidence_never_passed_on_is_not_shared_from_the_web_request() {
+        const KEYS: [&str; 9] = [
+            "query.signature",
+            "query.signature-input",
+            "query.signature-agent",
+            "query.host",
+            "query.protocol",
+            "query.request-method",
+            "query.request-path",
+            "query.request-query",
+            "query.campaign",
+        ];
+        for share_all in [false, true] {
+            for in_request in [false, true] {
+                let capture = Capture::default();
+                let mut values = KEYS.map(|key| (key, "parameter")).to_vec();
+                values.push(("header.host", "example.com"));
+                share(
+                    ShareUsageConfig::builder()
+                        .share_all_evidence(share_all)
+                        .build(),
+                    capture.clone(),
+                    vec![accepts(KEYS)],
+                    vec![holding(in_request, &values)],
+                );
+                let xml = capture.messages().concat();
+                let case = format!("share all {share_all}, in the web request {in_request}");
+                assert_eq!(xml.matches("parameter").count(), 1, "{case}: {xml}");
+                assert!(
+                    xml.contains("<query Name=\"campaign\">parameter</query>"),
+                    "{case}: {xml}"
+                );
+                assert!(
+                    xml.contains("<header Name=\"host\">example.com</header>"),
+                    "{case}: {xml}"
+                );
             }
         }
     }

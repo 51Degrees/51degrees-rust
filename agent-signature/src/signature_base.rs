@@ -25,6 +25,7 @@
 
 use std::collections::HashSet;
 
+use crate::scheme::{HTTP, HTTPS};
 use crate::structured_field::{serialize_item, Item};
 
 /// The name of the last line of every signature base.
@@ -138,6 +139,8 @@ pub(crate) fn trim_white_space(value: &str) -> &str {
 /// The `@authority` value RFC 9421 section 2.2.3 describes: the host
 /// lowercased, with the port removed where it is empty or the default one for
 /// the scheme, as RFC 3986 section 6.2.3 and RFC 9110 section 4.2.3 write it.
+/// Port 80 or 443 gives no authority where the scheme is not known, because
+/// it stays in one scheme and not in the other.
 /// A host in square brackets keeps them, and only a port after the closing
 /// bracket is removed. A host with no name before its first colon gives no
 /// authority.
@@ -146,21 +149,25 @@ pub(crate) fn build_authority(host: &str, scheme: Option<&str>) -> Option<String
     if authority.is_empty() || authority.starts_with(':') {
         return None;
     }
-    let default_port = if scheme == Some("http") {
-        ":80"
-    } else {
-        ":443"
-    };
     let search_from = authority.rfind(']').unwrap_or(0);
     let separator = authority[search_from..]
         .find(':')
         .map(|index| index + search_from);
-    match separator {
-        Some(index) if [":", default_port].contains(&&authority[index..]) => {
-            Some(authority[..index].to_owned())
-        }
-        _ => Some(authority),
-    }
+    let Some(index) = separator else {
+        return Some(authority);
+    };
+    let removed = match (&authority[index..], scheme) {
+        (":", _) => true,
+        (":80" | ":443", None) => return None,
+        (port, Some(HTTP)) => port == ":80",
+        (port, Some(HTTPS)) => port == ":443",
+        _ => false,
+    };
+    Some(if removed {
+        authority[..index].to_owned()
+    } else {
+        authority
+    })
 }
 
 #[cfg(test)]
@@ -327,9 +334,14 @@ mod tests {
             Some("example.com:80")
         );
         assert_eq!(
-            build_authority("[2001:db8::1]:443", None).as_deref(),
+            build_authority("[2001:db8::1]:443", Some("https")).as_deref(),
             Some("[2001:db8::1]")
         );
+        // Where the scheme is not known, neither port can be told from the
+        // default one.
+        for host in ["[2001:db8::1]:443", "example.com:443", "example.com:80"] {
+            assert_eq!(build_authority(host, None), None, "{host}");
+        }
         assert_eq!(
             build_authority("[2001:db8::1]", None).as_deref(),
             Some("[2001:db8::1]")

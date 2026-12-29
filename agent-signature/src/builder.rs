@@ -37,6 +37,7 @@ use crate::constants::{
 use crate::element::AgentSignatureElement;
 use crate::fetcher::{is_https_without_user_info, Fetcher};
 use crate::http::HttpClient;
+use crate::scheme::{HTTP, HTTPS};
 use crate::{Clock, Timer};
 
 /// What a build with no client and no built-in one says, for a caller of
@@ -58,6 +59,7 @@ pub(crate) struct Settings {
     pub(crate) allow_legacy_signature_agent: bool,
     pub(crate) allow_inline_directory: bool,
     pub(crate) trust_forwarded_evidence: bool,
+    pub(crate) fixed_scheme: Option<&'static str>,
     pub(crate) registries: Vec<String>,
     pub(crate) reachability_check_url: Option<String>,
 }
@@ -85,6 +87,7 @@ pub struct AgentSignatureElementBuilder {
     allow_legacy_signature_agent: bool,
     allow_inline_directory: bool,
     trust_forwarded_evidence: bool,
+    fixed_scheme: Option<String>,
     max_response_bytes: usize,
     registries: Vec<String>,
     reachability_check_url: Option<String>,
@@ -107,6 +110,7 @@ impl Default for AgentSignatureElementBuilder {
             allow_legacy_signature_agent: DEFAULT_ALLOW_LEGACY_SIGNATURE_AGENT,
             allow_inline_directory: DEFAULT_ALLOW_INLINE_DIRECTORY,
             trust_forwarded_evidence: DEFAULT_TRUST_FORWARDED_EVIDENCE,
+            fixed_scheme: None,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
             registries: Vec::new(),
             reachability_check_url: None,
@@ -197,13 +201,20 @@ impl AgentSignatureElementBuilder {
 
     /// Add the address of a registry of agent cards. More than one may be
     /// added. Each must be HTTPS with no user information, or building the
-    /// element fails. The registries are read once for the life of the
-    /// element, so a registry or card that cannot be fetched then, for any
-    /// reason, is not tried again until the element is built again. Only the
-    /// card properties are affected.
+    /// element fails. An address that was added before is left out. A registry
+    /// at an address the element doesn't connect to isn't read, and a warning
+    /// says so.
+    ///
+    /// A registry, and each card it lists, is kept for one hour from the end
+    /// of its own fetch. The next signature that names a key directory or a
+    /// `jwks_uri` then starts a new read in the background. Until that read has
+    /// a card, the one from the read before is used in its own hour. A
+    /// registry or card that cannot be fetched is tried again at the next read.
+    /// Where two registries have a card for the same keys, the first one added
+    /// counts, once it has its card. Only the card properties are affected.
     pub fn set_registry(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
-        if !url.is_empty() {
+        if !url.is_empty() && !self.registries.contains(&url) {
             self.registries.push(url);
         }
         self
@@ -216,11 +227,21 @@ impl AgentSignatureElementBuilder {
     /// other `query.` key. The `query.` keys are then read where
     /// `query.signature` or `query.signature-input` holds something, and the
     /// request's own headers where both are blank or missing.
-    /// Only a service that knows it receives evidence forwarded by a
-    /// caller's own pipeline may turn this on, because forwarded evidence
-    /// and a typed query string cannot be told apart once they have arrived.
+    ///
+    /// With it on, the scheme a gateway gives in `Forwarded`,
+    /// `X-Origin-Proto`, or `X-Forwarded-Proto` counts too. Turn it on only
+    /// in a service of your own that only your own servers can call.
     pub fn set_trust_forwarded_evidence(mut self, trust: bool) -> Self {
         self.trust_forwarded_evidence = trust;
+        self
+    }
+
+    /// The scheme of every request to the site, `http` or `https`. Any other
+    /// value is refused when the element is built. Default none, which takes
+    /// the scheme from the evidence of each request. Set it to `https` for a
+    /// site whose gateway takes HTTPS and calls it over HTTP.
+    pub fn set_fixed_scheme(mut self, scheme: impl Into<String>) -> Self {
+        self.fixed_scheme = Some(scheme.into());
         self
     }
 
@@ -308,6 +329,16 @@ impl AgentSignatureElementBuilder {
                 "The response limit must allow at least one byte to be read.",
             ));
         }
+        let fixed_scheme = match self.fixed_scheme.as_deref() {
+            None => None,
+            Some(HTTP) => Some(HTTP),
+            Some(HTTPS) => Some(HTTPS),
+            Some(_) => {
+                return Err(Error::configuration(
+                    "The fixed scheme must be 'http' or 'https', in lower case, or left out.",
+                ))
+            }
+        };
         // A registry read over plain HTTP would let anyone on the network
         // path add a card naming a real agent's keys.
         if let Some(registry) = self
@@ -320,9 +351,19 @@ impl AgentSignatureElementBuilder {
                  information."
             )));
         }
-        let client = match self.http_client {
-            Some(client) => client,
-            None => default_client(self.no_client_message)?,
+        // The built-in client for the registries is another one, so their host
+        // name lookups take none of the places of those for key directories.
+        let (client, registry_client) = match self.http_client {
+            Some(client) => (Arc::clone(&client), client),
+            None => {
+                let client = default_client(self.no_client_message)?;
+                let registry_client = if self.registries.is_empty() {
+                    Arc::clone(&client)
+                } else {
+                    default_client(self.no_client_message)?
+                };
+                (client, registry_client)
+            }
         };
         let fetcher = Fetcher::new(client, self.max_response_bytes);
         let fetcher = Arc::new(fetcher.with_timer(Arc::clone(&self.timer)));
@@ -339,10 +380,15 @@ impl AgentSignatureElementBuilder {
             allow_legacy_signature_agent: self.allow_legacy_signature_agent,
             allow_inline_directory: self.allow_inline_directory,
             trust_forwarded_evidence: self.trust_forwarded_evidence,
+            fixed_scheme,
             registries: self.registries,
             reachability_check_url: self.reachability_check_url,
         };
-        Ok(AgentSignatureElement::new(settings, fetcher))
+        Ok(AgentSignatureElement::new(
+            settings,
+            fetcher,
+            registry_client,
+        ))
     }
 }
 

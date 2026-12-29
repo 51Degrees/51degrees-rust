@@ -109,10 +109,17 @@ impl FlowElement for Other {
 
 fn state() -> CloudEngineState {
     CloudEngineState {
-        evidence_keys: vec![EvidenceKeyEntry {
-            key: "header.user-agent".to_owned(),
+        evidence_keys: [
+            "header.user-agent",
+            SEALED_RESULT_EVIDENCE,
+            "query.transaction",
+        ]
+        .into_iter()
+        .map(|key| EvidenceKeyEntry {
+            key: key.to_owned(),
             order: 0,
-        }],
+        })
+        .collect(),
         accessible_properties: LicensedProducts::default(),
     }
 }
@@ -325,8 +332,43 @@ fn a_sealed_result_under_any_other_key_is_not_sent_nor_is_a_transaction() {
     }
 }
 
+/// The engine accepts the sealed result and its page id itself, in any letter
+/// case, so it redeems the sealed result whatever the service lists.
 #[test]
-fn a_sealed_result_under_another_key_is_not_part_of_the_cache_key() {
+fn a_sealed_result_the_service_does_not_list_is_redeemed() {
+    let cloud = Cloud::answering(200, &derived("\"High\""));
+    let mut listing_none = state();
+    listing_none.evidence_keys.truncate(1);
+    let engine = Arc::new(
+        builder(&cloud)
+            .set_state(listing_none)
+            .license_key(LICENSE_KEY)
+            .build()
+            .unwrap(),
+    );
+    let accepted = engine.evidence_key_filter();
+    for key in [
+        "query.humanconfidence",
+        "query.humanconfidencepage",
+        "Query.HumanConfidence",
+    ] {
+        assert!(accepted.include(key), "{key}");
+    }
+    assert!(!accepted.include("header.humanconfidence"));
+
+    let (id, transaction) = page(&engine);
+    redeem(&engine, &id, &[("header.transaction", "from-a-header")]);
+    let request = &cloud.requests()[0];
+    assert_eq!(field(request, "transaction"), [transaction]);
+    assert_eq!(field(request, "humanconfidence").len(), 1, "{request:?}");
+    assert!(
+        field(request, "humanconfidencepage").is_empty(),
+        "{request:?}"
+    );
+}
+
+#[test]
+fn a_request_with_a_sealed_result_under_another_key_is_never_cached() {
     let cloud = Cloud::answering(200, r#"{"device":{"ismobile":true}}"#);
     let cache: Arc<LruCache<String, String>> = Arc::new(LruCache::new(10, 1));
     // A service that lists the header among the evidence it accepts.
@@ -343,19 +385,17 @@ fn a_sealed_result_under_another_key_is_not_part_of_the_cache_key() {
             .build()
             .unwrap(),
     );
-    process(&engine, &[("header.user-agent", "agent")]);
-    process(
-        &engine,
-        &[
-            ("header.user-agent", "agent"),
-            ("header.humanconfidence", SEALED),
-        ],
-    );
-    assert_eq!(
-        cloud.requests().len(),
-        1,
-        "served from the cache as the same request"
-    );
+    let stray = [
+        ("header.user-agent", "agent"),
+        ("header.humanconfidence", SEALED),
+    ];
+    process(&engine, &stray);
+    process(&engine, &stray[..1]);
+    assert_eq!(cloud.requests().len(), 2, "the first is not stored");
+    process(&engine, &stray);
+    assert_eq!(cloud.requests().len(), 3, "nor is another served");
+    process(&engine, &stray[..1]);
+    assert_eq!(cloud.requests().len(), 3, "the second is stored");
 }
 
 #[test]
@@ -965,8 +1005,20 @@ fn the_added_source_is_not_reported_missing() {
 /// Fail where `text` holds any run of four characters of `secret`, so a
 /// value kept in part fails as well as one kept whole.
 fn assert_no_part(text: &str, secret: &str) {
+    assert_no_run(text, secret, 4);
+}
+
+/// As [`assert_no_part`] for a random value, with runs of 10, and without its
+/// last 4 characters after a `*`, as a masked value is written.
+fn assert_no_part_of_random(text: &str, value: &str) {
+    assert_no_run(text, value, 10);
+    let masked = format!("*{}", &value[value.len() - 4..]);
+    assert!(!text.contains(&masked), "'{masked}' is in: {text}");
+}
+
+fn assert_no_run(text: &str, secret: &str, length: usize) {
     let characters: Vec<char> = secret.chars().collect();
-    for part in characters.windows(4) {
+    for part in characters.windows(length) {
         let part: String = part.iter().collect();
         assert!(!text.contains(&part), "'{part}' of a secret is in: {text}");
     }
@@ -1011,12 +1063,18 @@ fn no_log_entry_or_warning_holds_the_sealed_result_the_license_key_or_the_transa
         .unwrap()
         .warnings()
         .join(" ");
-    assert!(warnings.contains("saw"), "the warning is kept: {warnings}");
-    let logged = LOGGED.lock().unwrap().join("\n");
-    assert!(logged.contains("saw"), "the warning is logged: {logged}");
-    for secret in [SEALED, LICENSE_KEY, transaction.as_str()] {
-        assert_no_part(&logged, secret);
-        assert_no_part(&warnings, secret);
+    let expected = "saw (hidden) (hidden) (hidden)";
+    assert_eq!(warnings, expected);
+    let logged = logged_with("saw");
+    assert!(!logged.is_empty(), "the warning is logged");
+    for record in logged {
+        assert!(record.ends_with(expected), "{record}");
+    }
+    let everything = LOGGED.lock().unwrap().join("\n");
+    for text in [&everything, &warnings] {
+        assert_no_part(text, SEALED);
+        assert_no_part(text, LICENSE_KEY);
+        assert_no_part_of_random(text, &transaction);
     }
 }
 
@@ -1034,11 +1092,152 @@ fn no_error_message_holds_the_sealed_result_the_license_key_or_the_transaction()
     assert!(!data.errors().is_empty(), "the failure is recorded");
     for error in data.errors() {
         let message = format!("{error:?}");
-        assert!(message.contains("bad"), "{message}");
-        for secret in [SEALED, LICENSE_KEY, transaction.as_str()] {
-            assert_no_part(&message, secret);
+        assert!(
+            message.contains("bad (hidden) (hidden) (hidden)\""),
+            "{message}"
+        );
+        assert_no_part(&message, SEALED);
+        assert_no_part(&message, LICENSE_KEY);
+        assert_no_part_of_random(&message, &transaction);
+    }
+}
+
+/// A null reason is given without the sealed result and the transaction the
+/// request sent. The Properties, and a reason that holds neither, stay as
+/// they came.
+#[test]
+fn a_null_reason_leaves_out_the_sealed_result_and_the_transaction() {
+    let cloud = Cloud::answering(200, "");
+    let engine = licensed(&cloud);
+    let (id, transaction) = page(&engine);
+    let answer = |hidden: bool| {
+        let (sealed, transaction) = match hidden {
+            true => ("(hidden)", "(hidden)"),
+            false => (SEALED, transaction.as_str()),
+        };
+        let escaped = if hidden {
+            sealed.to_owned()
+        } else {
+            percent_encoded(sealed)
+        };
+        format!(
+            r#"{{"derived":{{"humanconfidence":"High","humanconfidencesource":null,
+            "humanconfidencesourcenullreason":"Not with {sealed} or {transaction}."}},
+            "device":{{"a":null,"aNullReason":"Not with {escaped}.","number":1.50,
+            "b":null,"bnullreason":"{EXPIRED}","name":"Is {SEALED}",
+            "nullreasons":"Is {SEALED}",
+            "nullvaluereasons":{{"c":"Not with {sealed}.","d":["{transaction}",null]}},
+            "e":{{"f":"Is {SEALED}"}},"list":[{{"gnullreason":"{sealed}"}},"Is {SEALED}"]}},
+            "ip":[{{"NullValueReasons":{{}}}},[{{"h":"Is {SEALED}"}}]],
+            "other":{{"nullValueReasons":"Is {SEALED}","i":{{"j":"Is {SEALED}"}}}}}}"#
+        )
+    };
+    *cloud.answer.lock().unwrap() = Ok((200, answer(false)));
+    let data = redeem(&engine, &id, &[]);
+    let cloud = data.get(CloudRequestEngine::DATA_KEY).unwrap();
+    assert_eq!(cloud.json_response(), Some(answer(true).as_str()));
+}
+
+/// A null reason leaves out what a log entry about the request does, with no
+/// sealed result redeemed too. A request that carries such a value is neither
+/// served from the cache nor stored in it, whichever request is first, and one
+/// that carries none is.
+#[test]
+fn a_request_with_a_value_left_out_of_its_reasons_is_never_cached() {
+    let transactions = Arc::new(HumanConfidenceTransactions::default());
+    for value_first in [true, false] {
+        for case in [
+            "query.transaction",
+            "header.challenge",
+            "header.humanconfidence",
+            PAGE_EVIDENCE,
+        ] {
+            let page = transactions.issue().unwrap();
+            let url = page.script_url(ENDPOINT, RESOURCE_KEY);
+            let (given, held) = match case {
+                PAGE_EVIDENCE => (page.id(), url.split("transaction=").nth(1).unwrap()),
+                _ => ("a-value-1234", "a-value-1234"),
+            };
+            let answer = |shown: &str| {
+                format!(
+                    r#"{{"device":{{"a":null,"anullreason":"Not with {shown}.","b":"{held}"}}}}"#
+                )
+            };
+            let cloud = Cloud::answering(200, &answer(held));
+            let cache: Arc<LruCache<String, String>> = Arc::new(LruCache::new(10, 1));
+            let engine = builder(&cloud)
+                .cache(cache)
+                .human_confidence_transactions(transactions.clone())
+                .build();
+            let engine = Arc::new(engine.unwrap());
+            let mut asked = 0;
+            for with_value in [value_first, !value_first, value_first, !value_first] {
+                let evidence: &[(&str, &str)] = match with_value {
+                    true => &[(case, given)],
+                    false => &[],
+                };
+                let stored = !with_value && asked > usize::from(value_first);
+                let data = process(&engine, evidence);
+                let json = data.get(CloudRequestEngine::DATA_KEY).unwrap();
+                let shown = if with_value { "(hidden)" } else { held };
+                assert_eq!(json.json_response(), Some(answer(shown).as_str()), "{case}");
+                asked += usize::from(!stored);
+                assert_eq!(cloud.requests().len(), asked, "{case}, {value_first}");
+            }
+            assert_eq!(asked, 3, "{case}");
         }
     }
+}
+
+/// A null reason leaves out the License Key of every engine in the pipeline,
+/// found whole beside a request value that is a piece of it.
+#[test]
+fn a_null_reason_leaves_out_the_license_key_of_every_engine() {
+    const SECOND_KEY: &str = "Hq5wRt6JnZ";
+    let answer = format!(
+        r#"{{"device":{{"a":null,"anullreason":"Not with {LICENSE_KEY} or {SECOND_KEY}."}}}}"#
+    );
+    let first = licensed(&Cloud::answering(200, &answer));
+    let mut second = builder(&Cloud::answering(200, &answer)).license_key(SECOND_KEY);
+    let pipeline = Pipeline::builder()
+        .add_element(first)
+        .add_element(Arc::new(second.build().unwrap()))
+        .build()
+        .unwrap();
+    let evidence = Evidence::builder().add("query.transaction", "Z").build();
+    let mut data = pipeline.create_flow_data_with(evidence);
+    data.process().unwrap();
+    let cloud = data.get(CloudRequestEngine::DATA_KEY).unwrap();
+    assert_eq!(
+        cloud.json_response(),
+        Some(r#"{"device":{"a":null,"anullreason":"Not with (hidden) or (hidden)."}}"#)
+    );
+}
+
+/// A null reason served from the cache leaves out the License Key of every
+/// engine in the pipeline.
+#[test]
+fn a_stored_null_reason_leaves_out_the_license_key_of_every_engine() {
+    const SECOND_KEY: &str = "Hq5wRt6JnZ";
+    let answer =
+        |shown: &str| format!(r#"{{"device":{{"a":null,"anullreason":"Not with {shown}."}}}}"#);
+    let cloud = Cloud::answering(200, &answer(SECOND_KEY));
+    let cache: Arc<LruCache<String, String>> = Arc::new(LruCache::new(10, 1));
+    let engine = Arc::new(builder(&cloud).cache(cache).build().unwrap());
+    process(&engine, &[]);
+
+    let mut second = builder(&Cloud::answering(503, "")).license_key(SECOND_KEY);
+    let pipeline = Pipeline::builder()
+        .add_element(engine)
+        .add_element(Arc::new(second.build().unwrap()))
+        .suppress_process_exceptions(true)
+        .build()
+        .unwrap();
+    let mut data = pipeline.create_flow_data();
+    data.process().unwrap();
+    assert_eq!(cloud.requests().len(), 1, "served from the cache");
+    let cloud = data.get(CloudRequestEngine::DATA_KEY).unwrap();
+    assert_eq!(cloud.json_response(), Some(answer("(hidden)").as_str()));
 }
 
 #[test]
@@ -1058,7 +1257,12 @@ fn a_long_error_body_cut_short_keeps_no_part_of_a_secret() {
             for error in data.errors() {
                 let message = format!("{error:?}");
                 assert!(message.contains("xxxx"), "the body is quoted: {message}");
-                assert_no_part(&message, &secret);
+                // The placeholder can be cut too, and starts as no value does.
+                assert!(message.contains("x("), "{message}");
+                match which {
+                    2 => assert_no_part_of_random(&message, &secret),
+                    _ => assert_no_part(&message, &secret),
+                }
             }
         }
     }
@@ -1145,11 +1349,15 @@ fn a_success_answer_s_warning_and_error_keep_no_part_of_a_secret() {
         errors.contains("refused"),
         "the error is recorded: {errors}"
     );
-    for secret in secrets {
-        for form in [secret.to_owned(), percent_encoded(secret)] {
-            assert_no_part(&warnings, &form);
-            assert_no_part(&errors, &form);
+    for (word, text) in [("noticed", &warnings), ("refused", &errors)] {
+        let hidden = " (hidden) license=(hidden) resource=(hidden) /key/(hidden)";
+        let expected = format!("{word}{}", hidden.repeat(secrets.len()));
+        assert!(text.contains(&expected), "{text}");
+        for secret in [KEY_SHAPED_SEALED, LICENSE_KEY] {
+            assert_no_part(text, secret);
+            assert_no_part(text, &percent_encoded(secret));
         }
+        assert_no_part_of_random(text, &transaction);
     }
 }
 
@@ -1198,7 +1406,7 @@ fn a_conflict_warning_holds_no_part_of_a_sealed_result_or_a_transaction() {
             ("header.humanconfidence", "from-a-header"),
             ("cookie.humanconfidence", "from-a-cookie"),
             ("header.e", "first"),
-            ("cookie.e", "second"),
+            ("server.e", "second"),
             ("query.transaction", FORGED),
             ("header.transaction", "from-a-header"),
             ("cookie.transaction", "from-a-cookie"),

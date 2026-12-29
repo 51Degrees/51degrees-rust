@@ -28,10 +28,15 @@
 //! Every character the standard allows is ASCII, so the parser works on bytes
 //! and refuses any other byte.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::rc::Rc;
+
+use fiftyone_pipeline_core::Evidence;
 
 use crate::codec;
+use crate::signature_base::trim_white_space;
 
 /// A value with no parameters.
 #[derive(Debug, Clone, PartialEq)]
@@ -186,6 +191,53 @@ pub(crate) fn string_only_parameter<'a>(
 /// dictionary. Returns `None` for anything RFC 8941 does not allow.
 pub(crate) fn parse_dictionary(input: &str) -> Option<Dictionary> {
     parse_dictionary_keyed(input)
+}
+
+/// Reads the headers of one request from its evidence, each once however often
+/// it is asked for. What was read is held by the evidence key, and goes with
+/// the request.
+pub(crate) struct HeaderReader<'a> {
+    evidence: &'a Evidence,
+    dictionaries: RefCell<HashMap<&'static str, Option<Rc<Dictionary>>>>,
+    trimmed: RefCell<HashMap<&'static str, Option<&'a str>>>,
+    /// How many headers were read as a dictionary, counted for the test.
+    #[cfg(test)]
+    pub(crate) readings: std::cell::Cell<usize>,
+}
+
+impl<'a> HeaderReader<'a> {
+    pub(crate) fn new(evidence: &'a Evidence) -> Self {
+        HeaderReader {
+            evidence,
+            dictionaries: RefCell::default(),
+            trimmed: RefCell::default(),
+            #[cfg(test)]
+            readings: std::cell::Cell::default(),
+        }
+    }
+
+    /// The header read as a dictionary, or `None` where it is missing or
+    /// can't be read as one.
+    pub(crate) fn dictionary(&self, key: &'static str) -> Option<Rc<Dictionary>> {
+        self.dictionaries
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| {
+                #[cfg(test)]
+                self.readings.set(self.readings.get() + 1);
+                parse_dictionary(self.evidence.get(key)?).map(Rc::new)
+            })
+            .clone()
+    }
+
+    /// The header without the white space around it.
+    pub(crate) fn trimmed(&self, key: &'static str) -> Option<&'a str> {
+        *self
+            .trimmed
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| self.evidence.get(key).map(trim_white_space))
+    }
 }
 
 /// Parse a dictionary with its keys held as `K`.

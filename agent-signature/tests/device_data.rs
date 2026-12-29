@@ -20,14 +20,13 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! A request that carries a Web Bot Auth signature is a crawler's, whether or
-//! not the signature verifies, so the element sets device detection's
-//! IsCrawler True and Human Confidence gives Low. A request carrying none is
-//! left as device detection found it.
+//! The element gives only its own properties. Whatever a request's signature
+//! headers hold, and wherever the element is in the pipeline, device
+//! detection's data and Human Confidence stay as they are without it.
 
 use fiftyone_agent_signature_test_helpers as common;
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use fiftyone_agent_signature::constants::*;
@@ -214,24 +213,15 @@ fn borrowed(evidence: &[(String, String)]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// Assert the request was found to carry a Web Bot Auth signature with
-/// `status`, so it is a crawler's and Human Confidence gives Low.
-fn assert_crawler(result: &Result4, status: &str) {
+/// Assert the request has the outcome `status`, and that device detection's
+/// data is as it was.
+fn assert_status_alone(result: &Result4, status: &str) {
     assert_eq!(
         result.status, status,
         "the outcome, reason {}",
         result.reason
     );
-    assert_eq!(
-        result.is_crawler,
-        PropertyValue::Bool(true),
-        "a request carrying a Web Bot Auth signature is a crawler's whatever its outcome"
-    );
-    assert_eq!(
-        result.human_confidence,
-        PropertyValue::String("Low".to_owned()),
-        "a crawler gets HumanConfidence Low"
-    );
+    assert_unchanged(result);
 }
 
 /// Assert the request was left as device detection found it.
@@ -239,7 +229,7 @@ fn assert_unchanged(result: &Result4) {
     assert_eq!(
         result.is_crawler,
         PropertyValue::Bool(false),
-        "device detection's value is kept when no Web Bot Auth signature is carried"
+        "device detection's value is kept"
     );
     assert_eq!(
         result.human_confidence,
@@ -256,16 +246,16 @@ fn a_desktop_chrome_with_no_signature_is_unchanged() {
 }
 
 #[test]
-fn a_verified_signature_makes_a_desktop_chrome_a_crawler() {
+fn a_verified_signature_leaves_the_device_data() {
     let evidence = signed(&Signer::default().sign(), &REQUEST_LINE);
-    assert_crawler(
+    assert_status_alone(
         &run(&with_test_key(), &borrowed(&evidence)),
         STATUS_VERIFIED,
     );
 }
 
 #[test]
-fn an_invalid_signature_makes_a_desktop_chrome_a_crawler() {
+fn an_invalid_signature_leaves_the_device_data() {
     // A signature over another path doesn't check out against this request.
     let signer = Signer {
         extra: vec![("\"@path\"".to_owned(), "/articles/other".to_owned())],
@@ -274,11 +264,11 @@ fn an_invalid_signature_makes_a_desktop_chrome_a_crawler() {
     let evidence = signed(&signer.sign(), &REQUEST_LINE);
     let result = run(&with_test_key(), &borrowed(&evidence));
     assert_eq!(result.reason, REASON_SIGNATURE_MISMATCH);
-    assert_crawler(&result, STATUS_INVALID);
+    assert_status_alone(&result, STATUS_INVALID);
 }
 
 #[test]
-fn an_unverified_signature_makes_a_desktop_chrome_a_crawler() {
+fn an_unverified_signature_leaves_the_device_data() {
     // The agent header is sent, but the signature doesn't cover it, so there
     // is no agent to fetch a key from.
     let signer = Signer {
@@ -294,11 +284,11 @@ fn an_unverified_signature_makes_a_desktop_chrome_a_crawler() {
     );
     let result = run(&with_test_key(), &borrowed(&evidence));
     assert_eq!(result.reason, REASON_NO_AGENT);
-    assert_crawler(&result, STATUS_UNVERIFIED);
+    assert_status_alone(&result, STATUS_UNVERIFIED);
 }
 
 #[test]
-fn a_signature_whose_directory_times_out_makes_a_desktop_chrome_a_crawler() {
+fn a_signature_whose_directory_times_out_leaves_the_device_data() {
     let agent = "https://slow-agent.test";
     let directory = "https://slow-agent.test/.well-known/http-message-signatures-directory";
     let mut response = FakeResponse::directory(test_key_directory(None));
@@ -311,7 +301,7 @@ fn a_signature_whose_directory_times_out_makes_a_desktop_chrome_a_crawler() {
         ..Signer::default()
     };
     let evidence = signed(&signer.sign(), &[]);
-    assert_crawler(&run(&pipeline, &borrowed(&evidence)), STATUS_TIMEOUT);
+    assert_status_alone(&run(&pipeline, &borrowed(&evidence)), STATUS_TIMEOUT);
 }
 
 #[test]
@@ -338,11 +328,10 @@ fn a_signature_tagged_with_a_token_is_not_web_bot_auth() {
     assert_unchanged(&result);
 }
 
-/// One tagged pair counts whatever other members the two headers hold. The
-/// headers here also hold a member that isn't a signature, so the outcome
-/// is Invalid Malformed, and the request is still a crawler's.
+/// A member that isn't a signature makes the outcome Invalid Malformed, also
+/// beside a good signature.
 #[test]
-fn a_tagged_pair_counts_whatever_the_other_members_hold() {
+fn a_member_that_is_no_signature_is_malformed_beside_a_good_one() {
     let good = Signer::default().sign();
     for (signature, input) in [
         (
@@ -366,54 +355,35 @@ fn a_tagged_pair_counts_whatever_the_other_members_hold() {
         let evidence = signed(&request, &[]);
         let result = run(&with_test_key(), &borrowed(&evidence));
         assert_eq!(result.reason, REASON_MALFORMED);
-        assert_crawler(&result, STATUS_INVALID);
+        assert_status_alone(&result, STATUS_INVALID);
     }
 }
 
-/// Only a `Signature-Input` member that is an Inner List is a signature
-/// input, so `sig1=?1;tag="web-bot-auth"`, a bare item, isn't tagged. An
-/// Inner List with the tag counts, and one without it doesn't.
+/// A `Signature-Input` member has to be an Inner List, and a `Signature`
+/// member a Byte Sequence, so any other form is Invalid Malformed.
 #[test]
-fn only_an_inner_list_tagged_web_bot_auth_counts() {
+fn a_member_of_the_wrong_form_is_malformed() {
     let good = Signer::default().sign();
-    let with_input = |input: &str| Signed {
-        signature: good.signature.clone(),
-        signature_input: input.to_owned(),
-        signature_agent: good.signature_agent.clone(),
-    };
-    let bare = signed(&with_input("sig1=?1;tag=\"web-bot-auth\""), &[]);
-    assert_unchanged(&run(&with_test_key(), &borrowed(&bare)));
-    let tagged = signed(
-        &with_input("sig1=(\"@authority\");tag=\"web-bot-auth\""),
-        &[],
-    );
-    let result = run(&with_test_key(), &borrowed(&tagged));
-    assert_eq!(result.reason, REASON_MISSING_PARAMETER);
-    assert_crawler(&result, STATUS_INVALID);
-    let untagged = signed(&with_input("sig1=(\"@authority\")"), &[]);
-    assert_unchanged(&run(&with_test_key(), &borrowed(&untagged)));
-}
-
-/// A tagged signature input counts only with a `Signature` member of the
-/// same label that is a Byte Sequence, so `sig1=?1` and `sig1=abc` don't.
-#[test]
-fn a_signature_member_that_is_not_a_byte_sequence_does_not_count() {
-    let good = Signer::default().sign();
-    for signature in ["sig1=?1", "sig1=abc"] {
+    for (signature, input) in [
+        (good.signature.as_str(), "sig1=?1;tag=\"web-bot-auth\""),
+        ("sig1=?1", good.signature_input.as_str()),
+        ("sig1=abc", good.signature_input.as_str()),
+    ] {
         let request = Signed {
             signature: signature.to_owned(),
-            signature_input: good.signature_input.clone(),
+            signature_input: input.to_owned(),
             signature_agent: good.signature_agent.clone(),
         };
         let evidence = signed(&request, &[]);
-        assert_unchanged(&run(&with_test_key(), &borrowed(&evidence)));
+        let result = run(&with_test_key(), &borrowed(&evidence));
+        assert_eq!(result.reason, REASON_MALFORMED);
+        assert_status_alone(&result, STATUS_INVALID);
     }
 }
 
-/// A repeated covered component identifier is Invalid Malformed, and the
-/// request still carries a Web Bot Auth signature.
+/// A repeated covered component identifier is Invalid Malformed.
 #[test]
-fn a_repeated_component_identifier_still_makes_a_crawler() {
+fn a_repeated_component_identifier_is_malformed() {
     let signer = Signer {
         extra: vec![("\"@authority\"".to_owned(), "example.com".to_owned())],
         ..Signer::default()
@@ -421,13 +391,12 @@ fn a_repeated_component_identifier_still_makes_a_crawler() {
     let evidence = signed(&signer.sign(), &[]);
     let result = run(&with_test_key(), &borrowed(&evidence));
     assert_eq!(result.reason, REASON_MALFORMED);
-    assert_crawler(&result, STATUS_INVALID);
+    assert_status_alone(&result, STATUS_INVALID);
 }
 
-/// A signature base over 64 KB is Unverified BaseTooLarge, and the request
-/// still carries a Web Bot Auth signature.
+/// A signature base over 64 KB is Unverified BaseTooLarge.
 #[test]
-fn a_signature_base_over_64_kb_still_makes_a_crawler() {
+fn a_signature_base_over_64_kb_is_not_built() {
     let signer = Signer {
         extra: (1..=3000)
             .map(|index| (format!("\"host\";x={index}"), "example.com".to_owned()))
@@ -437,13 +406,12 @@ fn a_signature_base_over_64_kb_still_makes_a_crawler() {
     let evidence = signed(&signer.sign(), &[]);
     let result = run(&with_test_key(), &borrowed(&evidence));
     assert_eq!(result.reason, REASON_BASE_TOO_LARGE);
-    assert_crawler(&result, STATUS_UNVERIFIED);
+    assert_status_alone(&result, STATUS_UNVERIFIED);
 }
 
-/// A `Signature-Agent` header that can't be read doesn't matter, so the
-/// request still carries a Web Bot Auth signature.
+/// A `Signature-Agent` header that can't be read is Invalid Malformed.
 #[test]
-fn an_unreadable_signature_agent_still_makes_a_crawler() {
+fn an_unreadable_signature_agent_is_malformed() {
     let good = Signer::default().sign();
     let request = Signed {
         signature_agent: Some("(".to_owned()),
@@ -452,13 +420,13 @@ fn an_unreadable_signature_agent_still_makes_a_crawler() {
     let evidence = signed(&request, &[]);
     let result = run(&with_test_key(), &borrowed(&evidence));
     assert_eq!(result.reason, REASON_MALFORMED);
-    assert_crawler(&result, STATUS_INVALID);
+    assert_status_alone(&result, STATUS_INVALID);
 }
 
 /// Where forwarded evidence is trusted, a signature under the `query.` keys
-/// counts.
+/// is checked.
 #[test]
-fn a_trusted_forwarded_signature_makes_a_crawler() {
+fn a_trusted_forwarded_signature_is_checked() {
     let pipeline = pipeline(
         FakeClient::default().with(
             DIRECTORY_URL,
@@ -477,7 +445,23 @@ fn a_trusted_forwarded_signature_makes_a_crawler() {
         evidence.push(("query.signature-agent", agent.as_str()));
     }
     let result = run(&pipeline, &evidence);
-    assert_crawler(&result, STATUS_VERIFIED);
+    assert_status_alone(&result, STATUS_VERIFIED);
+}
+
+/// A signature another server passed on is not checked, and says nothing about
+/// who sent the request.
+#[test]
+fn a_signature_that_was_passed_on_is_not_checked() {
+    let one = Signer::default().sign();
+    let evidence = [
+        ("query.signature", one.signature.as_str()),
+        ("query.signature-input", one.signature_input.as_str()),
+        ("header.host", "example.com"),
+    ];
+    let result = run(&with_test_key(), &evidence);
+    assert_eq!(result.status, STATUS_UNVERIFIED);
+    assert_eq!(result.reason, REASON_FORWARDED_NOT_TRUSTED);
+    assert_unchanged(&result);
 }
 
 #[test]
@@ -572,8 +556,7 @@ fn a_pipeline_with_no_device_detection_still_runs_the_element() {
         builder = builder.add(key, value);
     }
     let mut data = pipeline.create_flow_data_with(builder.build());
-    data.process()
-        .expect("processing with nothing to set IsCrawler in");
+    data.process().expect("processing with no device detection");
     assert!(data.get_str("device").is_none());
     assert_eq!(
         outcome(data.get(AgentSignatureElement::KEY).expect("the data")).0,
@@ -581,49 +564,11 @@ fn a_pipeline_with_no_device_detection_still_runs_the_element() {
     );
 }
 
-/// Keeps the messages written about the device data while the tests run.
-struct Recorder;
-
-fn messages() -> &'static Mutex<Vec<(log::Level, String)>> {
-    static MESSAGES: OnceLock<Mutex<Vec<(log::Level, String)>>> = OnceLock::new();
-    MESSAGES.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-impl log::Log for Recorder {
-    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        true
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        messages()
-            .lock()
-            .unwrap()
-            .push((record.level(), record.args().to_string()));
-    }
-
-    fn flush(&self) {}
-}
-
-/// The number of messages written so far at `level` that hold `text`.
-fn written(level: log::Level, text: &str) -> usize {
-    messages()
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(at, message)| *at == level && message.contains(text))
-        .count()
-}
-
-/// A signed request through each layout that puts the element or device
-/// detection in a parallel group. Processing gives no error, the element
-/// still gives its own properties, and IsCrawler is true only where device
-/// detection's data was added before the element and the element is in no
-/// group. The build warns of every other layout, and processing writes the
-/// one debug message, where the data was added before the element's group.
-/// No other test here builds a pipeline with a group, so none writes these
-/// messages.
+/// A signed request with the element before device detection, after it, and in
+/// a parallel group. In each the element gives its own properties, and device
+/// detection's data is as it was.
 #[test]
-fn a_signed_request_in_each_group_layout_gives_no_error() {
+fn the_element_leaves_the_device_data_wherever_it_is() {
     fn device() -> Arc<dyn FlowElement> {
         Arc::new(Supplies::new(DEVICE_DATA_KEY, desktop_chrome))
     }
@@ -640,10 +585,23 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
         );
         Arc::new(builder_with(Arc::new(client)).build().expect("the element"))
     }
-    static RECORDER: Recorder = Recorder;
-    let _ = log::set_logger(&RECORDER);
-    log::set_max_level(log::LevelFilter::Debug);
-    let layouts: [(&str, Arc<Pipeline>, bool); 5] = [
+    let layouts: [(&str, Arc<Pipeline>); 7] = [
+        (
+            "device detection, then the element",
+            Pipeline::builder()
+                .add_element(device())
+                .add_element(element())
+                .build()
+                .expect("the pipeline"),
+        ),
+        (
+            "the element, then device detection",
+            Pipeline::builder()
+                .add_element(element())
+                .add_element(device())
+                .build()
+                .expect("the pipeline"),
+        ),
         (
             "device detection, then the element in a group",
             Pipeline::builder()
@@ -651,7 +609,6 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
                 .add_parallel_elements([element(), other()])
                 .build()
                 .expect("the pipeline"),
-            false,
         ),
         (
             "the two in one group",
@@ -659,7 +616,6 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
                 .add_parallel_elements([element(), device()])
                 .build()
                 .expect("the pipeline"),
-            false,
         ),
         (
             "the element in a group, then device detection",
@@ -668,7 +624,6 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
                 .add_element(device())
                 .build()
                 .expect("the pipeline"),
-            false,
         ),
         (
             "the element, then device detection in a group",
@@ -677,7 +632,6 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
                 .add_parallel_elements([device(), other()])
                 .build()
                 .expect("the pipeline"),
-            false,
         ),
         (
             "device detection in a group, then the element",
@@ -686,21 +640,10 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
                 .add_element(element())
                 .build()
                 .expect("the pipeline"),
-            true,
         ),
     ];
-    assert_eq!(
-        written(log::Level::Warn, "member of a parallel group"),
-        2,
-        "the first two layouts"
-    );
-    assert_eq!(
-        written(log::Level::Warn, "comes after it"),
-        2,
-        "the next two layouts"
-    );
     let evidence = signed(&Signer::default().sign(), &REQUEST_LINE);
-    for (layout, pipeline, set) in layouts {
+    for (layout, pipeline) in layouts {
         let mut builder = Evidence::builder().add("header.user-agent", DESKTOP_CHROME);
         for (key, value) in borrowed(&evidence) {
             builder = builder.add(key, value);
@@ -718,14 +661,8 @@ fn a_signed_request_in_each_group_layout_gives_no_error() {
                 .expect("the device data")
                 .get("IsCrawler")
                 .expect("IsCrawler has a value"),
-            PropertyValue::Bool(set),
+            PropertyValue::Bool(false),
             "{layout}: IsCrawler"
-        );
-        // The first layout writes the message, and no later one adds to it.
-        assert_eq!(
-            written(log::Level::Debug, "IsCrawler was not set"),
-            1,
-            "{layout}: the debug messages so far"
         );
     }
 }

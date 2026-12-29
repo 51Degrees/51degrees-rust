@@ -33,7 +33,7 @@
 //! where it leaves the Property out, as
 //! [Human Confidence](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md)
 //! asks. On a request that carries a sealed result, the two Properties are
-//! those [`human_confidence`](crate::human_confidence) gives.
+//! those [`human_confidence`](fn@crate::human_confidence) gives.
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
@@ -52,6 +52,7 @@ use fiftyone_pipeline_engines::{
 };
 
 use crate::aspect::{aspect_response, aspect_values, AspectResponse, AspectValue};
+use crate::engine::sealed_error_log_text;
 use crate::human_confidence::{has_request_engine, human_confidence, SealedHumanConfidence};
 use crate::CloudRequestEngine;
 
@@ -240,7 +241,7 @@ struct Metadata {
 /// It reads the response of the [`CloudRequestEngine`] before it in the
 /// Pipeline, as each cloud aspect engine does. On a request that carries a
 /// sealed result, HumanConfidence and HumanConfidenceSource are those
-/// [`human_confidence`](crate::human_confidence) gives, so a read never
+/// [`human_confidence`](fn@crate::human_confidence) gives, so a read never
 /// fails for them and adds no error.
 ///
 /// ```
@@ -504,6 +505,17 @@ impl FlowElement for DerivedCloudEngine {
     fn properties_loaded(&self) -> bool {
         self.ensure_metadata();
         self.has_loaded_properties()
+    }
+
+    /// The text without any sealed result or transaction in the evidence,
+    /// where the pipeline has no cloud request engine. One that is there
+    /// gives the text itself, finding the License Key first.
+    fn error_log_text(&self, text: String, data: &FlowData) -> String {
+        if has_request_engine(data) {
+            text
+        } else {
+            sealed_error_log_text(&text, data)
+        }
     }
 }
 

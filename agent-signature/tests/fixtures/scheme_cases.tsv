@@ -1,0 +1,74 @@
+kind	fixed-scheme	trusted	header.forwarded	header.x-origin-proto	header.x-forwarded-proto	server.request-scheme	header.protocol	query.protocol	host	scheme	authority
+direct	https	no	<none>	<none>	<none>	http	http	-	-	https	-
+direct	https	yes	<none>	<none>	http	http	http	-	-	https	-
+direct	<none>	no	<none>	<none>	<none>	https	http	-	-	https	-
+direct	<none>	no	<none>	<none>	https	http	https	-	-	http	-
+direct	<none>	no	<none>	<none>	<none>	<none>	https	-	-	https	-
+direct	<none>	no	<none>	https	<none>	<none>	https	-	-	<unknown>	-
+direct	<none>	no	<none>	<empty>	<none>	<none>	https	-	-	<unknown>	-
+direct	<none>	no	for=192.0.2.1	<none>	<none>	<none>	https	-	-	<unknown>	-
+direct	<none>	no	<none>	<none>	<none>	<none>	<none>	-	-	<unknown>	-
+direct	<none>	no	<none>	<none>	<none>	HTTPS	http	-	-	https	-
+direct	<none>	no	<none>	<none>	<none>	<empty>	https	-	-	<unknown>	-
+direct	<none>	no	<none>	<none>	<none>	ftp	https	-	-	<unknown>	-
+direct	<none>	no	<none>	<none>	<none>	<none>	HTTPS	-	-	https	-
+direct	<none>	no	<none>	<none>	<none>	<none>	<empty>	-	-	<unknown>	-
+direct	<none>	no	<none>	<none>	<none>	<none>	ftp	-	-	<unknown>	-
+direct	<none>	yes	<none>	<none>	<none>	http	http	-	-	http	-
+direct	<none>	yes	<none>	<none>	https	http	https	-	-	https	-
+direct	<none>	yes	<none>	<none>	http	https	https	-	-	http	-
+direct	<none>	yes	<none>	<none>	HTTPS	http	http	-	-	https	-
+direct	<none>	yes	<none>	<none>	http, https	http	http	-	-	https	-
+direct	<none>	yes	<none>	<none>	https,	http	http	-	-	<unknown>	-
+direct	<none>	yes	<none>	<none>	https, 	http	http	-	-	<unknown>	-
+direct	<none>	yes	<none>	http, https	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	<none>	https	http	http	https	-	-	<unknown>	-
+direct	<none>	yes	<none>	https	https	http	http	-	-	https	-
+direct	<none>	yes	proto=http, proto=https	<none>	<none>	http	http	-	-	https	-
+direct	<none>	yes	proto=https,	<none>	<none>	http	http	-	-	https	-
+direct	<none>	yes	proto=http, , proto=https, ,	<none>	<none>	http	http	-	-	https	-
+direct	<none>	yes	, ,	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	proto=https	<none>	http	http	http	-	-	<unknown>	-
+direct	<none>	yes	proto=https, for=192.0.2.1	<none>	<none>	http	http	-	-	http	-
+direct	<none>	yes	proto=https, ;	<none>	<none>	http	http	-	-	http	-
+direct	<none>	yes	proto=https, for=192.0.2.1	<none>	<none>	<none>	https	-	-	<unknown>	-
+direct	<none>	yes	for=192.0.2.1	<none>	https	http	https	-	-	https	-
+direct	<none>	yes	proto="https	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	proto=http , proto=https	<none>	<none>	http	http	-	-	https	-
+direct	<none>	yes	for="[2001:db8::1]";proto="https"	<none>	<none>	http	http	-	-	https	-
+direct	<none>	yes	for,proto=https	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	Proto=https	<none>	<none>	http	http	-	-	https	-
+direct	<none>	yes	proto=https;proto=https	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	proto=https;PROTO=https	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	for=192.0.2.1;for=192.0.2.2;proto=https	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	proto = https	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	for=192.0.2.1; proto=https	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	for=192.0.2.1 ;proto=https	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	for=[2001:db8::1];proto=https	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	proto=" https"	<none>	<none>	http	http	-	-	<unknown>	-
+direct	<none>	yes	proto="\https"	<none>	<none>	http	http	-	-	https	-
+direct	<none>	yes	<none>	<none>	<empty>	http	http	-	-	<unknown>	-
+direct	<none>	yes	<none>	<none>	ftp	http	http	-	-	<unknown>	-
+direct	<none>	yes	<none>	<none>	<none>	<none>	<none>	-	-	<unknown>	-
+direct	<none>	yes	<none>	<none>	<none>	ftp	https	-	-	<unknown>	-
+forwarded	-	yes	-	-	-	-	-	https	-	https	-
+forwarded	-	yes	-	-	-	-	-	http	-	http	-
+forwarded	-	yes	-	-	-	-	-	HTTPS	-	https	-
+forwarded	-	yes	-	-	-	-	-	<empty>	-	<unknown>	-
+forwarded	-	yes	-	-	-	-	-	ftp	-	<unknown>	-
+forwarded	-	yes	-	-	-	-	-	<none>	-	<unknown>	-
+authority	-	-	-	-	-	-	-	-	example.com	http	example.com
+authority	-	-	-	-	-	-	-	-	example.com	https	example.com
+authority	-	-	-	-	-	-	-	-	example.com	<unknown>	example.com
+authority	-	-	-	-	-	-	-	-	example.com:	http	example.com
+authority	-	-	-	-	-	-	-	-	example.com:	https	example.com
+authority	-	-	-	-	-	-	-	-	example.com:	<unknown>	example.com
+authority	-	-	-	-	-	-	-	-	example.com:8080	http	example.com:8080
+authority	-	-	-	-	-	-	-	-	example.com:8080	https	example.com:8080
+authority	-	-	-	-	-	-	-	-	example.com:8080	<unknown>	example.com:8080
+authority	-	-	-	-	-	-	-	-	example.com:80	http	example.com
+authority	-	-	-	-	-	-	-	-	example.com:80	https	example.com:80
+authority	-	-	-	-	-	-	-	-	example.com:80	<unknown>	<unavailable>
+authority	-	-	-	-	-	-	-	-	example.com:443	http	example.com:443
+authority	-	-	-	-	-	-	-	-	example.com:443	https	example.com
+authority	-	-	-	-	-	-	-	-	example.com:443	<unknown>	<unavailable>

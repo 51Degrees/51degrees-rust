@@ -35,7 +35,7 @@
 #![cfg(feature = "data-update")]
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -202,12 +202,13 @@ fn serve_once(body: &'static [u8]) -> String {
     url
 }
 
-/// A URL nothing listens at.
-fn dead_url() -> String {
+/// A URL at a port that refuses connections, and the open connection whose
+/// client end holds the port, so nothing else can listen on it.
+fn dead_url() -> (String, (TcpListener, TcpStream)) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/datafile", listener.local_addr().unwrap());
-    drop(listener);
-    url
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let url = format!("http://{}/datafile", client_end.local_addr().unwrap());
+    (url, (listener, client_end))
 }
 
 /// A new, empty folder for one test.
@@ -225,8 +226,7 @@ fn folder(test: &str) -> PathBuf {
 fn file_config(path: &PathBuf, url: String, decompress: bool) -> DataFileConfiguration {
     DataFileConfiguration::builder(path)
         .data_update_url(url)
-        // On, so a programmatic check polls the URL. Nothing registers the
-        // engine, so nothing polls in the background.
+        // Nothing registers the engine, so nothing polls in the background.
         .automatic_updates_enabled(true)
         .file_system_watcher_enabled(false)
         .verify_md5(false)
@@ -239,8 +239,7 @@ fn file_config(path: &PathBuf, url: String, decompress: bool) -> DataFileConfigu
 fn memory_config(url: String, decompress: bool) -> DataFileConfiguration {
     DataFileConfiguration::memory_builder()
         .data_update_url(url)
-        // On, so a programmatic check polls the URL. Nothing registers the
-        // engine, so nothing polls in the background.
+        // Nothing registers the engine, so nothing polls in the background.
         .automatic_updates_enabled(true)
         .verify_md5(false)
         .verify_modified_since(false)
@@ -252,7 +251,8 @@ fn memory_config(url: String, decompress: bool) -> DataFileConfiguration {
 #[test]
 fn a_failed_request_names_the_engine_by_its_type() {
     let _guard = start();
-    let engine = engine(memory_config(dead_url(), false));
+    let (url, _held) = dead_url();
+    let engine = engine(memory_config(url, false));
 
     let error = DataUpdateService::new()
         .check_for_update(&engine, None)

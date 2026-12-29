@@ -554,8 +554,8 @@ fn the_update_on_start_up() {
             // not about the hash, so the check that warns is off.
             .verify_md5(false)
             .update_on_startup(true)
-            // On, so the programmatic check polls the URL. The first
-            // scheduled poll is an interval away, after the test ends.
+            // The first scheduled poll is an interval away, after the test
+            // ends.
             .automatic_updates_enabled(true)
             .decompress_content(false)
             .build(),

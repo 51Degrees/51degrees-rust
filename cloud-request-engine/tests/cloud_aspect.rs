@@ -147,6 +147,26 @@ fn a_license_key_the_response_repeats_is_hidden() {
     }
 }
 
+/// Each part of the License Key setting that `,` or `|` separates is hidden.
+#[test]
+fn each_part_of_a_license_key_setting_is_hidden() {
+    for setting in ["FIRSTKEY1,SECONDKEY2", "FIRSTKEY1 | SECONDKEY2"] {
+        let builder = CloudRequestEngine::builder()
+            .license_key(setting)
+            .values(["device.a"]);
+        let response = r#"{"device":{"a":null,"anullreason":"Not with secondkey2.",
+            "name":"Is FIRSTKEY1"}}"#;
+        let flow_data = processed_with(builder, 200, response);
+
+        let device = portion(aspect_response(&flow_data, "device", "TestEngine").unwrap());
+        assert_eq!(
+            Value::Object(device),
+            json!({"a": null, "anullreason": "Not with (hidden).", "name": "Is (hidden)"}),
+            "{setting}"
+        );
+    }
+}
+
 /// A response without the License Key is kept as it came, even where it has
 /// the longest part of it.
 #[test]

@@ -2132,6 +2132,35 @@ mod tests {
         }
     }
 
+    /// Every property the data file holds has a typed accessor, so a
+    /// property added to the data file without its accessor fails here
+    /// rather than being readable only by name.
+    #[test]
+    fn each_property_of_the_data_file_has_a_typed_accessor() {
+        let Some(data_file) = ipi_data_file() else {
+            eprintln!("no usable IP-intelligence data file; skipping the typed accessors");
+            return;
+        };
+        let engine = IpIntelligenceOnPremiseEngine::builder(&data_file)
+            .auto_update(false)
+            .build()
+            .expect("the IP Intelligence data file should build an engine");
+        let reader = lookup_reader(&engine, "1.1.1.1");
+        let missing: Vec<&String> = reader
+            .property_names()
+            .iter()
+            .filter(|name| {
+                !TYPED_PROPERTY_NAMES
+                    .iter()
+                    .any(|typed| typed.to_lowercase() == **name)
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the data file's properties without a typed accessor in IpIntelligenceData: {missing:?}"
+        );
+    }
+
     /// The reader resolves each typed accessor's position once, being the
     /// position a read by that property's name finds, before and after a
     /// refresh, and a typed read gives what a read by name gives.

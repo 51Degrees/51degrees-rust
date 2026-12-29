@@ -115,6 +115,12 @@ pub const STATUS_VERIFIED: &str = "Verified";
 /// only spaces and tabs counts as not present.
 pub const REASON_NO_SIGNATURE: &str = "NoSignature";
 
+/// The request has no signature headers, and its query string or form has a
+/// Web Bot Auth signature that another server passed on. The element does not
+/// check it, because forwarded evidence is not trusted. Reported with
+/// Unverified.
+pub const REASON_FORWARDED_NOT_TRUSTED: &str = "ForwardedNotTrusted";
+
 /// One of the two headers was present without the other, or one of the three
 /// headers could not be read.
 pub const REASON_MALFORMED: &str = "Malformed";
@@ -177,14 +183,6 @@ pub const REASON_VERIFIED: &str = "Verified";
 
 /// The tag a Web Bot Auth request signature carries.
 pub const TAG_WEB_BOT_AUTH: &str = "web-bot-auth";
-
-/// The data key of device detection's element data, which this element
-/// shares so it can set [`DEVICE_IS_CRAWLER`] in it.
-pub const DEVICE_DATA_KEY: &str = "device";
-
-/// The device detection property this element sets True for a request that
-/// carries a Web Bot Auth signature, verified or not.
-pub const DEVICE_IS_CRAWLER: &str = "IsCrawler";
 
 /// The tag the signature over a key directory response carries.
 pub const TAG_DIRECTORY: &str = "http-message-signatures-directory";
@@ -289,8 +287,9 @@ pub const MAXIMUM_FETCHES_RUNNING: usize = 64;
 /// This is four times that bound, which leaves room for lookups that outlast
 /// their fetch. A fetch whose lookup cannot start because the bound is
 /// reached reports DirectoryUnavailable, and a later request for that
-/// directory tries again. A registry of agent cards, or a card one lists,
-/// isn't tried again, because the registries are read once.
+/// directory tries again. A registry of agent cards, or a card one lists, is
+/// tried again when the registry is next read. The built-in client has a bound
+/// of its own for them.
 pub const MAXIMUM_LOOKUPS_RUNNING: usize = 4 * MAXIMUM_FETCHES_RUNNING;
 
 /// The longest period any of the builder's period settings may be given.

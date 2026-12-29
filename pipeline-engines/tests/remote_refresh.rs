@@ -25,9 +25,8 @@
 //! These exercise the remote-poll path (download, MD5 verify, gzip decompress,
 //! write to disk and refresh the engine) without reaching the real 51Degrees
 //! distributor, by spinning up a [`tiny_http`] server that serves a known
-//! payload. A data file on disk has automatic updates on, because a
-//! programmatic check polls its URL only then. The first scheduled poll is
-//! an interval away, after each test ends.
+//! payload. The first scheduled poll is an interval away, after each test
+//! ends.
 //!
 //! Gated on the `data-update` feature, which compiles the service this test
 //! drives. Without it the service (and its reqwest/notify dependencies) is not
@@ -35,7 +34,7 @@
 #![cfg(feature = "data-update")]
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -209,7 +208,6 @@ fn remote_update_downloads_verifies_decompresses_and_refreshes() {
         .unwrap();
 
     // Programmatic trigger.
-    let before = Utc::now();
     let status = service.check_for_update(&engine_dyn, None).unwrap();
     assert_eq!(status, AutoUpdateStatus::Success);
 
@@ -217,12 +215,8 @@ fn remote_update_downloads_verifies_decompresses_and_refreshes() {
     assert!(refresh_count.load(Ordering::SeqCst) >= 1);
     assert_eq!(std::fs::read(&path).unwrap(), new_contents);
     assert_eq!(*disk.lock().unwrap(), new_contents);
-    // The engine records no publish date, so the time of the update is kept.
-    let published = data_file.data_published().expect("a publish date");
-    assert!(
-        before <= published && published <= Utc::now(),
-        "{published}"
-    );
+    // The engine records no publish date, so none is known.
+    assert_eq!(data_file.data_published(), None);
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -281,24 +275,17 @@ fn start_not_modified_server() -> (String, std::thread::JoinHandle<Option<String
     (url, handle)
 }
 
-/// `If-Modified-Since` carries the publish date the data holds, or the data
-/// file's modified time when the data holds none, as the specification
-/// allows. A memory data source with no publish date sends no date.
+/// `If-Modified-Since` carries the publish date of the data the engine has,
+/// and isn't sent when that date isn't known.
 #[test]
-fn if_modified_since_is_the_publish_date_or_the_file_modified_time() {
+fn if_modified_since_is_the_publish_date_or_is_not_sent() {
     let dir = std::env::temp_dir().join(format!("fiftyone-dut-ims-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("device.dat");
     std::fs::write(&path, b"current data").unwrap();
-    let modified = DateTime::<Utc>::from(std::fs::metadata(&path).unwrap().modified().unwrap());
     let published = Utc.with_ymd_and_hms(2001, 2, 3, 0, 0, 0).unwrap();
     let cases = [
-        (
-            "a file with no publish date",
-            Some(&path),
-            None,
-            Some(modified),
-        ),
+        ("a file with no publish date", Some(&path), None, None),
         (
             "a file with a publish date",
             Some(&path),
@@ -413,10 +400,14 @@ fn engine_polling(url: &str, dir: &std::path::Path) -> Arc<dyn OnPremiseAspectEn
 /// URL and the cause, and not the licence key the request carried.
 #[test]
 fn a_failed_connection_keeps_the_licence_key_out_of_the_error() {
-    // Nothing listens on a port once its listener is dropped.
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/api/v2/download", listener.local_addr().unwrap());
-    drop(listener);
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let url = format!(
+        "http://{}/api/v2/download",
+        client_end.local_addr().unwrap()
+    );
     let dir = std::env::temp_dir().join(format!("fiftyone-dut-key-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let engine = engine_polling(&url, &dir);

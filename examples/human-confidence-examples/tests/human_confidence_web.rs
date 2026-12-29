@@ -71,12 +71,18 @@ async fn evidence_keys() -> Json<serde_json::Value> {
     Json(serde_json::json!([
         "header.user-agent",
         "header.sec-ch-ua",
-        "query.51D_example",
-        "cookie.51D_example",
         "header.ja4",
         "header.h2",
         "header.client-ip",
-        "server.client-ip"
+        "header.connection-ip",
+        "query.51D_example",
+        "query.humanconfidence",
+        "query.transaction",
+        "cookie.51D_example",
+        "server.client-ip",
+        "server.ja4",
+        "server.h2",
+        "server.connection-ip"
     ]))
 }
 
@@ -379,6 +385,7 @@ async fn passive_sends_only_the_clouds_headers_and_the_client_ip() {
         .header("client-ip", "203.0.113.9")
         .header("ja4", "t13d1516h2_8daaf6152771_02713d6af862")
         .header("h2", "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p")
+        .header("connection-ip", "203.0.113.10")
         .send()
         .await
         .unwrap()
@@ -400,8 +407,9 @@ async fn passive_sends_only_the_clouds_headers_and_the_client_ip() {
     assert_eq!(sent.get("client-ip").map(String::as_str), Some("127.0.0.1"));
     assert!(!sent.contains_key("authorization"));
     assert!(!sent.contains_key("x-other"));
-    assert!(!sent.contains_key("ja4"), "a visitor's ja4 was passed on");
-    assert!(!sent.contains_key("h2"), "a visitor's h2 was passed on");
+    assert!(!sent.contains_key("ja4"));
+    assert!(!sent.contains_key("h2"));
+    assert!(!sent.contains_key("connection-ip"));
     assert_eq!(sent.len(), 3, "unexpected evidence {sent:?}");
 }
 

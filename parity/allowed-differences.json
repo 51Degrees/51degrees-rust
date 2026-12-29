@@ -62,7 +62,7 @@
     "path": "javascript",
     "kind": "text",
     "cases": ["no-evidence", "ua-*", "uach-*", "screen-*", "ip-*", "sequence-*", "session-*", "javascript-*", "usage-*"],
-    "reason": "The JavaScript holds the JSON, so every difference the json entries, json.device and json.ip, allow in the engines' pipeline shows here too, and each of those names its own reason. The values pipeline's cases are not listed, so their JavaScript must be the same."
+    "reason": "The JavaScript holds the JSON, so every difference the json entries, json.device and json.ip, allow in the engines' pipeline shows here too, and each of those names its own reason. The values pipeline's cases are not listed, so their JavaScript must be the same. The crates also leave a query value out of the script's parameters where no element in the pipeline accepts its key, as the Process section of javascript-builder.md (https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/javascript-builder.md#process) says, where .NET 4.5.130 writes every query value other than the session id and sequence."
   },
   {
     "path": "javascript",
@@ -335,5 +335,27 @@
     "dotnet": {"pattern": ["*<Sequence>6</Sequence>*"]},
     "rust": {"pattern": ["*<Sequence>1</Sequence>*"]},
     "reason": "The usage records hold the sequence, as the evidenceAfter entry for this case says."
+  },
+  {
+    "path": "properties.agent-signature.agentsignature",
+    "kind": "value",
+    "cases": ["agent-signature-query-string"],
+    "dotnet": {"value": ["Absent"]},
+    "rust": {"value": ["Unverified"]},
+    "reason": "The Agent Signature Element's specification has it report a Web Bot Auth signature found only in the query string or the form as Unverified, with the reason ForwardedNotTrusted, when forwarded evidence is not trusted. .NET reports a signature found only in the query string as Absent up to 4.5.130."
+  },
+  {
+    "path": "properties.agent-signature.agentsignaturereason",
+    "kind": "value",
+    "cases": ["agent-signature-query-string"],
+    "dotnet": {"value": ["NoSignature"]},
+    "rust": {"value": ["ForwardedNotTrusted"]},
+    "reason": "The Agent Signature Element's specification has it report a Web Bot Auth signature found only in the query string or the form as Unverified, with the reason ForwardedNotTrusted, when forwarded evidence is not trusted. .NET reports a signature found only in the query string as Absent up to 4.5.130."
+  },
+  {
+    "path": "properties.agent-signature.*",
+    "kind": "noValueMessage",
+    "cases": ["agent-signature-query-string"],
+    "reason": "The Agent Signature Element's specification has it report a Web Bot Auth signature found only in the query string or the form as Unverified, with the reason ForwardedNotTrusted, when forwarded evidence is not trusted. .NET reports a signature found only in the query string as Absent up to 4.5.130. So the reason the other properties have no value says the signature was not in the request headers, where .NET says there were no signature headers."
   }
 ]
