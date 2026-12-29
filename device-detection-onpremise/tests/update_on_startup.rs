@@ -23,7 +23,7 @@
 //! Update on start-up when the update cannot be fetched. The test needs the
 //! Lite file `_51DEGREES_DD_PATH` names, and skips with a note without it.
 
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -55,10 +55,11 @@ fn an_engine_builds_from_its_data_file_when_the_update_on_start_up_fails() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("51Degrees.hash");
     std::fs::copy(&lite, &path).unwrap();
-    // Nothing listens on a port once its listener is dropped.
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/download", listener.local_addr().unwrap());
-    drop(listener);
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let url = format!("http://{}/download", client_end.local_addr().unwrap());
 
     let service = Arc::new(DataUpdateService::new());
     let config = DataFileConfiguration::builder(&path)

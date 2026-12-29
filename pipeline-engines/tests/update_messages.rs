@@ -26,7 +26,7 @@
 //! installed once for the whole process.
 #![cfg(feature = "data-update")]
 
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
 use fiftyone_pipeline_core::{
@@ -123,14 +123,15 @@ fn registering_logs_the_start_up_and_check_messages() {
     let path = folder.join("data.hash");
     std::fs::write(&path, b"data").unwrap();
 
-    // Nothing listens on a port once its listener is dropped.
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let url = format!(
         "http://{}/datafile?LicenseKeys={KEY}&Download=True",
-        listener.local_addr().unwrap()
+        client_end.local_addr().unwrap()
     );
     let masked_url = url.replace(KEY, MASKED);
-    drop(listener);
     let data_file = Arc::new(AspectEngineDataFile::new(
         DataFileConfiguration::builder(&path)
             .data_update_url(url)
