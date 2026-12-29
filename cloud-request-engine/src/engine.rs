@@ -24,7 +24,7 @@
 
 use std::any::Any;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -695,7 +695,7 @@ impl CloudRequestEngine {
             .filter(|entry| {
                 !CONNECTION_EVIDENCE.contains(&entry.key()) || accepted.include(entry.key())
             })
-            .filter(|entry| from == FormEvidence::All || accepted.include(entry.key()))
+            .filter(|entry| from == FormEvidence::All || accepted.has_name_of(entry.key()))
             .collect();
 
         // Sort so that lower-precedence evidence is written first and
@@ -891,8 +891,8 @@ enum FormEvidence {
     /// Every evidence value [`is_sent`] lets through, which is what a request
     /// sends.
     All,
-    /// Only those the service lists as accepted, with each name in
-    /// lowercase, which is what a stored response is found by, as the
+    /// Only those whose name the service lists or starts `51D_`, with each
+    /// name in lowercase, which is what a stored response is found by, as the
     /// [caching specification](https://github.com/51Degrees/specifications/blob/d72eb074feb014a22e67d19802e1158a27658664/pipeline-specification/features/caching.md#generation-of-keys)
     /// asks.
     Accepted,
@@ -1038,6 +1038,9 @@ struct AcceptedEvidence {
     listed: OnceLock<EvidenceKeyFilterWhitelist>,
     /// The listed keys until they are known, being none.
     none: EvidenceKeyFilterWhitelist,
+    /// The names of the listed keys, without their prefixes and in lowercase,
+    /// worked out when a cache first needs them.
+    names: OnceLock<HashSet<String>>,
 }
 
 impl AcceptedEvidence {
@@ -1045,6 +1048,7 @@ impl AcceptedEvidence {
         Self {
             listed,
             none: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+            names: OnceLock::new(),
         }
     }
 
@@ -1063,6 +1067,25 @@ impl AcceptedEvidence {
 
     fn listed(&self) -> &EvidenceKeyFilterWhitelist {
         self.listed.get().unwrap_or(&self.none)
+    }
+
+    /// Whether the name of a lowercase evidence key, without its prefix, is
+    /// the name of a listed key or starts `51D_`.
+    fn has_name_of(&self, key: &str) -> bool {
+        let name = strip_prefix(key);
+        name.starts_with(ANSWER_PREFIX)
+            || self.get().is_some_and(|listed| {
+                self.names
+                    .get_or_init(|| {
+                        listed
+                            .named_keys()
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|key| strip_prefix(&key.to_lowercase()))
+                            .collect()
+                    })
+                    .contains(&name)
+            })
     }
 }
 
@@ -1619,8 +1642,8 @@ impl CloudRequestEngine {
         // from nor stored in the cache.
         let sealed = human_confidence::sealed_result(data.evidence()).map(str::to_owned);
 
-        // When a response cache is configured, key on this request's accepted
-        // evidence and serve a stored response without calling the cloud. The
+        // When a response cache is configured, key on this request's evidence,
+        // as FormEvidence::Accepted says, and serve a stored response without calling the cloud. The
         // lookup runs before the recovery gate, so a cache hit also avoids
         // being blocked during a recovery period. A short-lived host supplies
         // its own cache so hits survive across cold starts. A stored body
@@ -2054,9 +2077,10 @@ impl CloudRequestEngineBuilder {
     /// When set, the engine serves an identical request from the cache instead of
     /// calling the cloud, and stores each successful response for the next
     /// equivalent request. The key combines the credential and the asked-for
-    /// property list with the accepted, prefix-stripped evidence, so a different
-    /// credential, a different property list or different evidence never
-    /// collides. The cached value is the raw JSON response body.
+    /// property list with each evidence value sent under a name the service
+    /// lists, or one that starts `51D_`, so a different credential, a different
+    /// property list or different evidence of those names never collides. The
+    /// cached value is the raw JSON response body.
     ///
     /// A response carrying 51Did values is never stored, and one found in the
     /// cache is never served. The cloud creates a 51Did afresh for each request
