@@ -1328,6 +1328,23 @@ struct ClosingState {
     stopped: bool,
     /// The thread has ended.
     finished: bool,
+    /// The time a test has stopped the clock of the pauses at, and how often
+    /// a pause has read it there.
+    #[cfg(test)]
+    stopped_clock: Option<(Instant, usize)>,
+}
+
+impl ClosingState {
+    /// The time now, as pauses are timed, which is the machine's own clock.
+    /// The crate's own tests can stop it and move it on.
+    fn now(&mut self) -> Instant {
+        #[cfg(test)]
+        if let Some((now, reads)) = &mut self.stopped_clock {
+            *reads += 1;
+            return *now;
+        }
+        Instant::now()
+    }
 }
 
 impl Closing {
@@ -1376,18 +1393,18 @@ impl Closing {
     /// Wait for `seconds`, or until the element is dropped. Returns true when
     /// the wait ran its course and false when the element was dropped.
     fn wait(&self, seconds: f64) -> bool {
+        let mut state = self.state();
         let deadline = Duration::try_from_secs_f64(seconds)
             .ok()
-            .and_then(|pause| Instant::now().checked_add(pause));
+            .and_then(|pause| state.now().checked_add(pause));
         let longest = Duration::from_secs(LONGEST_WAIT_SECONDS);
-        let mut state = self.state();
         loop {
             if state.closed {
                 return false;
             }
             let wait = match deadline {
                 Some(deadline) => {
-                    let now = Instant::now();
+                    let now = state.now();
                     if now >= deadline {
                         return true;
                     }
@@ -1482,7 +1499,8 @@ impl Worker {
             }
             return true;
         }
-        let pause = back_off.failed(Instant::now());
+        let now = self.closing.state().now();
+        let pause = back_off.failed(now);
         if pause <= 0.0 {
             return true;
         }
@@ -3390,23 +3408,17 @@ mod tests {
         assert_eq!(plist_string(plist, "Missing"), None);
     }
 
-    /// A sink that keeps each batch in a [`Capture`] and the time it
-    /// arrived, and fails the first `failures` batches.
+    /// A sink that keeps each batch in a [`Capture`], and fails the first
+    /// `failures` batches.
     struct FailsFirst {
         capture: Capture,
         failures: usize,
-        arrived: Arc<Mutex<Vec<Instant>>>,
     }
 
     impl UsageSink for FailsFirst {
         fn receive(&self, batch: UsageBatch) -> std::result::Result<(), SinkError> {
-            let arrived = {
-                let mut arrived = self.arrived.lock().unwrap();
-                arrived.push(Instant::now());
-                arrived.len()
-            };
             self.capture.receive(batch)?;
-            if arrived <= self.failures {
+            if self.capture.batches().len() <= self.failures {
                 Err("the endpoint answered 503".into())
             } else {
                 Ok(())
@@ -3416,6 +3428,47 @@ mod tests {
 
     /// The pause the specification's defaults give after ten failed sends.
     const DEFAULT_FIRST_PAUSE: Duration = Duration::from_secs(2);
+
+    /// How long a test waits for a pause to read the stopped clock, so it
+    /// only ends a hang.
+    const PAUSE_GUARD: Duration = Duration::from_secs(60);
+
+    impl Closing {
+        /// Stop the clock of the pauses at the time it is.
+        fn stop_clock(&self) {
+            self.state().stopped_clock = Some((Instant::now(), 0));
+        }
+
+        /// Move the stopped clock on, and wake a pause to read it.
+        fn advance_clock(&self, by: Duration) {
+            let mut state = self.state();
+            let (now, _) = state.stopped_clock.expect("the clock is not stopped");
+            state.stopped_clock = Some((now + by, 0));
+            drop(state);
+            self.changed.notify_all();
+        }
+
+        /// True once a pause has read the clock twice from now, which one
+        /// that ends at its first read does not.
+        fn still_paused(&self) -> bool {
+            if let Some((_, reads)) = &mut self.state().stopped_clock {
+                *reads = 0;
+            }
+            let guard = Instant::now() + PAUSE_GUARD;
+            while Instant::now() < guard {
+                self.changed.notify_all();
+                if self
+                    .state()
+                    .stopped_clock
+                    .is_some_and(|(_, reads)| reads > 1)
+                {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        }
+    }
 
     /// A usage sharing element with the default recovery settings in a
     /// pipeline of its own, sending each record in a message of its own as
@@ -3435,9 +3488,12 @@ mod tests {
         (element, pipeline)
     }
 
-    /// Process ten requests, waiting for each to be sent, so that ten sends
-    /// fail within the default window of 100 seconds.
-    fn fail_ten_sends(pipeline: &Arc<Pipeline>, capture: &Capture) {
+    /// Stop the clock of the element's pauses, then process ten requests,
+    /// waiting for each to be sent, so that ten sends fail within the default
+    /// window of 100 seconds and the pause they start lasts until a test
+    /// moves the clock on.
+    fn fail_ten_sends(element: &ShareUsageElement, pipeline: &Arc<Pipeline>, capture: &Capture) {
+        element.closing.stop_clock();
         for n in 0..10 {
             pipeline
                 .create_flow_data_with(user_agent(&format!("failing-{n}")))
@@ -3455,13 +3511,11 @@ mod tests {
     #[test]
     fn sending_pauses_after_failed_sends_and_the_queue_drains_when_it_ends() {
         let capture = Capture::default();
-        let arrived = Arc::new(Mutex::new(Vec::new()));
         let (element, pipeline) = sending_each_record(FailsFirst {
             capture: capture.clone(),
             failures: 10,
-            arrived: Arc::clone(&arrived),
         });
-        fail_ten_sends(&pipeline, &capture);
+        fail_ten_sends(&element, &pipeline, &capture);
 
         for n in 0..3 {
             pipeline
@@ -3469,17 +3523,17 @@ mod tests {
                 .process()
                 .unwrap();
         }
-        let processed = Instant::now();
-        wait_for(|| capture.devices() == 13);
+        // The clock is stopped, so processing returned during the pause.
+        assert!(element.closing.still_paused(), "no pause started");
+        element
+            .closing
+            .advance_clock(DEFAULT_FIRST_PAUSE - Duration::from_millis(1));
+        assert!(element.closing.still_paused(), "the pause ended early");
+        assert_eq!(capture.devices(), 10, "a message was sent while paused");
 
-        let arrived = arrived.lock().unwrap().clone();
-        assert_eq!(capture.devices(), 13, "the queue drained");
-        assert!(
-            arrived[10] >= arrived[9] + DEFAULT_FIRST_PAUSE,
-            "a message was sent {:?} after the tenth failed send",
-            arrived[10] - arrived[9]
-        );
-        assert!(processed < arrived[10], "processing waited for the pause");
+        element.closing.advance_clock(Duration::from_millis(1));
+        wait_for(|| capture.devices() == 13);
+        assert_eq!(capture.devices(), 13, "the queue did not drain");
         drop(pipeline);
         drop(element);
     }
@@ -3493,7 +3547,7 @@ mod tests {
             ..Capture::default()
         };
         let (element, pipeline) = sending_each_record(capture.clone());
-        fail_ten_sends(&pipeline, &capture);
+        fail_ten_sends(&element, &pipeline, &capture);
 
         for n in 0..2 {
             pipeline

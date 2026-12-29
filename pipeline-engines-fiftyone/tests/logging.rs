@@ -27,7 +27,7 @@
 
 use std::any::Any;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use fiftyone_pipeline_core::{
@@ -405,20 +405,45 @@ fn a_pause_after_failed_sends_logs_each_failure_then_one_pause_warning() {
     );
 }
 
-/// A sink that takes `delay` over each message and counts the records the
-/// messages hold.
-struct Slow {
-    delay: Duration,
-    received: Arc<AtomicUsize>,
+/// How long [`Holding`] holds a message at most, and how long a test waits
+/// for the sending thread to end, so it only ends a hang.
+const HOLD_LIMIT: Duration = Duration::from_secs(60);
+
+/// A sink that holds each message until it is opened, and counts the records
+/// the messages hold.
+#[derive(Default)]
+struct Holding {
+    open: Mutex<bool>,
+    opened: Condvar,
+    received: AtomicUsize,
 }
 
-impl UsageSink for Slow {
+impl Holding {
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+}
+
+/// Hands each message to the [`Holding`] a test keeps.
+struct HeldSink(Arc<Holding>);
+
+impl UsageSink for HeldSink {
     fn receive(
         &self,
         batch: UsageBatch,
     ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        std::thread::sleep(self.delay);
-        self.received
+        let open = self.0.open.lock().unwrap();
+        let (mut open, _) = self
+            .0
+            .opened
+            .wait_timeout_while(open, HOLD_LIMIT, |open| !*open)
+            .unwrap();
+        // One message held to the limit opens the sink, so a test that fails
+        // ends soon after.
+        *open = true;
+        self.0
+            .received
             .fetch_add(batch.records().len(), Ordering::SeqCst);
         Ok(())
     }
@@ -428,26 +453,19 @@ impl UsageSink for Slow {
 /// seconds, so that closing the element does not hold up the process that
 /// closes it. If the data waiting in the queue has not all been sent after 5
 /// seconds, the element SHOULD stop sending, discard the data remaining in
-/// the queue and log a warning." Twenty records to a sink that takes a
-/// second over each message would hold closing for ten seconds or more.
+/// the queue and log a warning." The sink holds the first message until the
+/// element has closed, so closing returns only by giving up on the rest.
 #[test]
 fn closing_stops_sending_after_five_seconds_and_logs_what_was_left() {
-    const CLOSE_LIMIT_MILLISECONDS: u64 = 5000;
-    // How long closing may take beyond the limit, for the scheduler.
-    const CLOSE_MARGIN_MILLISECONDS: u64 = 1500;
-    const SEND_SECONDS: u64 = 1;
     const RECORDS: usize = 20;
     let _serial = start();
-    let received = Arc::new(AtomicUsize::new(0));
+    let holding = Arc::new(Holding::default());
     let share = Arc::new(ShareUsageElement::with_sink(
         ShareUsageConfig::builder()
             .minimum_entries_per_message(1)
             .take_timeout(Duration::ZERO)
             .build(),
-        Slow {
-            delay: Duration::from_secs(SEND_SECONDS),
-            received: Arc::clone(&received),
-        },
+        HeldSink(Arc::clone(&holding)),
     ));
     let pipeline = Pipeline::builder()
         .add_element(Arc::clone(&share) as Arc<dyn FlowElement>)
@@ -460,16 +478,22 @@ fn closing_stops_sending_after_five_seconds_and_logs_what_was_left() {
         pipeline.create_flow_data_with(evidence).process().unwrap();
     }
 
-    let closing = Instant::now();
     drop(pipeline);
     drop(share);
-    let took = closing.elapsed();
-
     assert!(
-        took < Duration::from_millis(CLOSE_LIMIT_MILLISECONDS + CLOSE_MARGIN_MILLISECONDS),
-        "closing took {took:?}"
+        !*holding.open.lock().unwrap(),
+        "closing waited for the message held"
     );
-    assert!(received.load(Ordering::SeqCst) < RECORDS);
+
+    // The sending thread drops the sink as it ends, so nothing is sent after
+    // that.
+    holding.open();
+    let guard = Instant::now() + HOLD_LIMIT;
+    while Arc::strong_count(&holding) > 1 {
+        assert!(Instant::now() < guard, "the sending thread did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(holding.received.load(Ordering::SeqCst) < RECORDS);
     let records = logged();
     assert!(
         records.iter().any(|record| record.starts_with("WARN ")

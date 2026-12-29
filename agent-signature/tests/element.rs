@@ -263,21 +263,19 @@ fn a_changed_path_is_a_signature_mismatch() {
 #[test]
 fn a_directory_slower_than_the_wait_budget_is_timeout_and_is_found_later() {
     let slow_agent = "https://slow-agent.test";
-    let slow_directory = "https://slow-agent.test/.well-known/http-message-signatures-directory";
-    let mut response = FakeResponse::directory(test_key_directory(None));
-    response.delay = Duration::from_millis(1500);
-    let harness = Harness::new(
-        FakeClient::default().with(slow_directory, response),
-        |builder| builder.set_wait_budget(Duration::from_millis(100)),
-    );
+    let client = Arc::new(HoldingClient::default());
+    let pipeline = pipeline_with(client.clone(), |builder| {
+        builder.set_wait_budget(Duration::from_millis(100))
+    });
     let signed = Signer {
         agent: Some(slow_agent.to_owned()),
         ..Signer::default()
     }
     .sign();
 
-    let started = Instant::now();
-    let data = harness.process_signed(&signed, &[]);
+    // The fetch is held, so the request waited for the budget and not for the
+    // fetch.
+    let data = process_signed(&pipeline, &signed, &[]);
     assert_eq!(
         outcome(&data),
         (
@@ -285,8 +283,6 @@ fn a_directory_slower_than_the_wait_budget_is_timeout_and_is_found_later() {
             REASON_DIRECTORY_PENDING.to_owned()
         )
     );
-    // The request waited for the budget, not for the fetch.
-    assert!(started.elapsed() < Duration::from_millis(1400));
     assert_eq!(
         text_or_reason(data.agent_signature_purpose()),
         Err("The signature was not verified so the directory was not read".to_owned())
@@ -294,9 +290,10 @@ fn a_directory_slower_than_the_wait_budget_is_timeout_and_is_found_later() {
 
     // The fetch carried on, so a later request from the agent finds the
     // keys, and no second fetch was started.
+    client.open();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let data = harness.process_signed(&signed, &[]);
+        let data = process_signed(&pipeline, &signed, &[]);
         if outcome(&data).0 == STATUS_VERIFIED {
             break;
         }
@@ -304,7 +301,7 @@ fn a_directory_slower_than_the_wait_budget_is_timeout_and_is_found_later() {
         assert!(Instant::now() < deadline, "the fetch never finished");
         thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(harness.client.calls(slow_directory), 1);
+    assert_eq!(client.calls(), 1);
 }
 
 #[test]

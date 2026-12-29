@@ -1477,9 +1477,19 @@ fn a_refused_fetch_settles_where_the_logger_panics() {
         let url = format!("https://a{i}.test/");
         look_up(&cache, &url, Duration::from_secs(30));
     }
-    // A place is given back just after its fetch settles.
-    std::thread::sleep(Duration::from_millis(200));
-    let settled = look_up(&cache, &url, Duration::from_secs(5));
+    // A place is given back just after its fetch settles. Until one is, each
+    // try is refused, and the logger panics for the line that says so.
+    let guard = Instant::now() + Duration::from_secs(60);
+    let settled = loop {
+        let tried = catch_unwind(AssertUnwindSafe(|| {
+            look_up(&cache, &url, Duration::from_secs(60))
+        }));
+        if let Ok(settled) = tried {
+            break settled;
+        }
+        assert!(Instant::now() < guard, "no place was given back");
+        std::thread::sleep(Duration::from_millis(5));
+    };
     assert!(matches!(settled, Lookup::Resolved(_)));
 }
 

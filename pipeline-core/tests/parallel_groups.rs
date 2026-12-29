@@ -37,7 +37,7 @@ use fiftyone_pipeline_core::{
     PropertyValue, PropertyValueType, Result, TypedKey,
 };
 
-/// How long each of the two slow elements waits.
+/// How long a slow element waits.
 const WAIT_MILLISECONDS: u64 = 200;
 
 /// A flow data and its element data may move between threads, so they are
@@ -311,45 +311,12 @@ fn evidence() -> Evidence {
 #[cfg(not(target_family = "wasm"))]
 mod at_the_same_time {
     use std::sync::{Condvar, Mutex};
-    use std::time::Instant;
 
     use super::*;
 
-    /// The longest two slow elements in a group may take together. A sleep
-    /// never ends early, so in sequence they take at least this long, and the
-    /// margin over one wait allows for a busy machine waking threads late.
-    const GROUP_LIMIT_MILLISECONDS: u64 = 2 * WAIT_MILLISECONDS;
     /// How long an element waits for the others of its group to start, long
     /// enough that only elements run one after another reach it.
     const MEETING_SECONDS: u64 = 10;
-
-    /// An element that waits, then writes.
-    fn slow(key: &'static str) -> Arc<dyn FlowElement> {
-        element(key, &[], |element, data| {
-            thread::sleep(Duration::from_millis(WAIT_MILLISECONDS));
-            element.write(data, "waited")
-        })
-    }
-
-    #[test]
-    fn the_elements_of_a_group_run_at_the_same_time() {
-        let pipeline = Pipeline::builder()
-            .add_parallel_elements([slow("one"), slow("two")])
-            .build()
-            .unwrap();
-        let mut data = pipeline.create_flow_data();
-
-        let started = Instant::now();
-        data.process().unwrap();
-        let took = started.elapsed();
-
-        assert!(
-            took < Duration::from_millis(GROUP_LIMIT_MILLISECONDS),
-            "two elements that each wait {WAIT_MILLISECONDS} ms took {took:?}"
-        );
-        assert_eq!(read(&data, "one"), "waited");
-        assert_eq!(read(&data, "two"), "waited");
-    }
 
     /// A point that elements reach one at a time and wait at until all of them
     /// have reached it, as a .NET `Barrier` does.
@@ -384,13 +351,25 @@ mod at_the_same_time {
         }
     }
 
+    /// Two elements that each wait for the other to start both end, which
+    /// they do only when they run at the same time.
+    #[test]
+    fn the_elements_of_a_group_run_at_the_same_time() {
+        each_starts_before_any_finishes(&["one", "two"]);
+    }
+
     #[test]
     fn every_element_of_a_group_starts_before_any_finishes() {
-        let keys = ["one", "two", "three"];
+        each_starts_before_any_finishes(&["one", "two", "three"]);
+    }
+
+    /// Process a group with an element for each of `keys`, which waits for
+    /// all the others to start before it writes.
+    fn each_starts_before_any_finishes(keys: &[&'static str]) {
         let meeting = Meeting::new(keys.len());
         let group: Vec<_> = keys
-            .into_iter()
-            .map(|key| {
+            .iter()
+            .map(|&key| {
                 let meeting = Arc::clone(&meeting);
                 element(key, &[], move |element, data| {
                     if meeting.arrive_and_wait() {

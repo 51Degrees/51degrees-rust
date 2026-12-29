@@ -977,6 +977,7 @@ dependencies = [
  "fiftyone-device-detection-sys",
  "fiftyone-ip-intelligence-sys",
  "fiftyone-pipeline-core",
+ "libc",
 ]
 
 [[package]]

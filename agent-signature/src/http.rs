@@ -1722,25 +1722,21 @@ mod tests {
         );
     }
 
-    /// A lookup that takes two seconds doesn't hold up another fetch the
-    /// same client makes meanwhile, which is answered at once.
+    /// A lookup that is held doesn't hold up another fetch the same client
+    /// makes meanwhile, which is answered before the lookup ends.
     #[test]
     fn a_slow_lookup_does_not_delay_another_fetch() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
-        let lookup: Arc<Lookup> = Arc::new(|host: &str| {
-            if host == "slow.example" {
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Ok(addresses(&["127.0.0.1"]))
-        });
-        let client = Arc::new(ReqwestClient::with_lookup(lookup).unwrap());
-        let get = |client: &ReqwestClient, url: &str| {
+        let (client, lookups, open) = holding_client();
+        // Far longer than the fetches take, so it only ends a hang.
+        let guard = Duration::from_secs(60);
+        let get = move |client: &ReqwestClient, url: &str| {
             client.get(&HttpRequest {
                 url,
                 accept: "application/json",
                 user_agent: "test",
-                timeout: Duration::from_secs(5),
+                timeout: guard,
                 max_response_bytes: 1024,
             })
         };
@@ -1748,22 +1744,22 @@ mod tests {
         let slow = std::thread::spawn(move || {
             get(&slow_client, &format!("http://slow.example:{port}/keys"))
         });
-        std::thread::sleep(Duration::from_millis(200));
+        let deadline = Instant::now() + guard;
+        while lookups.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the lookup never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let answered = std::thread::spawn(move || {
             let request = server.recv().unwrap();
             request
                 .respond(tiny_http::Response::from_string("{}"))
                 .unwrap();
         });
-        let started = Instant::now();
         let direct = get(&client, &format!("http://127.0.0.1:{port}/keys"));
-        let took = started.elapsed();
         assert_eq!(direct.map(|response| response.status), Ok(200));
-        assert!(
-            took < Duration::from_secs(1),
-            "the second fetch took {took:?} while the slow lookup ran"
-        );
+        assert!(!slow.is_finished(), "the held lookup ended first");
         answered.join().unwrap();
+        open.store(true, Ordering::SeqCst);
         let slow = slow.join().unwrap();
         assert!(
             slow.as_ref()
