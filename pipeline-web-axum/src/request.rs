@@ -32,16 +32,16 @@
 //! # How each source is read
 //!
 //! - **Headers** come from the request [`HeaderMap`], whose names are always
-//!   lower case. A header is skipped where its value holds anything but
+//!   lower case. A header line is skipped where its value holds anything but
 //!   visible ASCII characters, spaces, and tabs. Where the request URI carries
 //!   the authority, as the `:authority` of an HTTP/2 request and the absolute
 //!   form of an HTTP/1.1 request do, the authority without its user part is
 //!   given as the `host` header and any Host header sent is left out, because
 //!   RFC 9113 section 8.3.1 and RFC 9112 section 3.2.2 say a server reads the
 //!   authority from there. A target that starts with `http:` or `https:` and
-//!   has no authority, such as `http:a`, gives no `host` header. That needs
-//!   the method, because the target of a CONNECT request is an authority.
-//!   With no method attached, such a target is read as an authority.
+//!   has no authority, such as `http:a`, gives no `host` header, and its path
+//!   is what follows the scheme. That needs the method. With no method
+//!   attached, such a target is read as an authority.
 //! - **Cookies** are parsed from every `Cookie` header, split on `;` then on the
 //!   first `=`, with the name and value trimmed. This is the standard
 //!   `name=value; name2=value2` cookie grammar and needs no external crate.
@@ -168,8 +168,9 @@ impl<'a> AxumRequestData<'a> {
 
     /// Attach the request method, which decides whether a matching
     /// `If-None-Match` gets a `304` or a `412` (see
-    /// [`fiftyone_pipeline_web::RequestData::method`]). Returns `self` for
-    /// chaining.
+    /// [`fiftyone_pipeline_web::RequestData::method`]), and how a target such
+    /// as `http:a` is read, as the module's documentation says. Returns `self`
+    /// for chaining.
     pub fn with_method(mut self, method: Method) -> Self {
         self.method = Some(method);
         self
@@ -182,24 +183,21 @@ impl<'a> AxumRequestData<'a> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
     }
 
-    /// Whether the target is an http or https address with no authority, such
-    /// as `http:` or `http:a`, which the http crate reads as an authority. Only
-    /// CONNECT has a target that is one (RFC 9112 section 3.2.3), so with no
-    /// method attached the two can't be told apart, and the crate's reading
-    /// stands.
-    fn target_has_no_authority(&self) -> bool {
-        let Some(authority) = self.uri.authority() else {
-            return false;
-        };
-        let authority = authority.as_str().to_ascii_lowercase();
-        self.uri.scheme().is_none()
-            && self
-                .method
-                .as_ref()
-                .is_some_and(|method| *method != Method::CONNECT)
-            && SCHEMES_WITH_A_HOST
-                .iter()
-                .any(|scheme| authority.starts_with(scheme))
+    /// The path of a target that is an http or https address with no authority,
+    /// such as `http:` or `http:a`, being what follows the scheme, or none for
+    /// any other target. The http crate reads such a target as an authority.
+    /// Whether it can be one depends on the method (RFC 9112 section 3.2), so
+    /// with no method attached the crate's reading stands.
+    fn path_with_no_authority(&self) -> Option<&str> {
+        let target = self.uri.authority()?.as_str();
+        let method = self.method.as_ref()?;
+        if self.uri.scheme().is_some() || *method == Method::CONNECT {
+            return None;
+        }
+        SCHEMES_WITH_A_HOST.iter().find_map(|scheme| {
+            let (start, path) = target.split_at_checked(scheme.len())?;
+            start.eq_ignore_ascii_case(scheme).then_some(path)
+        })
     }
 }
 
@@ -212,7 +210,7 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
         // user part of an authority is no part of the host. A target that
         // starts with http: or https: and has no authority gives no host,
         // where the method is known and is not CONNECT.
-        let no_host = self.target_has_no_authority();
+        let no_host = self.path_with_no_authority().is_some();
         let authority = self.uri.authority().filter(|_| !no_host).map(|authority| {
             let authority = authority.as_str();
             authority
@@ -320,6 +318,9 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
     }
 
     fn request_target(&self) -> Option<String> {
+        if let Some(path) = self.path_with_no_authority() {
+            return Some(path.to_owned());
+        }
         // The http crate keeps the path and query bytes as sent. The
         // authority form of CONNECT has neither, so it gives no request line,
         // and RFC 9112 section 3.3 gives the asterisk form an empty path and
@@ -609,6 +610,33 @@ mod tests {
                     .as_deref(),
                 target,
                 "{uri}"
+            );
+        }
+    }
+
+    /// The path of a target with a scheme and no authority is what follows the
+    /// scheme, as sent.
+    #[test]
+    fn the_path_of_a_target_with_no_authority_follows_the_scheme() {
+        let headers = HeaderMap::new();
+        for (target, method, expected) in [
+            ("http:", Some(Method::GET), Some("")),
+            ("http:a", Some(Method::GET), Some("a")),
+            ("HTTPS:A", Some(Method::HEAD), Some("A")),
+            ("http:80", Some(Method::POST), Some("80")),
+            ("http:80", Some(Method::CONNECT), None),
+            ("http:80", None, None),
+            ("example.com:80", Some(Method::GET), None),
+        ] {
+            let uri: Uri = target.parse().unwrap();
+            let mut request = AxumRequestData::new(&headers, &uri);
+            if let Some(method) = method.clone() {
+                request = request.with_method(method);
+            }
+            assert_eq!(
+                request.request_target().as_deref(),
+                expected,
+                "{target} {method:?}"
             );
         }
     }

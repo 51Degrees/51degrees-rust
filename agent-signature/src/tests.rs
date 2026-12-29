@@ -1510,6 +1510,38 @@ fn a_fetch_settles_where_the_logger_panics() {
     }
 }
 
+/// A fetch that settles where the logger panics is dated on the timer, so it
+/// is remembered for the negative cache lifetime and then tried again.
+#[test]
+fn a_fetch_the_logger_panics_for_is_remembered_on_the_timer() {
+    // Sets the recorder, which every thread logs to.
+    logged(|| ());
+    let client = Arc::new(Answering {
+        answer: Err(HttpFailure {
+            reason: "failed".to_owned(),
+            not_started: false,
+            not_tried: false,
+        }),
+        calls: AtomicUsize::new(0),
+    });
+    let day = 24 * 60 * 60;
+    let running = Arc::new(AtomicU64::new(day));
+    let fetcher = Fetcher::new(client.clone(), 1024).with_timer(timer(&running));
+    let times = CacheTimes {
+        lifetime: TimeDelta::hours(24),
+        negative_lifetime: TimeDelta::minutes(5),
+        fetch_timeout: Duration::from_secs(60),
+    };
+    let cache = DirectoryCache::new(Arc::new(fetcher), 10, times);
+    let url = format!("https://{LOGGER_PANICS}/dated");
+    for (passed, calls) in [(0, 1), (299, 1), (300, 2)] {
+        running.store(day + passed, Ordering::SeqCst);
+        let settled = look_up(&cache, &url, Duration::from_secs(30));
+        assert!(matches!(settled, Lookup::Resolved(_)), "{passed}");
+        assert_eq!(client.calls.load(Ordering::SeqCst), calls, "{passed}");
+    }
+}
+
 /// A client that panics.
 struct Panicking;
 
