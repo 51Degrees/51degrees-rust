@@ -833,7 +833,8 @@ fn a_value_under_the_web_request_key_is_never_sent() {
 
 /// A stored response is found by the evidence the service lists, so two
 /// requests that differ only in evidence it does not list share one entry,
-/// although the first request sends that evidence.
+/// although the first request sends that evidence. The Human Confidence page
+/// id, which the engine reads and never sends, is not part of it either.
 #[test]
 fn evidence_the_service_does_not_list_does_not_change_the_cache_key() {
     let client = Arc::new(FakeClient::default());
@@ -855,6 +856,7 @@ fn evidence_the_service_does_not_list_does_not_change_the_cache_key() {
         Evidence::builder()
             .add("header.user-agent", "UA")
             .add("header.sec-ch-ua-platform", platform)
+            .add("query.humanconfidencepage", format!("page-{platform}"))
             .build()
     };
 

@@ -61,7 +61,7 @@ fn url_encode(text: &str) -> String {
 }
 
 /// Every `query.` evidence value whose key an element in the pipeline accepts,
-/// as [Process](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/javascript-builder.md#process)
+/// as [Process](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/javascript-builder.md#process)
 /// says, apart from the session id and sequence, the keys in
 /// [`EVIDENCE_NEVER_PASSED_ON`], and apart from a sealed Human
 /// Confidence result and the page id sent with it, which a package never puts

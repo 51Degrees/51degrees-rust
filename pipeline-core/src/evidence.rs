@@ -181,7 +181,7 @@ fn is_key_or_ends_with(key: &str, name: &str) -> bool {
 /// string of another page. Every other value is given back as it is. Each
 /// header is matched as the whole key or after a `.`, without regard to case.
 /// See
-/// [What is never shared](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared).
+/// [What is never shared](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared).
 ///
 /// ```
 /// use fiftyone_pipeline_core::passed_on_value;

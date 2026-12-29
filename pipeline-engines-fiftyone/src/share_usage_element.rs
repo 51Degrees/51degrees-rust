@@ -1990,6 +1990,8 @@ mod tests {
             .add("Query.ID.Email", "never-shared-3")
             .add("Id.Salt", "never-shared-4")
             .add("request-path", "/never-shared-5")
+            .add("Query.HumanConfidence", "never-shared-6")
+            .add("query.humanconfidencepage", "never-shared-7")
             .add("header.Cookie", "cookie-header")
             .add("Header.Authorization", "never-shared-6")
             .add("header.PROXY-Authorization", "never-shared-7")

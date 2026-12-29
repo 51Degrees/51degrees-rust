@@ -520,13 +520,7 @@ fn entries_about_a_running_fetch_are_without_the_values_of_the_request() {
         LOGGED.lock().unwrap().clear();
         let refused = format!("\"https://refused.test/?{}\";type=jwks_uri", site.values);
         site.request(&refused, "k");
-        // Refused, and refused again as it is tried a second time.
-        let records = logged("fetches are already running", 2);
-        assert_eq!(records.len(), 2, "{records:?}");
-        for record in &records {
-            assert!(record.contains(HIDDEN_VALUES), "{record}");
-        }
-        site.assert_none_logged();
+        assert_logged(&site, "fetches are already running", 1);
 
         site.agent.released.store(true, Ordering::SeqCst);
         let ended = logged("could not be read", MAXIMUM_FETCHES_RUNNING);

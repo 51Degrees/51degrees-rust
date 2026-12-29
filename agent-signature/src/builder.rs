@@ -201,7 +201,9 @@ impl AgentSignatureElementBuilder {
 
     /// Add the address of a registry of agent cards. More than one may be
     /// added. Each must be HTTPS with no user information, or building the
-    /// element fails. An address that was added before is left out.
+    /// element fails. An address that was added before is left out. A registry
+    /// at an address the element doesn't connect to isn't read, and a warning
+    /// says so.
     ///
     /// A registry, and each card it lists, is kept for one hour from the end
     /// of its own fetch. The next signature that names a key directory or a

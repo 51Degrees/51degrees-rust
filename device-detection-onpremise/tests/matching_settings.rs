@@ -33,6 +33,7 @@ use fiftyone_device_detection_onpremise::{
     DeviceDetectionOnPremiseEngine, DeviceDetectionOnPremiseEngineBuilder,
 };
 use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+use fiftyone_native::dd::default_concurrency;
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};
 use fiftyone_pipeline_engines::OnPremiseAspectEngine;
@@ -125,11 +126,6 @@ fn matched_user_agents(
     let device = data.get(DEVICE_DATA_KEY).unwrap();
     let user_agents = device.user_agents();
     user_agents.value().unwrap().clone()
-}
-
-/// The number of processors, as the default expected concurrency counts them.
-fn processors() -> u16 {
-    std::thread::available_parallelism().map_or(1, |count| count.get() as u16)
 }
 
 #[test]
@@ -327,18 +323,45 @@ fn matched_user_agents_are_recorded_unless_turned_off() {
     assert_eq!(off.hash_options().update_matched_user_agent, Some(false));
 }
 
+/// Checks a count against what the operating system says. This process can be
+/// held to fewer processors than the machine has, so `available_parallelism`
+/// gives as many at most. Linux also lists those that are online, as ranges
+/// such as `0-3,8`, which is what the GNU C library counts.
+fn assert_is_the_processors_of_the_machine(count: u16) {
+    let count = usize::from(count);
+    let available = std::thread::available_parallelism().map_or(1, |available| available.get());
+    assert!(
+        count >= available,
+        "{count} counted, and {available} available"
+    );
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        let online = std::fs::read_to_string("/sys/devices/system/cpu/online").unwrap();
+        let number = |text: &str| text.trim().parse::<usize>().unwrap();
+        let online: usize = online
+            .split(',')
+            .map(|range| match range.split_once('-') {
+                Some((first, last)) => number(last) - number(first) + 1,
+                None => 1,
+            })
+            .sum();
+        assert_eq!(count, online, "the processors online");
+    }
+}
+
 #[test]
 fn the_concurrency_is_the_processors() {
     let Some(path) = data_file() else {
         eprintln!("no Hash data file found; skipping concurrency");
         return;
     };
-    for (profile, expected) in [
-        (PerformanceProfile::LowMemory, processors()),
-        (PerformanceProfile::HighPerformance, processors()),
-        (PerformanceProfile::Balanced, processors()),
-        (PerformanceProfile::Default, processors()),
+    for profile in [
+        PerformanceProfile::LowMemory,
+        PerformanceProfile::HighPerformance,
+        PerformanceProfile::Balanced,
+        PerformanceProfile::Default,
     ] {
+        let expected = default_concurrency(profile);
+        assert_is_the_processors_of_the_machine(expected);
         let engine = DeviceDetectionOnPremiseEngineBuilder::new(&path)
             .performance_profile(profile)
             .build()

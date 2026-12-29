@@ -563,6 +563,7 @@ fn each_record_at_once() -> fiftyone_pipeline_engines_fiftyone::ShareUsageConfig
 
 const LICENSE_KEY: &str = "Lk9+xV2mTz7Rw4PdQ8sB";
 const SEALED: &str = "sealed/result+0123456789";
+const TRANSACTION: &str = "a-transaction-1234";
 
 /// Fails with a message.
 struct Failing;
@@ -591,7 +592,7 @@ fn a_failed_delivery_is_logged_without_the_values_of_the_evidence() {
             ("header.licence", "another-license-key"),
             ("header.HumanConfidence", SEALED),
             ("header.humanconfidencepage", "a-page-id"),
-            ("header.transaction", "a-transaction-1234"),
+            ("header.transaction", TRANSACTION),
             ("header.challenge", "a-challenge-5678"),
         ],
     );
@@ -602,7 +603,7 @@ fn a_failed_delivery_is_logged_without_the_values_of_the_evidence() {
         "another-license-key",
         SEALED,
         "a-page-id",
-        "a-transaction-1234",
+        TRANSACTION,
         "a-challenge-5678",
     ] {
         assert!(!record.contains(value), "{value} in {record}");
@@ -617,7 +618,7 @@ fn an_answer_is_cut_after_the_values_are_left_out() {
     let _serial = start();
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}/new.ashx", server.server_addr());
-    let answer = format!("{}{SEALED}", "x".repeat(LOGGED_CHARACTERS - 10));
+    let answer = format!("{}{TRANSACTION}", "x".repeat(LOGGED_CHARACTERS - 10));
     std::thread::spawn(move || {
         for request in server.incoming_requests() {
             let response = tiny_http::Response::from_string(answer.clone()).with_status_code(403);
@@ -625,7 +626,7 @@ fn an_answer_is_cut_after_the_values_are_left_out() {
         }
     });
     let share = ShareUsageElement::new(each_record_at_once().share_usage_url(url).build());
-    let record = failed_delivery(share, &[("header.humanconfidence", SEALED)]);
+    let record = failed_delivery(share, &[("header.transaction", TRANSACTION)]);
     assert!(record.contains("xxx(hidden)"), "{record}");
-    assert!(!record.contains(&SEALED[..6]), "{record}");
+    assert!(!record.contains(&TRANSACTION[..6]), "{record}");
 }

@@ -327,6 +327,10 @@ impl Fetcher {
     /// Fetch a registry of agent cards and return the card addresses it
     /// lists that pass the address checks.
     pub(crate) fn fetch_registry(&self, url: &str, deadline: Instant) -> Vec<String> {
+        if !is_safe_url(url) {
+            self.log_registry_failure(url, "the address may not be fetched");
+            return Vec::new();
+        }
         let response = match self.send(url, REGISTRY_MEDIA_TYPE, deadline) {
             Ok(response) => response,
             Err(failure) => {
@@ -800,7 +804,6 @@ mod tests {
             "https://192.0.0.9/keys",
             "https://[2001:3::1]/keys",
             "https://[64:ff9b::808:808]/keys",
-            "https://[fec0::1]/keys",
         ] {
             assert!(is_safe_url(url), "{url}");
         }
@@ -817,6 +820,8 @@ mod tests {
             "https://100.64.0.1/keys",
             "https://0.0.0.0/keys",
             "https://[::1]/keys",
+            "https://[fec0::1]/keys",
+            "https://[feff::1]/keys",
             "https://[::]/keys",
             "https://[fe80::1]/keys",
             "https://[fd00::1]/keys",
