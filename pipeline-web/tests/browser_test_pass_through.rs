@@ -436,7 +436,7 @@ fn a_script_made_before_the_list_is_known_holds_no_listed_value() {
 }
 
 /// The page's script carries the query values an element in the pipeline
-/// accepts, as [Process](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#process)
+/// accepts, as [Process](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/javascript-builder.md#process)
 /// says, and each round of the page still brings the server the browser test
 /// answers, the `51D_` values and the Human Confidence values it posts.
 #[test]
@@ -532,7 +532,7 @@ fn a_name_that_only_starts_like_an_answer_is_not_sent() {
 }
 
 /// A web request through the default web pipeline gives the cloud only what
-/// the rules in the [specification](https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
+/// the rules in the [specification](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
 /// let through, even where the service lists more.
 #[test]
 fn a_web_request_gives_the_cloud_only_what_the_rules_let_through() {

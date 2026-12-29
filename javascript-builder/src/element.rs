@@ -592,7 +592,7 @@ mod tests {
     #[test]
     fn the_element_accepts_the_four_keys_of_its_specification() {
         // Written out, so that a change to a constant fails the test. See
-        // https://github.com/51Degrees/specifications/blob/3e83bc71b118402bc37299dd5de10366f23b1d05/pipeline-specification/pipeline-elements/javascript-builder.md#accepted-evidence
+        // https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/javascript-builder.md#accepted-evidence
         let element = JavaScriptBuilderElement::new();
         let mut keys = element.evidence_key_filter().named_keys().unwrap();
         keys.sort();

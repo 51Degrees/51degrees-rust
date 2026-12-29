@@ -107,8 +107,9 @@
 //! count only with forwarded evidence trusted. A signature read from the
 //! `query.` keys takes its scheme from `query.protocol` alone, whether or not
 //! one is set. Where the scheme is not known, a signature that needs it reports
-//! Unverified with the reason ComponentUnavailable. The element names none of these keys, nor any
-//! `query.` key, in the list a caller reads to learn what to send.
+//! Unverified with the reason ComponentUnavailable. The element names none of
+//! these keys, nor any `query.` key, in the list a caller reads to learn what
+//! to send.
 //!
 //! A signature may cover any request header, but the element reads a covered
 //! header only from the first eight keys above, under the prefix the signature

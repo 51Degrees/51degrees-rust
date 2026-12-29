@@ -33,7 +33,7 @@
 //! where it leaves the Property out, as
 //! [Human Confidence](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md)
 //! asks. On a request that carries a sealed result, the two Properties are
-//! those [`human_confidence`](crate::human_confidence) gives.
+//! those [`human_confidence`](fn@crate::human_confidence) gives.
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
@@ -241,7 +241,7 @@ struct Metadata {
 /// It reads the response of the [`CloudRequestEngine`] before it in the
 /// Pipeline, as each cloud aspect engine does. On a request that carries a
 /// sealed result, HumanConfidence and HumanConfidenceSource are those
-/// [`human_confidence`](crate::human_confidence) gives, so a read never
+/// [`human_confidence`](fn@crate::human_confidence) gives, so a read never
 /// fails for them and adds no error.
 ///
 /// ```
