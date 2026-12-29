@@ -682,10 +682,14 @@ fn a_failed_call_names_no_key() {
         "the message gives the status and the cloud's words, and said: {message}"
     );
 
-    // A port that was bound and then let go refuses the connection.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("a loopback port");
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let client_end = listener
+        .local_addr()
+        .and_then(std::net::TcpStream::connect)
+        .expect("a connection");
+    let closed = client_end.local_addr().expect("its address");
     let failure = std::panic::catch_unwind(|| {
         body_of(
             ureq::get(&format!("http://{closed}/json")).query("resource", FAKE_RESOURCE_KEY),
