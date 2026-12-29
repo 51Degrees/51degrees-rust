@@ -43,7 +43,7 @@
 //! 1. Takes the evidence, whether or not the server lists its key as
 //!    accepted, apart from the reserved names `resource`, `license`, `licence`
 //!    and `values`, the web request key `server.http-request`, and the keys the
-//!    [specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
+//!    [specification](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
 //!    lists as left out of the request. Those are the `Cookie`,
 //!    `Authorization`, `Proxy-Authorization`, and `Request-Method` headers, a
 //!    cookie whose name does not start `51D_`, `request-path` and
