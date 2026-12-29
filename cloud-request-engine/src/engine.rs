@@ -544,11 +544,10 @@ impl CloudRequestEngine {
     /// The page id in [`PAGE_EVIDENCE`](crate::PAGE_EVIDENCE) is only for
     /// the engine, so it is never sent. Where the request carries a sealed
     /// result, evidence that strips to `transaction` or `challenge` is left
-    /// out. Where no element in the pipeline accepts the sealed result, the
-    /// transaction kept for the page stays kept. Otherwise it is taken, whether
-    /// or not it is used, so it is used once. The call then redeems only where
-    /// the engine has a License Key and the page has a transaction kept: it
-    /// sends that transaction as `transaction`, and names `derived.HumanConfidence`
+    /// out, and the transaction kept for the page is taken, whether or not it
+    /// is used, so it is used once. The call then redeems only where the
+    /// engine has a License Key and the page has a transaction kept: it sends
+    /// that transaction as `transaction`, and names `derived.HumanConfidence`
     /// and `derived.HumanConfidenceSource` in the Requested Properties,
     /// added only to the call and never to the list the missing-property
     /// check compares. Otherwise the sealed result is left out of the call,
@@ -559,25 +558,12 @@ impl CloudRequestEngine {
         form: &mut Vec<(String, String)>,
         sealed: bool,
     ) -> SealedCall {
-        let page_field = strip_prefix(transaction::PAGE_EVIDENCE);
-        form.retain(|(name, _)| !name.eq_ignore_ascii_case(&page_field));
+        leave_out_page_id(form);
         if !sealed {
             leave_out_stray_sealed_result(data, form);
             return SealedCall::None;
         }
         leave_out_transactions(form);
-        if !data
-            .evidence_key_filter()
-            .include(human_confidence::SEALED_RESULT_EVIDENCE)
-        {
-            // No element in the pipeline accepts the sealed result, so the
-            // call does not carry it, nothing redeems it, and the page's
-            // transaction stays kept.
-            form.retain(|(name, _)| {
-                !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
-            });
-            return SealedCall::NotSent(human_confidence::NOTHING_REDEEMS);
-        }
         let transaction = data
             .evidence()
             .get(transaction::PAGE_EVIDENCE)
@@ -640,22 +626,15 @@ impl CloudRequestEngine {
     }
 
     /// The message for a sealed result whose json call was not answered,
-    /// the first case that applies: no element in the pipeline accepts it,
-    /// once the keys the service lists are known, no License Key, no
-    /// transaction kept for the page, then the request failed, or no request
-    /// made where `failed` is false because a recovery period held it back.
+    /// the first case that applies: no License Key, no transaction kept for
+    /// the page, then the request failed, or no request made where `failed`
+    /// is false because a recovery period held it back.
     fn unanswered_message(&self, data: &FlowData, failed: bool) -> &'static str {
         let kept = data
             .evidence()
             .get(transaction::PAGE_EVIDENCE)
             .is_some_and(|page| self.transactions.holds(page));
-        if self.evidence_filter.get().is_some()
-            && !data
-                .evidence_key_filter()
-                .include(human_confidence::SEALED_RESULT_EVIDENCE)
-        {
-            human_confidence::NOTHING_REDEEMS
-        } else if self.license_key.is_none() {
+        if self.license_key.is_none() {
             human_confidence::NO_LICENSE_KEY
         } else if !kept {
             human_confidence::NO_TRANSACTION
@@ -943,6 +922,19 @@ fn leave_out_transactions(form: &mut Vec<(String, String)>) {
     });
 }
 
+/// Leave out the page id, which is only for the engine.
+fn leave_out_page_id(form: &mut Vec<(String, String)>) {
+    let page_field = strip_prefix(transaction::PAGE_EVIDENCE);
+    form.retain(|(name, _)| !name.eq_ignore_ascii_case(&page_field));
+}
+
+/// Whether an evidence key is the sealed Human Confidence result or its page
+/// id, in any letter case, which the engine reads itself.
+fn is_redeem_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_EVIDENCE)
+        || key.eq_ignore_ascii_case(transaction::PAGE_EVIDENCE)
+}
+
 /// Only a `query.humanconfidence` that is not blank, as
 /// [`human_confidence::is_blank`] decides, is a sealed result. A value that
 /// reaches the call as `humanconfidence` from any other evidence, being a
@@ -1076,13 +1068,13 @@ impl AcceptedEvidence {
 
 impl EvidenceKeyFilter for AcceptedEvidence {
     fn include(&self, key: &str) -> bool {
-        self.listed().include(key) || is_answer_key(key)
+        self.listed().include(key) || is_answer_key(key) || is_redeem_key(key)
     }
 
     fn order(&self, key: &str) -> Option<i32> {
         self.listed()
             .order(key)
-            .or_else(|| is_answer_key(key).then_some(0))
+            .or_else(|| (is_answer_key(key) || is_redeem_key(key)).then_some(0))
     }
 
     /// The listed keys alone, because the answers have no list of names.
@@ -1140,8 +1132,9 @@ fn is_named(key: &str, names: &[&str]) -> bool {
 /// [`passed_on_value`] gives no value for, the keys in
 /// [`SENT_IF_ACCEPTED`] that no element accepts, the cookies whose names do
 /// not start `51D_`, and the parameters whose names do not start `51D_` and
-/// that no element accepts. Every other key is sent, whether or not the
-/// service lists it. They are the rules usage sharing applies whatever its
+/// that no element accepts, apart from the sealed Human Confidence result and
+/// its page id, which [`CloudRequestEngine::human_confidence_fields`] settles.
+/// Every other key is sent, whether or not the service lists it. They are the rules usage sharing applies whatever its
 /// configuration, apart from the keys sent where accepted. Keys are compared
 /// without regard to case. The evidence gives them in lowercase, and a key in
 /// another case is lowered first.
@@ -1160,7 +1153,9 @@ fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
     }
     match key.split_once(EVIDENCE_SEPARATOR) {
         Some((EVIDENCE_COOKIE_PREFIX, _)) => is_answer_key(&key),
-        Some((EVIDENCE_QUERY_PREFIX, _)) => is_answer_key(&key) || used.include(&key),
+        Some((EVIDENCE_QUERY_PREFIX, _)) => {
+            is_answer_key(&key) || is_redeem_key(&key) || used.include(&key)
+        }
         _ => true,
     }
 }
@@ -1648,9 +1643,11 @@ impl CloudRequestEngine {
                         .all(|value| human_confidence::is_blank(value))
             })
             .map(|_| {
-                // A stray sealed result is not sent, so it is not part of the
-                // request a stored response is found by either.
+                // A stray sealed result and the page id are not sent, so they
+                // are not part of the request a stored response is found by
+                // either.
                 let mut accepted = self.build_content(data, FormEvidence::Accepted);
+                leave_out_page_id(&mut accepted);
                 leave_out_stray_sealed_result(data, &mut accepted);
                 cache_key(&accepted)
             });

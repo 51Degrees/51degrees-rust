@@ -509,6 +509,50 @@ fn a_registry_that_is_not_https_is_refused_when_the_element_is_built() {
     assert!(build("https://registry.example/cards").is_ok());
 }
 
+/// A registry's address is held to the same rule as any other. One the
+/// element doesn't connect to isn't read, and the signature is still checked.
+#[test]
+fn a_registry_at_a_refused_address_is_not_read() {
+    for (registry, calls) in [
+        ("https://8.8.8.8/cards", 1),
+        ("https://10.0.0.1/cards", 0),
+        ("https://[fd00::1]/cards", 0),
+        ("https://[ff02::1]/cards", 0),
+        ("https://192.0.2.1/cards", 0),
+    ] {
+        let harness = Harness::new(
+            FakeClient::default()
+                .with(
+                    &format!("https://agent1.test{DIRECTORY_PATH}"),
+                    FakeResponse::directory(test_key_directory(None)),
+                )
+                .with(
+                    registry,
+                    FakeResponse {
+                        content_type: Some(REGISTRY_MEDIA_TYPE.to_owned()),
+                        ..FakeResponse::directory(String::new())
+                    },
+                ),
+            |builder| {
+                builder
+                    .set_wait_budget(Duration::from_secs(30))
+                    .set_registry(registry)
+            },
+        );
+        let signed = Signer {
+            agent: Some("https://agent1.test".to_owned()),
+            ..Signer::default()
+        }
+        .sign();
+        assert_eq!(
+            outcome(&harness.process_signed(&signed, &[])).1,
+            REASON_VERIFIED,
+            "{registry}"
+        );
+        assert_eq!(harness.client.calls(registry), calls, "{registry}");
+    }
+}
+
 /// How long the holding client holds a request at most, so a failed test
 /// does not leave its threads waiting for ever.
 const HOLD_LIMIT: Duration = Duration::from_secs(60);

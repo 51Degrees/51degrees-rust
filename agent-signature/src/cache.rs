@@ -257,7 +257,12 @@ impl Slot {
         wait_end: Instant,
         data: &FlowData,
     ) -> Option<Arc<DirectoryEntry>> {
-        let current = self.current_or_start(data);
+        let (current, started) = self.current_or_start(data);
+        // A fetch this request started answers it, however soon it finished
+        // and however short its answer is kept.
+        if started {
+            return self.wait(&current, times, wait_end);
+        }
         let Some(entry) = current.get() else {
             return self.wait(&current, times, wait_end);
         };
@@ -278,7 +283,7 @@ impl Slot {
         if let Some(known) = self.usable_known(times) {
             return Some(known);
         }
-        let latest = self.current_or_start(data);
+        let (latest, _) = self.current_or_start(data);
         self.wait(&latest, times, wait_end)
     }
 
@@ -320,9 +325,10 @@ impl Slot {
         }
     }
 
-    /// The current fetch, starting the first one where there is none. The
-    /// thread is started after the lock is let go.
-    fn current_or_start(&self, data: &FlowData) -> Arc<PendingEntry> {
+    /// The current fetch, starting the first one where there is none, and
+    /// whether this call started it. The thread is started after the lock is
+    /// let go.
+    fn current_or_start(&self, data: &FlowData) -> (Arc<PendingEntry>, bool) {
         let (pending, start) = {
             let mut state = lock(&self.state);
             match &state.current {
@@ -337,7 +343,7 @@ impl Slot {
         if start {
             self.loader.start(&pending, data);
         }
-        pending
+        (pending, start)
     }
 
     /// Start a fresh fetch in place of `observed`, unless another request
