@@ -30,7 +30,7 @@ use std::time::Instant;
 
 use chrono::TimeDelta;
 use ring::digest;
-use url::{Host, Url};
+use url::{Host, Position, Url};
 
 use crate::address::is_refused;
 use crate::constants::{
@@ -264,7 +264,7 @@ impl Fetcher {
     /// read. Its failure is logged as any other, but counted apart, so it
     /// never stands for that of the same card named by a request.
     pub(crate) fn fetch_card(&self, url: &str, deadline: Instant) -> Option<AgentCard> {
-        self.read_card(url, deadline)
+        self.read_card(url, self.send_configured(url, JSON_MEDIA_TYPE, deadline))
             .map_err(|failure| self.log_card_failure(url, &failure))
             .ok()
     }
@@ -275,7 +275,7 @@ impl Fetcher {
             self.failure_level(&self.card_failures_logged, url, AGENT_TYPE_CIMD, failure),
             "The agent card at '{}' could not be read because {}. The signature status is \
              unaffected.",
-            loggable(url),
+            loggable_address(url),
             loggable(&failure.reason)
         );
     }
@@ -284,8 +284,9 @@ impl Fetcher {
     pub(crate) fn log_registry_failure(&self, url: &str, reason: &str) {
         log::log!(
             self.registry_level(),
-            "The agent card registry at '{url}' could not be read because {}. The signature \
-             status is unaffected.",
+            "The agent card registry at '{}' could not be read because {}. The signature status \
+             is unaffected.",
+            loggable_address(url),
             loggable(reason)
         );
     }
@@ -306,9 +307,14 @@ impl Fetcher {
         }
     }
 
-    /// Fetch an agent card, or give the reason it cannot be read.
-    fn read_card(&self, url: &str, deadline: Instant) -> Result<AgentCard, HttpFailure> {
-        let response = self.send(url, JSON_MEDIA_TYPE, deadline)?;
+    /// Read an agent card from what was sent for it, or give the reason it
+    /// cannot be read.
+    fn read_card(
+        &self,
+        url: &str,
+        sent: Result<HttpResponse, HttpFailure>,
+    ) -> Result<AgentCard, HttpFailure> {
+        let response = sent?;
         if response.status != STATUS_OK {
             return Err(format!("the response status was {}", response.status).into());
         }
@@ -331,7 +337,7 @@ impl Fetcher {
             self.log_registry_failure(url, "the address may not be fetched");
             return Vec::new();
         }
-        let response = match self.send(url, REGISTRY_MEDIA_TYPE, deadline) {
+        let response = match self.send_configured(url, REGISTRY_MEDIA_TYPE, deadline) {
             Ok(response) => response,
             Err(failure) => {
                 self.log_registry_failure(url, &failure.reason);
@@ -352,7 +358,7 @@ impl Fetcher {
     }
 
     fn fetch_card_and_keys(&self, url: &str, deadline: Instant) -> DirectoryEntry {
-        let card = match self.read_card(url, deadline) {
+        let card = match self.read_card(url, self.send(url, JSON_MEDIA_TYPE, deadline)) {
             Ok(card) => card,
             Err(mut failure) => {
                 failure.reason = format!("the agent card could not be read: {}", failure.reason);
@@ -440,6 +446,20 @@ impl Fetcher {
             user_agent: &self.user_agent,
             timeout,
             max_response_bytes: self.max_response_bytes,
+        })
+    }
+
+    /// Send for a registry or an agent card it lists. A reason the client
+    /// gives is as `configured_reason` writes it.
+    fn send_configured(
+        &self,
+        url: &str,
+        accept: &str,
+        deadline: Instant,
+    ) -> Result<HttpResponse, HttpFailure> {
+        self.send(url, accept, deadline).map_err(|failure| {
+            let reason = configured_reason(&failure.reason, url);
+            HttpFailure { reason, ..failure }
         })
     }
 
@@ -788,6 +808,57 @@ pub(crate) fn loggable(text: &str) -> String {
         cleaned.push_str(&written);
     }
     cleaned
+}
+
+/// The address of a registry or an agent card as a log line holds it, which is
+/// without its user information, query, and fragment.
+pub(crate) fn loggable_address(address: &str) -> String {
+    loggable(&shown_address(address))
+}
+
+/// The reason a client gives for a request to a registry or an agent card at
+/// `address`, without the address. reqwest gives it at the end of its error,
+/// and that part is left out. Another client can write it in any form, so a
+/// reason that could have it is replaced.
+fn configured_reason(reason: &str, address: &str) -> String {
+    let mut written = reason.to_owned();
+    if let Ok(mut parsed) = Url::parse(address) {
+        written = written.replace(&format!(" for url ({parsed})"), "");
+        parsed.set_fragment(None);
+        written = written.replace(&format!(" for url ({parsed})"), "");
+    }
+    let mut hidden = address.split(['?', '#']).skip(1);
+    if written.contains("://")
+        || written.contains(['?', '#', '@'])
+        || hidden.any(|part| !part.is_empty() && written.contains(part))
+    {
+        return "the HTTP client failed".to_owned();
+    }
+    written
+}
+
+/// An address without its user information, query, and fragment. One that is
+/// no address, and has an `@`, is given as no more than its scheme.
+fn shown_address(address: &str) -> String {
+    if let Ok(parsed) = Url::parse(address) {
+        if parsed.has_host() && matches!(parsed.scheme(), "http" | "https") {
+            let host = &parsed[Position::BeforeHost..Position::AfterPath];
+            return format!("{}://{host}", parsed.scheme());
+        }
+    }
+    if address.contains('@') {
+        return match address.split_once("://") {
+            Some((scheme, _))
+                if Url::parse(&format!("{scheme}://host"))
+                    .is_ok_and(|parsed| parsed.scheme().eq_ignore_ascii_case(scheme)) =>
+            {
+                format!("{scheme}://...")
+            }
+            _ => "...".to_owned(),
+        };
+    }
+    let cut = address.split(['?', '#']).next();
+    cut.unwrap_or_default().to_owned()
 }
 
 #[cfg(test)]
