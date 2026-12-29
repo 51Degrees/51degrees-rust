@@ -37,11 +37,14 @@
 //! `CloudAspectEngineBase` gives it. The entries that give reasons are not
 //! properties.
 
+use std::borrow::Cow;
+
 use serde_json::{Map, Value};
 
 use fiftyone_pipeline_core::{Error, FlowData, Result};
 
 use crate::engine::CloudRequestEngine;
+use crate::json::leave_out_of_members;
 use crate::response::cloud_error;
 
 /// The suffix of the entry giving the reason the property it is named after
@@ -171,11 +174,30 @@ pub(crate) fn given_null_reason(portion: &Map<String, Value>, name: &str) -> Opt
 /// being one ending [`NULL_REASON_SUFFIX`] or the [`NULL_VALUE_REASONS`]
 /// object, in any letter case.
 pub fn is_reason_entry(name: &str) -> bool {
+    has_reason_suffix(name) || name.eq_ignore_ascii_case(NULL_VALUE_REASONS)
+}
+
+/// Whether `name` ends [`NULL_REASON_SUFFIX`], in any letter case.
+fn has_reason_suffix(name: &str) -> bool {
     let suffix = NULL_REASON_SUFFIX.len();
-    (name.len() >= suffix
+    name.len() >= suffix
         && name.as_bytes()[name.len() - suffix..]
-            .eq_ignore_ascii_case(NULL_REASON_SUFFIX.as_bytes()))
-        || name.eq_ignore_ascii_case(NULL_VALUE_REASONS)
+            .eq_ignore_ascii_case(NULL_REASON_SUFFIX.as_bytes())
+}
+
+/// The response `json` with each of `values` left out of every string value in
+/// a member whose name ends [`NULL_REASON_SUFFIX`] and in a
+/// [`NULL_VALUE_REASONS`] object, in any letter case. Everything else keeps
+/// every byte.
+pub(crate) fn leave_out_of_reasons(json: String, values: &[String]) -> String {
+    let hidden = leave_out_of_members(&json, values, |name, value| {
+        has_reason_suffix(name)
+            || (name.eq_ignore_ascii_case(NULL_VALUE_REASONS) && value.starts_with('{'))
+    });
+    match hidden {
+        Cow::Owned(hidden) => hidden,
+        Cow::Borrowed(_) => json,
+    }
 }
 
 /// The member `name` of a JSON object, by its exact name and then in any

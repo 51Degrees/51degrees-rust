@@ -186,10 +186,7 @@
 //! the transaction, so the remote server binds the page's sealed result to
 //! it. The page sends its sealed result back with the id, as the parameters
 //! `humanconfidence` and `humanconfidencepage`, which the web integration
-//! adds as the evidence [`SEALED_RESULT_EVIDENCE`] and [`PAGE_EVIDENCE`]. A
-//! web pipeline needs a [`DerivedCloudEngine`] after the engine for the
-//! sealed result to be redeemed, as that is the element that accepts the two
-//! keys.
+//! adds as the evidence [`SEALED_RESULT_EVIDENCE`] and [`PAGE_EVIDENCE`].
 //!
 //! The engine redeems that sealed result inside the flow data's own json
 //! call, with the transaction it kept for the page, and
@@ -200,8 +197,15 @@
 //! the sealed result is not sent and the Properties are `Medium` and no
 //! source. Every read gives the same Properties and makes no request, such
 //! a request is neither stored in nor served from the response cache, and
-//! the sealed result, the transaction and the License Key are never logged
-//! and are masked in every error message and warning.
+//! the sealed result, the transaction, and the License Key are left out of
+//! every error message and warning of the engine, and out of every entry the
+//! pipeline logs about an error or a warning of any element, the error that
+//! processing returns, and the messages the JSON builder writes. A match of the
+//! sealed result or the transaction that overlaps the License Key, or a run
+//! of 12 or more `*`, isn't left out, and the License Key or the run is. With
+//! several engines in a pipeline, the License Keys of all of them are found
+//! first, with the value of any `license` parameter in the text. The data key
+//! that names the element in an entry or an error is written as it is.
 //!
 //! On a page, naming `HumanConfidence` makes the client script run the
 //! 51Degrees browser tests and send their answers with one more request, so
@@ -221,21 +225,19 @@
 //!
 //! ## The derived Properties as Element Data
 //!
-//! A [`DerivedCloudEngine`] after the engine gives the `derived` member of the
-//! response as [`DerivedData`], under [`DERIVED_DATA_KEY`], among it
+//! A [`DerivedCloudEngine`] after the engine gives the `derived` member of
+//! the response as [`DerivedData`], under [`DERIVED_DATA_KEY`], among it
 //! [`DerivedData::human_confidence`] and
-//! [`DerivedData::human_confidence_source`]. It accepts
-//! [`SEALED_RESULT_EVIDENCE`] and [`PAGE_EVIDENCE`], so a web integration adds
-//! the sealed result and the page id to the evidence. On a request that
-//! carries a sealed result they are the two Properties [`human_confidence()`]
-//! gives. On any other request each is the Value the response holds, or no
-//! value with the message that says why: the remote server's null reason where
+//! [`DerivedData::human_confidence_source`]. On a request that carries a
+//! sealed result they are the two Properties [`human_confidence()`] gives.
+//! On any other request each is the Value the response holds, or no value
+//! with the message that says why: the remote server's null reason where
 //! the response holds it as null, and the reason a missing Property gives,
 //! naming the Resource Key, where the response leaves it out. In a Pipeline
 //! with no Cloud Request Engine, built with no
-//! [`DerivedCloudEngineBuilder::cloud_request_engine`], nothing is redeemed: a
-//! request that carries a sealed result gives `Medium` and no source, and any
-//! other request gives both Properties no value with the reason.
+//! [`DerivedCloudEngineBuilder::cloud_request_engine`], nothing is redeemed:
+//! a request that carries a sealed result gives `Medium` and no source, and
+//! any other request gives both Properties no value with the reason.
 //!
 //! ## The browser tests as Element Data
 //!
@@ -320,6 +322,7 @@ mod derived;
 mod engine;
 mod http;
 mod human_confidence;
+mod json;
 mod properties;
 mod recovery;
 mod response;

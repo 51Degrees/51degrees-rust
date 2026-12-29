@@ -52,6 +52,7 @@ use fiftyone_pipeline_engines::{
 };
 
 use crate::aspect::{aspect_response, aspect_values, AspectResponse, AspectValue};
+use crate::engine::sealed_error_log_text;
 use crate::human_confidence::{has_request_engine, human_confidence, SealedHumanConfidence};
 use crate::CloudRequestEngine;
 
@@ -490,9 +491,7 @@ impl FlowElement for DerivedCloudEngine {
     }
 
     fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
-        // The sealed result and the page id sent back with it, so the request
-        // engine redeems the sealed result whether or not the service lists
-        // it. The rest the engine reads from the request engine's response.
+        // The engine reads the request engine's response, not evidence.
         &self.evidence_filter
     }
 
@@ -506,6 +505,17 @@ impl FlowElement for DerivedCloudEngine {
     fn properties_loaded(&self) -> bool {
         self.ensure_metadata();
         self.has_loaded_properties()
+    }
+
+    /// The text without any sealed result or transaction in the evidence,
+    /// where the pipeline has no cloud request engine. One that is there
+    /// gives the text itself, finding the License Key first.
+    fn error_log_text(&self, text: String, data: &FlowData) -> String {
+        if has_request_engine(data) {
+            text
+        } else {
+            sealed_error_log_text(&text, data)
+        }
     }
 }
 
@@ -586,10 +596,7 @@ impl DerivedCloudEngineBuilder {
             .collect();
         let engine = DerivedCloudEngine {
             request_engine: self.request_engine,
-            evidence_filter: EvidenceKeyFilterWhitelist::new([
-                crate::SEALED_RESULT_EVIDENCE,
-                crate::PAGE_EVIDENCE,
-            ]),
+            evidence_filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
             metadata: OnceLock::new(),
             default_aspect_properties: default_properties
                 .iter()

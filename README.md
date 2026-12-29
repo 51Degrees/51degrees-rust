@@ -345,6 +345,10 @@ axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).a
 # }
 ```
 
+The script's callbacks carry a value from the script's address, such as
+`?tenant=acme`, only where an element in the pipeline accepts its key, which
+is `query.tenant`.
+
 ## Building
 
 The `fodid` crate compiles the OWID library in from the `owid-rust` submodule,

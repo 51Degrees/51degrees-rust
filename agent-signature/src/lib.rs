@@ -86,10 +86,16 @@
 //! `query.signature-input`, `query.signature-agent`, `query.host`,
 //! `query.protocol`, `query.request-method`, `query.request-path` and
 //! `query.request-query`. It accepts no other key. With the option off, which
-//! is the default, it accepts no `query.` key at all. A request holding
-//! `query.signature` or `query.signature-input` is then read wholly from the
-//! `query.` keys, and never from a mix of those and the `header.` and
+//! is the default, it accepts no `query.` key at all. With it on, the element
+//! reads the `query.` keys where `query.signature` or `query.signature-input`
+//! holds something, and the request's own headers where both are blank or
+//! missing. It never reads a mix of the `query.` keys and the `header.` and
 //! `server.` keys, because the two describe different requests.
+//!
+//! A `Signature`, `Signature-Input`, or `Signature-Agent` header that holds
+//! only spaces and tabs counts as not sent. `@authority` and `@target-uri`
+//! leave out an empty port, as in `example.com:`, the same way as the default
+//! port of the scheme.
 //!
 //! A signature may cover any request header, but the element reads a covered
 //! header only from the keys above, under the prefix the signature arrived
@@ -178,6 +184,7 @@ mod http;
 mod keys;
 mod messages;
 mod pending;
+mod request_text;
 mod signature_agent;
 mod signature_base;
 mod signature_input;
@@ -196,11 +203,12 @@ pub use element::AgentSignatureElement;
 pub use http::ReqwestClient;
 pub use http::{HttpClient, HttpRequest, HttpResponse};
 
-/// The clock that never goes back, which the warnings written once an hour are
+/// The clock that never goes back, which the age of a stored directory, card,
+/// or failed fetch is measured with, and the warnings written once an hour are
 /// timed with, so setting the system's clock changes nothing for them.
 pub(crate) type Timer = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// The clock the element reads the time from.
+/// The system's clock, which `created` and `expires` are compared with.
 pub(crate) type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 #[cfg(test)]

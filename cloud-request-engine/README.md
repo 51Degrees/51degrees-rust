@@ -26,9 +26,7 @@ as `humanconfidence` and `humanconfidencepage`. Those become the evidence
 `query.humanconfidence` and `query.humanconfidencepage`, and the engine
 redeems the sealed result inside that flow data's own json call, with the
 transaction it kept for the page, used once. Any `transaction` or `challenge`
-evidence is left out of the call. A web pipeline needs a `DerivedCloudEngine`
-after the engine for the sealed result to be redeemed, as that is the element
-that accepts the two keys.
+evidence is left out of the call.
 
 The page code always sends the sealed result, whether `HumanConfidenceSource`
 is `Active` or `Passive`, and never reads the source to decide. These are the
@@ -61,6 +59,28 @@ if let Some(properties) = human_confidence(&data) {
 With no License Key, or no transaction kept for the page, the sealed result is
 not sent, and they are `Medium` and no source. Such a request is never cached.
 
+Every entry the pipeline logs about an error or a warning of any element, the
+error that processing returns, the messages the JSON builder writes, and every
+message of an error the engine returns leave out the License Key, the sealed
+result, and the transaction. In a pipeline with no Cloud Request Engine, a
+`DerivedCloudEngine` leaves the sealed result and the transaction out of those
+texts. The error in the flow data of an element of your own stays as that
+element gave it. A transaction the request came with is left out in the same
+way as the page's. With several Cloud Request Engines in a pipeline, the
+License Key of each is left out, whichever is first. The value of a `license`
+parameter in a text is left out too, whether or not it is an engine's. The data
+key that names the element in an entry or an error is written as it is. An
+element of your own can change the pipeline's texts too, with
+`FlowElement::error_log_text`.
+
+The places of the License Key are found first, and a match of another value
+that overlaps one is left out of the search.
+
+A null reason in the cloud's answer leaves out the same values, and the rest of
+the answer leaves out the License Key alone. A request that carries a sealed
+result, a transaction, a challenge, or the id of a page whose transaction the
+engine knows is neither served from the response cache nor stored in it.
+
 ### On a page
 
 Naming `HumanConfidence` makes the client script run the 51Degrees browser
@@ -81,17 +101,14 @@ A page whose policy blocks any of these runs no browser tests, and gets a
 ## The derived Properties as Element Data
 
 A `DerivedCloudEngine` after the engine gives the `derived` member of the
-response as `DerivedData`, under `DERIVED_DATA_KEY`. It accepts
-`query.humanconfidence` and `query.humanconfidencepage`, so a web integration
-adds the sealed result and the page id to the evidence. On a request that
-carries a sealed result, its `human_confidence()` and
-`human_confidence_source()` are the two Properties above. On any other request
-each is the Value the response holds, or no value with the message that says
-why: the remote server's null reason where the response holds it as null, and
-the missing property reason where the response leaves it out. In a Pipeline
-with no Cloud Request Engine, a request that carries a sealed result gives
-`Medium` and no source, and any other request gives both no value with the
-reason.
+response as `DerivedData`, under `DERIVED_DATA_KEY`. On a request that carries
+a sealed result, its `human_confidence()` and `human_confidence_source()` are
+the two Properties above. On any other request each is the Value the response
+holds, or no value with the message that says why: the remote server's null
+reason where the response holds it as null, and the missing property reason
+where the response leaves it out. In a Pipeline with no Cloud Request Engine,
+a request that carries a sealed result gives `Medium` and no source, and any
+other request gives both no value with the reason.
 
 ```rust
 let derived = DerivedCloudEngine::builder()

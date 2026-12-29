@@ -30,7 +30,6 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
-use fiftyone_cloud_request_engine::DerivedCloudEngine;
 use fiftyone_pipeline_core::{
     ElementData, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
     MapElementData, NoValueError, PropertyMetaData, PropertyValue, PropertyValueType, Result,
@@ -407,9 +406,8 @@ fn the_cookie_header_is_never_shared_even_when_sharing_all() {
 }
 
 /// A sealed Human Confidence result and its page id are never shared, though
-/// the Derived Cloud Engine accepts both, even when all evidence is shared. A
-/// query value another element accepts and one whose name starts `51D_` still
-/// are.
+/// an element accepts both, even when all evidence is shared. Another query
+/// value the element accepts and one whose name starts `51D_` still are.
 #[test]
 fn a_sealed_result_and_its_page_are_never_shared_from_a_web_pipeline() {
     for config in [
@@ -419,14 +417,15 @@ fn a_sealed_result_and_its_page_are_never_shared_from_a_web_pipeline() {
         let sink = Arc::new(Keep::default());
         let share = Arc::new(ShareUsageElement::with_sink(config, Arc::clone(&sink)));
         let engine = Engine {
-            filter: EvidenceKeyFilterWhitelist::new(["header.user-agent", "query.tac"]),
+            filter: EvidenceKeyFilterWhitelist::new([
+                "header.user-agent",
+                "query.humanconfidence",
+                "query.humanconfidencepage",
+                "query.tac",
+            ]),
             ..Engine::new()
         };
-        let derived = DerivedCloudEngine::builder()
-            .build()
-            .expect("derived engine builds");
-        let elements: Vec<Arc<dyn FlowElement>> =
-            vec![Arc::new(engine), Arc::new(derived), share.clone()];
+        let elements: Vec<Arc<dyn FlowElement>> = vec![Arc::new(engine), share.clone()];
         let web = WebPipeline::build(elements, WebIntegrationOptions::default())
             .expect("web pipeline builds");
         let request = TestRequest {

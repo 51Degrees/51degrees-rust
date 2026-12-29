@@ -33,7 +33,7 @@ use chrono::{DateTime, Utc};
 
 use crate::client::{
     default_transport, normalise_endpoint, read_endpoint_variable, read_errors, redacted,
-    send_request, unexpected,
+    redeemed_body, send_request, unexpected,
 };
 use crate::error::{Error, Result};
 use crate::http::{DidHttpClient, HttpMethod};
@@ -152,7 +152,7 @@ impl HumanConfidenceClientBuilder {
         };
         Ok(HumanConfidenceClient {
             http,
-            secrets: vec![self.license_key.clone()],
+            secrets: crate::redact::license_keys(&self.license_key),
             license_key: self.license_key,
             endpoint,
         })
@@ -189,8 +189,10 @@ impl HumanConfidenceClient {
     /// [`Error::InvalidArgument`] with the cloud's message when the cloud
     /// answered 400, [`Error::Transport`] when the request did not complete,
     /// and [`Error::UnexpectedStatus`] for any other status, a redirect
-    /// included. None of them holds the sealed result, the license key or
-    /// the transaction.
+    /// included. The license key is left out of each, and so are the sealed
+    /// result and the transaction, apart from a match that overlaps the
+    /// license key, the value of a `license` parameter or a run of 12 or more
+    /// `*`, where only the key, the value or the run is.
     pub async fn redeem(
         &self,
         sealed_result: &str,
@@ -217,7 +219,7 @@ impl HumanConfidenceClient {
         match response.status {
             200 | 503 => Ok(HumanConfidenceRedeemResult::from_response(
                 response.status,
-                &response.body,
+                &redeemed_body(&self.secrets, &response.body, &hidden),
             )),
             400 => Err(Error::InvalidArgument(redacted(
                 &self.secrets,
@@ -354,7 +356,9 @@ impl HumanConfidenceRedeemResult {
         self.status
     }
 
-    /// The response body as received.
+    /// The response body as received, with the license key left out where
+    /// [`HumanConfidenceClient::redeem`] made the call. The sealed result and
+    /// the transaction are left out of each null reason in it.
     pub fn body(&self) -> &str {
         &self.body
     }

@@ -490,6 +490,10 @@ fn a_fixed_language_needs_no_evidence() {
         .build()
         .unwrap();
     assert_eq!(engine.fixed_language(), Some("fr_FR"));
+    // An Element accepts only the Evidence that can change its results.
+    for key in LANGUAGE_EVIDENCE_KEYS {
+        assert!(!engine.evidence_key_filter().include(key), "{key}");
+    }
     let data = process(engine, animal("cat"), &[("header.accept-language", "de")]);
     assert_eq!(translated(&data, "AnimalTranslated"), string("chat"));
 }
@@ -504,6 +508,9 @@ fn a_fixed_language_with_no_locale_leaves_the_language_to_the_evidence() {
         .build()
         .unwrap();
     assert_eq!(engine.fixed_language(), None);
+    for key in LANGUAGE_EVIDENCE_KEYS {
+        assert!(engine.evidence_key_filter().include(key), "{key}");
+    }
     let data = process(engine, animal("cat"), &[("header.accept-language", "fr")]);
     assert_eq!(translated(&data, "AnimalTranslated"), string("chat"));
 }

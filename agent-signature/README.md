@@ -111,10 +111,10 @@ With `set_trust_forwarded_evidence` on, the element also accepts the same
 eight names under `query.`, such as `query.signature` and
 `query.request-path`, for a service that receives evidence forwarded by a
 caller's own pipeline. It accepts no other key. With the option off, which is
-the default, it accepts no `query.` key at all. A request holding
-`query.signature` or `query.signature-input` is then read wholly from the
-`query.` keys, and never from a mix of those and the `header.` and `server.`
-keys.
+the default, it accepts no `query.` key at all. With it on, the element reads
+the `query.` keys where `query.signature` or `query.signature-input` holds
+something, and the request's own headers where both are blank or missing. It
+never reads a mix of the `query.` keys and the `header.` and `server.` keys.
 
 A signature may cover any request header, but the element reads a covered
 header only from the keys above, under the prefix the signature arrived under.
@@ -137,6 +137,10 @@ The element also holds what it reads to these rules.
   Malformed.
 - A key is used only where its `kty` and `crv` are written exactly as RFC 7518
   and RFC 8037 register them, so `p-256` is not `P-256`.
+- A `Signature`, `Signature-Input`, or `Signature-Agent` header that holds only
+  spaces and tabs counts as not sent.
+- `@authority` and `@target-uri` leave out an empty port, as in `example.com:`,
+  the same way as the default port of the scheme.
 - A covered component whose value is not ASCII reports ComponentUnavailable.
 - A key directory or an agent card is read to 64 levels of nesting. A deeper
   one cannot be read.
@@ -166,10 +170,21 @@ IPv4 address is held to the same rule for the IPv4 address it carries. The
 rule covers an address written in the URI and every address a host name
 resolves to. `ReqwestClient` resolves the name itself, once, checks each
 address and connects only to one that passed, and it reads no proxy from the
-environment. A client supplied with `set_http_client` resolves names itself,
-so it must apply the same rule when it connects, or send the fetches through a
-proxy that does. A document that arrives from any address other than the one
-asked for is refused.
+environment. Where several passed, it tries a TCP connection to each in order,
+except the last, and tries at most eight. Each attempt has an equal share of the
+time left among the addresses still to try. The request then goes, over a
+connection of its own, to the first address that took one, or to the last where
+none did. Where the request's own connection can't be made, the addresses after
+that one are tried in the same way. That connection has all the time that is
+left and not a share, so where the address gives it no answer, the fetch ends at
+its timeout and no other address is tried. All of it is within the one fetch
+timeout. The request is sent by a reqwest client that sends one at a time and
+has a thread of its own. It is taken once the address is chosen, is built when
+none is idle, and is kept for later fetches, so there are at most as many as
+requests that were being sent at once. A client supplied with `set_http_client`
+resolves names itself, so it must apply the same rule when it connects, or send
+the fetches through a proxy that does. A document that arrives from any address
+other than the one asked for is refused.
 
 A warning is logged once an hour for each address and kind of document whose
 fetch was tried and failed, for up to 1,000 of them an hour. An address the
@@ -183,6 +198,14 @@ many of its cards could not be read, where any could not, and a line whose
 address is not one to fetch is not counted as a card. The warning of a shared
 secret, once an hour for each key id, and the one of a first Timeout, once an
 hour for each directory, have the same limit.
+
+Each address, key id, and failure reason in a log entry about a request is
+written as `FlowData::error_log_text` gives it, before it is cut to 200
+characters. A cloud request engine in the same pipeline leaves out the License
+Key, the sealed result, and the transaction there. A fetch runs on a thread of
+its own, so its entries use a copy of the request's evidence, and have
+`(hidden)` alone for an address or a reason where the pipeline is gone or an
+element has replaced a value in it.
 
 Where registries of agent cards are configured, each must be HTTPS with no
 user information, and they are read once for the life of the element. A

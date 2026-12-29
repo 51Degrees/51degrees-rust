@@ -44,7 +44,9 @@
 //! [error-handling section](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/usage-sharing-element.md#error-handling)
 //! requires. Each failed send is logged with what the endpoint answered, as
 //! the specification's request detail requires, and the back-off below
-//! bounds how many there can be. A full queue is logged at most once a
+//! bounds how many there can be. That entry leaves out each License Key,
+//! sealed Human Confidence result, page id, transaction, and challenge in the
+//! evidence sent, under any prefix. A full queue is logged at most once a
 //! minute, with a count of the records discarded since the last message.
 //!
 //! # Back-off after failed sends
@@ -152,7 +154,7 @@ use crate::constants::{
 use crate::evidence_filter::{EvidenceKeyFilterShareUsage, EvidenceKeyFilterShareUsageTracker};
 use crate::sequence_element::parse_sequence;
 use crate::share_usage_tracker::ShareUsageTracker;
-use crate::usage_record::{write_document, StaticInfo, UsageRecord};
+use crate::usage_record::{write_document, StaticInfo, UsageRecord, Withheld};
 use crate::usage_sink::{UsageBatch, UsageSink};
 
 /// The smallest value accepted for the minimum entries per message. A message
@@ -654,6 +656,7 @@ impl HttpUsageSink {
 #[cfg(feature = "share-usage-transport")]
 impl UsageSink for HttpUsageSink {
     fn receive(&self, batch: UsageBatch) -> std::result::Result<(), SinkError> {
+        let withheld = Withheld::of(batch.records());
         let body = batch
             .gzip()
             .map_err(|e| format!("The message could not be compressed: {e}"))?;
@@ -669,7 +672,8 @@ impl UsageSink for HttpUsageSink {
         if status == reqwest::StatusCode::OK {
             return Ok(());
         }
-        let content = response.text().unwrap_or_default();
+        // The values are left out, and then the text is cut.
+        let content = withheld.leave_out(&response.text().unwrap_or_default());
         let content: String = content
             .chars()
             .take(MAX_LOGGED_RESPONSE_CHARACTERS)
@@ -1494,6 +1498,7 @@ impl Worker {
         if batch.is_empty() {
             return true;
         }
+        let withheld = Withheld::of(&batch);
         match self.deliver(batch) {
             Ok(()) => {
                 self.success_count.fetch_add(1, Ordering::Relaxed);
@@ -1502,9 +1507,13 @@ impl Worker {
             Err(detail) => {
                 // Expendable: a failure is counted and logged, never
                 // propagated. Each failure is logged with what the endpoint
-                // answered, and the back-off bounds how many there can be.
+                // answered, without the values `Withheld` names, and the
+                // back-off bounds how many there can be.
                 self.fail_count.fetch_add(1, Ordering::Relaxed);
-                log::warn!("Usage sharing failed to deliver a message. {detail}.");
+                log::warn!(
+                    "Usage sharing failed to deliver a message. {}.",
+                    withheld.leave_out(&detail)
+                );
                 false
             }
         }

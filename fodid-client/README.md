@@ -111,7 +111,8 @@ pub async fn redeem(
         }
         RedemptionOutcome::Unreadable => {
             // The sealed result was not made for this 51Did, transaction
-            // and license key. outcome.body() keeps the raw answer.
+            // and license key. outcome.body() keeps the raw answer, with
+            // the license key left out.
             return Ok(());
         }
     }
@@ -244,8 +245,14 @@ A 503 is `Unconfirmed`, whatever its body holds, and a 200 whose body is not
 a JSON object or holds no `status` is `Unreadable`. The call is made once and
 never repeated, because a sealed result redeems once. A 400 comes back as
 `Error::InvalidArgument` with the service's message, and any other status as
-`Error::UnexpectedStatus`. No error holds the sealed result, the license key
-or the transaction.
+`Error::UnexpectedStatus`. Every error leaves out the license key. The sealed
+result and the transaction are left out too, apart from a match that overlaps the
+license key, the value of a `license` parameter or a run of 12 or more `*`,
+where only the key, the value or the run is.
+
+The body of a result has the license key left out. The sealed result and the
+transaction are left out of each null reason in it, and everything else is as
+the service sent it.
 
 ### Checking a signature without the cloud
 

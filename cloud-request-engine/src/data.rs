@@ -189,7 +189,8 @@ impl CloudRequestData {
     }
 
     /// The raw JSON response body, if it has been set. Reads through the
-    /// `cloud-response` field.
+    /// `cloud-response` field. The License Key is left out of it, and a null
+    /// reason in it leaves out what a log entry about the request does.
     pub fn json_response(&self) -> Option<&str> {
         match self.base.values().get_value(constants::ELEMENT_DATA_KEY) {
             Some(PropertyValue::String(s)) => Some(s.as_str()),
