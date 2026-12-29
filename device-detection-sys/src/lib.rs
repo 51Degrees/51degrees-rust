@@ -1015,6 +1015,75 @@ extern "C" {
 }
 
 // ---------------------------------------------------------------------------
+// Data file component and profile metadata (hash.h)
+// ---------------------------------------------------------------------------
+
+extern "C" {
+    /// Returns the number of components the data file defines.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetHashGet`] and not yet
+    /// be released.
+    pub fn fiftyoneDegreesHashGetComponentCount(data_set: *mut DataSetHash) -> u32;
+
+    /// Reads the id of the component at `component_index` and the profile id
+    /// of its default profile. Either output pointer can be null, and the
+    /// default profile is read only when `default_profile_id` is not. Returns
+    /// false when the index is out of range or the default profile cannot be
+    /// read, and sets `exception` only for a failed read.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetHashGet`] and not yet
+    /// be released. Each output pointer must be null or writable, and
+    /// `exception` must be writable.
+    pub fn fiftyoneDegreesHashGetComponent(
+        data_set: *mut DataSetHash,
+        component_index: u32,
+        component_id: *mut u8,
+        default_profile_id: *mut u32,
+        exception: *mut Exception,
+    ) -> bool;
+
+    /// Gets the name of the component at `component_index`, written as
+    /// [`fiftyoneDegreesHashGetPropertyText`] writes a text. Returns null
+    /// when the index is out of range or the name cannot be written.
+    ///
+    /// # Safety
+    /// As for [`fiftyoneDegreesHashGetPropertyText`].
+    pub fn fiftyoneDegreesHashGetComponentName(
+        data_set: *mut DataSetHash,
+        component_index: u32,
+        buffer: *mut c_char,
+        buffer_length: usize,
+        exception: *mut Exception,
+    ) -> *mut c_char;
+
+    /// Returns the number of profiles the data file holds.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetHashGet`] and not yet
+    /// be released.
+    pub fn fiftyoneDegreesHashGetProfileCount(data_set: *mut DataSetHash) -> u32;
+
+    /// Reads the id of the profile at `profile_index` among the data file's
+    /// profiles, which are in order of profile id, and the id of its
+    /// component. Either output pointer can be null. Returns false when the
+    /// profile or its component cannot be read.
+    ///
+    /// # Safety
+    /// `data_set` must come from [`fiftyoneDegreesDataSetHashGet`] and not yet
+    /// be released. Each output pointer must be null or writable, and
+    /// `exception` must be writable.
+    pub fn fiftyoneDegreesHashGetProfile(
+        data_set: *mut DataSetHash,
+        profile_index: u32,
+        profile_id: *mut u32,
+        component_id: *mut u8,
+        exception: *mut Exception,
+    ) -> bool;
+}
+
+// ---------------------------------------------------------------------------
 // Property enumeration shim (src/shim.c)
 // ---------------------------------------------------------------------------
 
