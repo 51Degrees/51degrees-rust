@@ -187,10 +187,10 @@ the fetches through a proxy that does. A document that arrives from any address
 other than the one asked for is refused.
 
 A warning is logged once an hour for each address and kind of document whose
-fetch was tried and failed, for up to 1,000 of them an hour. An address the
-element does not fetch is logged at debug level, except that a name a client of
-your own refuses is logged as a warning, because the element cannot tell why
-that client failed. A client that never returns is not stopped, and each hour's
+fetch was tried and failed, for up to 1,000 of them an hour. A key directory's
+or card's address that the element does not fetch is logged at debug level,
+except that a name a client of your own refuses is logged as a warning, because
+the element cannot tell why that client failed. A client that never returns is not stopped, and each hour's
 first Timeout for that directory is logged as a warning. The cards that
 registries list are held to the same rule and limit, counted apart from the
 cards that requests name. A warning at the end of each registry read says how
@@ -209,9 +209,11 @@ element has replaced a value in it.
 
 Where registries of agent cards are configured, each must be HTTPS with no
 user information, and they are read once for the life of the element. A
-registry or card that cannot be fetched at that read, for any reason, is not
-tried again until the element is built again. That includes one whose host
-name lookup was refused at the limit. Only the card properties are affected.
+registry at an address that a fetch doesn't connect to isn't read, and a
+warning in the log says so. A registry or card that cannot be fetched at that
+read, for any reason, is not tried again until the element is built again. That
+includes one whose host name lookup was refused at the limit. Only the card
+properties are affected.
 
 ## Settings
 

@@ -197,10 +197,11 @@ impl AgentSignatureElementBuilder {
 
     /// Add the address of a registry of agent cards. More than one may be
     /// added. Each must be HTTPS with no user information, or building the
-    /// element fails. The registries are read once for the life of the
-    /// element, so a registry or card that cannot be fetched then, for any
-    /// reason, is not tried again until the element is built again. Only the
-    /// card properties are affected.
+    /// element fails. A registry at an address the element doesn't connect
+    /// to isn't read, and a warning says so. The registries are read once
+    /// for the life of the element, so a registry or card that cannot be
+    /// fetched then, for any reason, is not tried again until the element is
+    /// built again. Only the card properties are affected.
     pub fn set_registry(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
         if !url.is_empty() {
