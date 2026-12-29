@@ -332,55 +332,39 @@ fn a_sealed_result_under_any_other_key_is_not_sent_nor_is_a_transaction() {
     }
 }
 
+/// The engine accepts the sealed result and its page id itself, in any letter
+/// case, so it redeems the sealed result whatever the service lists.
 #[test]
-fn a_sealed_result_no_element_accepts_is_left_out_and_its_transaction_kept() {
+fn a_sealed_result_the_service_does_not_list_is_redeemed() {
     let cloud = Cloud::answering(200, &derived("\"High\""));
-    let transactions = Arc::new(HumanConfidenceTransactions::default());
-    let mut listing_none = state();
-    listing_none.evidence_keys.truncate(1);
-    let engine = |state: CloudEngineState| {
-        Arc::new(
-            builder(&cloud)
-                .set_state(state)
-                .license_key(LICENSE_KEY)
-                .human_confidence_transactions(transactions.clone())
-                .build()
-                .unwrap(),
-        )
-    };
-    let refusing = engine(listing_none);
-    let (id, transaction) = page(&refusing);
-    let data = redeem(&refusing, &id, &[("header.transaction", "from-a-header")]);
-    assert_not_redeemed(&data, "not accepted", NOTHING_REDEEMS);
-    for name in ["humanconfidence", "transaction", "challenge"] {
-        assert!(field(&cloud.requests()[0], name).is_empty(), "{name}");
-    }
-
-    redeem(&engine(state()), &id, &[]);
-    assert_eq!(field(&cloud.requests()[1], "transaction"), [transaction]);
-}
-
-/// The reason is the same where the request is not answered, being one that
-/// failed and then one a recovery period held back.
-#[test]
-fn a_sealed_result_no_element_accepts_gives_the_same_reason_unanswered() {
-    let cloud = Cloud::failing();
     let mut listing_none = state();
     listing_none.evidence_keys.truncate(1);
     let engine = Arc::new(
         builder(&cloud)
             .set_state(listing_none)
             .license_key(LICENSE_KEY)
-            .failures_to_enter_recovery(1)
             .build()
             .unwrap(),
     );
-    for case in ["a failed request", "a recovery period"] {
-        let (id, _) = page(&engine);
-        let data = redeem(&engine, &id, &[]);
-        assert_not_redeemed(&data, case, NOTHING_REDEEMS);
-        assert_eq!(cloud.requests().len(), 1, "{case}");
+    let accepted = engine.evidence_key_filter();
+    for key in [
+        "query.humanconfidence",
+        "query.humanconfidencepage",
+        "Query.HumanConfidence",
+    ] {
+        assert!(accepted.include(key), "{key}");
     }
+    assert!(!accepted.include("header.humanconfidence"));
+
+    let (id, transaction) = page(&engine);
+    redeem(&engine, &id, &[("header.transaction", "from-a-header")]);
+    let request = &cloud.requests()[0];
+    assert_eq!(field(request, "transaction"), [transaction]);
+    assert_eq!(field(request, "humanconfidence").len(), 1, "{request:?}");
+    assert!(
+        field(request, "humanconfidencepage").is_empty(),
+        "{request:?}"
+    );
 }
 
 #[test]
@@ -911,28 +895,6 @@ fn an_asynchronous_client_processed_without_fetch_is_a_failed_request() {
     assert!(cloud.requests().is_empty(), "no request was made");
     assert!(!data.errors().is_empty(), "the engine records why");
     assert_not_redeemed(&data, "processed without fetch", REQUEST_FAILED);
-}
-
-/// The reason is also the same where the call is never made.
-#[test]
-fn a_sealed_result_no_element_accepts_gives_the_same_reason_without_fetch() {
-    let cloud = Cloud::answering(200, &derived("\"Low\""));
-    let mut listing_none = state();
-    listing_none.evidence_keys.truncate(1);
-    let engine = Arc::new(
-        CloudRequestEngine::builder()
-            .resource_key(RESOURCE_KEY)
-            .license_key(LICENSE_KEY)
-            .endpoint(ENDPOINT)
-            .async_http_client(Arc::new(AsyncCloud(cloud.clone())))
-            .set_state(listing_none)
-            .build()
-            .unwrap(),
-    );
-    let (id, _) = page(&engine);
-    let data = redeem(&engine, &id, &[]);
-    assert!(cloud.requests().is_empty(), "no request was made");
-    assert_not_redeemed(&data, "processed without fetch", NOTHING_REDEEMS);
 }
 
 #[test]
