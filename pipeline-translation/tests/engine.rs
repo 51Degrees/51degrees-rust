@@ -505,6 +505,7 @@ fn a_fixed_language_never_uses_the_evidence() {
     for (fixed, locale, translation) in [
         ("fr", "fr_FR", "chat"),
         ("fr-FR", "fr_FR", "chat"),
+        ("fr_CA", "fr_FR", "chat"),
         ("de", "de", "cat"),
         ("French", "French", "cat"),
         ("de, fr", "de, fr", "cat"),
