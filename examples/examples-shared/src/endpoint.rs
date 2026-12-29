@@ -24,9 +24,9 @@
 
 /// The environment variable giving an optional cloud endpoint, used to point the
 /// cloud examples at a host other than the public 51Degrees cloud at
-/// `https://cloud.51degrees.com/api/v4/`. This is the same variable the cloud
-/// request engine reads as its base URL override, so a single value configures
-/// both.
+/// [`https://cloud.51degrees.com/api/v4/`](https://cloud.51degrees.com/api-docs/index.html).
+/// This is the same variable the cloud request engine reads as its base URL
+/// override, so a single value configures both.
 ///
 /// A host other than cloud.51degrees.com would be used to (a) use an on premise
 /// web server, or (b) use a privately hosted version of the 51Degrees cloud for
