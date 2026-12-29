@@ -498,19 +498,47 @@ fn a_fixed_language_needs_no_evidence() {
     assert_eq!(translated(&data, "AnimalTranslated"), string("chat"));
 }
 
+/// A language of two letters is the locale with a source, and the evidence is
+/// never used, even where no source matches.
 #[test]
-fn a_fixed_language_with_no_locale_leaves_the_language_to_the_evidence() {
+fn a_fixed_language_never_uses_the_evidence() {
+    for (fixed, locale, translation) in [
+        ("fr", "fr_FR", "chat"),
+        ("fr-FR", "fr_FR", "chat"),
+        ("de", "de", "cat"),
+        ("French", "French", "cat"),
+        ("de, fr", "de, fr", "cat"),
+    ] {
+        let engine = TranslationEngine::builder()
+            .set_source_element_data_key(SOURCE_KEY)
+            .add_source_content("animals.fr_FR.yml", FRENCH_ANIMALS)
+            .set_fixed_language(fixed)
+            .add_translation("Animal", "AnimalTranslated")
+            .build()
+            .unwrap();
+        assert_eq!(engine.fixed_language(), Some(locale));
+        for key in LANGUAGE_EVIDENCE_KEYS {
+            assert!(!engine.evidence_key_filter().include(key), "{key}");
+        }
+        let data = process(engine, animal("cat"), &[("header.accept-language", "fr")]);
+        assert_eq!(
+            translated(&data, "AnimalTranslated"),
+            string(translation),
+            "{fixed}"
+        );
+    }
+}
+
+#[test]
+fn a_blank_fixed_language_leaves_the_language_to_the_evidence() {
     let engine = TranslationEngine::builder()
         .set_source_element_data_key(SOURCE_KEY)
         .add_source_content("animals.fr_FR.yml", FRENCH_ANIMALS)
-        .set_fixed_language("French")
+        .set_fixed_language(" ")
         .add_translation("Animal", "AnimalTranslated")
         .build()
         .unwrap();
     assert_eq!(engine.fixed_language(), None);
-    for key in LANGUAGE_EVIDENCE_KEYS {
-        assert!(engine.evidence_key_filter().include(key), "{key}");
-    }
     let data = process(engine, animal("cat"), &[("header.accept-language", "fr")]);
     assert_eq!(translated(&data, "AnimalTranslated"), string("chat"));
 }

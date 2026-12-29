@@ -272,14 +272,19 @@ impl FlowElement for TranslationEngine {
             return self.populate(data, &self.empty_translator);
         };
 
-        let found = self
-            .languages
-            .try_get_translator(&language)
-            .map_err(|error| Error::Pipeline {
-                message: error.to_string(),
-            })?;
+        // A fixed language is one locale, not an Accept-Language value.
+        let found = match self.fixed_language {
+            Some(_) => self.languages.translator(&language),
+            None => self
+                .languages
+                .try_get_translator(&language)
+                .map_err(|error| Error::Pipeline {
+                    message: error.to_string(),
+                })?
+                .map(|(_, translator)| translator),
+        };
         match found {
-            Some((_, translator)) => self.populate(data, translator),
+            Some(translator) => self.populate(data, translator),
             None if self.behavior == MissingTranslationBehavior::FlowError => {
                 let message =
                     format!("There was no translator configured for the language '{language}'.");
