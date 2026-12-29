@@ -594,7 +594,9 @@ async fn step1_never_sends_a_value_from_a_session_with_no_transaction() {
 // The JA4 gate.
 
 const KEYS: &str = r#"["header.user-agent","header.accept-language","header.protocol",
-"header.signature","header.ja4","header.h2","header.client-ip","query.user-agent"]"#;
+"header.signature","header.ja4","header.h2","header.client-ip","header.referer",
+"header.cookie","header.authorization","header.proxy-authorization",
+"header.request-method","header.request-path","header.request-query","query.user-agent"]"#;
 const MEASURED: [(&str, &str); 2] = [
     ("x-ja4", "t13d1516h2_8daaf6152771_02713d6af862"),
     ("x-h2", "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"),
@@ -625,6 +627,7 @@ async fn ja4_sends_only_the_listed_headers_the_measured_values_and_client_ip_las
         ("ja4", "forged"),
         ("h2", "forged"),
         ("authorization", "secret"),
+        ("x-not-listed", "a value"),
         ("client-ip", "203.0.113.9"),
     ]);
     let browser = Browser::new(&example, &headers);
@@ -639,13 +642,44 @@ async fn ja4_sends_only_the_listed_headers_the_measured_values_and_client_ip_las
         call.get("values"),
         Some("derived.humanconfidence,derived.humanconfidencesource")
     );
-    for name in ["protocol", "signature", "authorization"] {
+    for name in ["protocol", "signature", "authorization", "x-not-listed"] {
         assert_eq!(call.get(name), None, "{name} was sent");
     }
     // Sent once, last, as the connection's address, never the visitor's.
     assert_eq!(call.form.last().unwrap().0, "client-ip");
     assert_eq!(call.all("client-ip"), ["127.0.0.1"]);
     assert!(!call.path.contains(LICENSE));
+}
+
+#[tokio::test]
+async fn ja4_sends_the_referer_without_its_query_string() {
+    let cloud = StandIn::start(|call| ja4_answer(call, r#""High""#)).await;
+    let example = Example::start(JA4, &cloud.base, &JA4_ENV);
+    let referer = [("referer", "https://example.com/search?q=shoes?a=1")];
+    let browser = Browser::new(&example, &referer);
+    browser.visit("/products/1").await;
+    let call = cloud.calls_to("/json").remove(0);
+    assert_eq!(call.get("referer"), Some("https://example.com/search"));
+}
+
+#[tokio::test]
+async fn ja4_never_sends_the_dropped_headers_when_the_cloud_lists_them() {
+    let cloud = StandIn::start(|call| ja4_answer(call, r#""High""#)).await;
+    let example = Example::start(JA4, &cloud.base, &JA4_ENV);
+    let dropped = [
+        ("cookie", "basket=1"),
+        ("authorization", "a value"),
+        ("proxy-authorization", "a value"),
+        ("request-method", "a value"),
+        ("request-path", "a value"),
+        ("request-query", "a value"),
+    ];
+    let browser = Browser::new(&example, &dropped);
+    browser.visit("/products/1").await;
+    let call = cloud.calls_to("/json").remove(0);
+    for (name, _) in dropped {
+        assert_eq!(call.get(name), None, "{name} was sent");
+    }
 }
 
 #[tokio::test]

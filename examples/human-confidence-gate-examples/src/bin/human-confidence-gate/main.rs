@@ -36,7 +36,7 @@
 //   _51DEGREES_GA4_API_SECRET      a Measurement Protocol API secret for
 //                                  that stream, which stays on the server
 //   _51DEGREES_GA4_ENDPOINT        GA4's collect address, unless set
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{LazyLock, Mutex};
@@ -79,6 +79,8 @@ static PORT: LazyLock<u16> = LazyLock::new(|| {
 });
 // Check again after 30 minutes.
 const KEEP: Duration = Duration::from_secs(30 * 60);
+// The oldest session makes room for a new one.
+const MAX_SESSIONS: usize = 10_000;
 // A slow cloud can't hold up the website longer.
 const TIMEOUT: Duration = Duration::from_secs(2);
 // Larger than any sealed value, never sent.
@@ -309,6 +311,8 @@ struct Session {
 
 // Each session is kept on the server, under a random id in its cookie.
 static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> = LazyLock::new(Default::default);
+// The ids of the sessions kept, the oldest first.
+static IDS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// 32 random bytes, as hex.
 fn random_hex() -> String {
@@ -330,6 +334,12 @@ fn session_of(headers: &HeaderMap) -> (String, Option<String>) {
         return (id.to_owned(), None);
     }
     let fresh = random_hex();
+    let mut ids = IDS.lock().unwrap();
+    while ids.len() >= MAX_SESSIONS {
+        let oldest = ids.pop_front().unwrap_or_default();
+        sessions.remove(&oldest);
+    }
+    ids.push_back(fresh.clone());
     sessions.insert(fresh.clone(), Session::default());
     let cookie = format!("sid={fresh}; Path=/; HttpOnly; SameSite=Lax");
     (fresh, Some(cookie))
@@ -438,11 +448,10 @@ async fn answer(id: &str, ip: IpAddr, request: Request) -> Response {
             let transaction = SESSIONS
                 .lock()
                 .unwrap()
-                .entry(id.to_owned())
-                .or_default()
-                .transaction
-                .get_or_insert_with(random_hex)
-                .clone();
+                .get_mut(id)
+                .map(|session| session.transaction.get_or_insert_with(random_hex))
+                .cloned()
+                .unwrap_or_else(random_hex);
             return send(
                 StatusCode::OK,
                 &holding_page(&transaction),
@@ -499,4 +508,27 @@ async fn main() {
     println!("Open http://localhost:{}/products/1", *PORT);
     println!("{FIND_OUT_MORE}");
     axum::serve(listener, app).await.expect("the server runs");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_session_takes_the_place_of_the_oldest() {
+        let cookie = |id: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("cookie", format!("sid={id}").parse().unwrap());
+            headers
+        };
+        let (first, _) = session_of(&HeaderMap::new());
+        let (second, _) = session_of(&HeaderMap::new());
+        for _ in 2..=MAX_SESSIONS {
+            session_of(&HeaderMap::new());
+        }
+        assert_eq!(SESSIONS.lock().unwrap().len(), MAX_SESSIONS);
+        // The second is still known, and the first gets a new cookie.
+        assert_eq!(session_of(&cookie(&second)), (second, None));
+        assert!(session_of(&cookie(&first)).1.is_some());
+    }
 }
