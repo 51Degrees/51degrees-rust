@@ -74,9 +74,14 @@ impl TranslationEngineBuilder {
         self
     }
 
-    /// Translate every value to this locale, such as `en_GB`, whatever the
-    /// request asks for. The first locale found in the text is used, and
-    /// text holding none leaves the language to the evidence.
+    /// Translate every value to this language, whatever the request asks for.
+    ///
+    /// It is a locale, such as `fr_FR` or `fr-FR`, or a language, such as
+    /// `fr`, in any letter case. A language is the first locale of it in
+    /// alphabetical order that has a source, so `fr` is `fr_FR` where that is
+    /// the only French source. The evidence is never used, even where no
+    /// source matches, and the missing translation behavior then applies. A
+    /// blank text fixes no language.
     pub fn set_fixed_language(mut self, language: impl Into<String>) -> Self {
         self.fixed_language = Some(language.into());
         self
@@ -222,11 +227,6 @@ impl TranslationEngineBuilder {
                 ))
             }
         };
-        let fixed_language = self
-            .fixed_language
-            .as_deref()
-            .and_then(find_locale)
-            .map(str::to_owned);
         let mut languages = Languages::new();
         for (name, text) in &self.sources {
             let locale = locale_of_source(name)?;
@@ -239,6 +239,12 @@ impl TranslationEngineBuilder {
                 Translator::with_translations(translations, self.behavior)?,
             );
         }
+        let fixed_language = self
+            .fixed_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|language| !language.is_empty())
+            .map(|language| fixed_locale(language, &languages));
         Ok(TranslationEngine::new(
             self.data_key.unwrap_or(TRANSLATION_DATA_KEY),
             source_data_key,
@@ -285,6 +291,30 @@ fn find_locale(text: &str) -> Option<&str> {
                 && candidate[4].is_ascii_uppercase()
         })
         .map(|start| &text[start..start + 5])
+}
+
+/// The locale a fixed language means, as
+/// [`TranslationEngineBuilder::set_fixed_language`] says. A text that is
+/// neither a locale nor a language with a source is given as it is.
+fn fixed_locale(language: &str, languages: &Languages) -> String {
+    if let Some(locale) = find_locale(language) {
+        return locale.to_owned();
+    }
+    let is_letters = |text: &str| text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic());
+    if let Some((name, country)) = language.split_once(['_', '-']) {
+        if is_letters(name) && is_letters(country) {
+            return format!("{}_{}", name.to_lowercase(), country.to_uppercase());
+        }
+    }
+    let first = is_letters(language)
+        .then(|| format!("{}_", language.to_lowercase()))
+        .and_then(|prefix| {
+            languages
+                .locales()
+                .filter(|locale| locale.starts_with(&prefix))
+                .min()
+        });
+    first.unwrap_or(language).to_owned()
 }
 
 /// The locale a source's name gives, from its second last part between dots.
@@ -348,6 +378,32 @@ mod tests {
         assert_eq!(find_locale("fr-FR"), None);
         assert_eq!(find_locale("fr_F"), None);
         assert_eq!(find_locale(""), None);
+    }
+
+    #[test]
+    fn a_fixed_language_is_a_locale_or_the_first_of_a_language() {
+        let mut languages = Languages::new();
+        for locale in ["es_MX", "fr_FR", "es_ES", "en_GB"] {
+            languages.add_language(
+                locale,
+                Translator::new(MissingTranslationBehavior::Original),
+            );
+        }
+        for (fixed, locale) in [
+            ("fr_FR", "fr_FR"),
+            ("fr-FR", "fr_FR"),
+            ("FR-fr", "fr_FR"),
+            ("fr", "fr_FR"),
+            ("FR", "fr_FR"),
+            ("es", "es_ES"),
+            ("en", "en_GB"),
+            // No source has these.
+            ("de_DE", "de_DE"),
+            ("de", "de"),
+            ("French", "French"),
+        ] {
+            assert_eq!(fixed_locale(fixed, &languages), locale, "{fixed}");
+        }
     }
 
     #[test]
