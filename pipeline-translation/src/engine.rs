@@ -127,6 +127,12 @@ impl TranslationEngine {
                 ));
             }
         }
+        // An Element accepts only the Evidence that can change its results,
+        // which none can with a fixed language.
+        let accepted: &[&str] = match fixed_language {
+            Some(_) => &[],
+            None => LANGUAGE_EVIDENCE_KEYS,
+        };
         TranslationEngine {
             data_key,
             source_data_key,
@@ -138,7 +144,7 @@ impl TranslationEngine {
             behavior,
             languages,
             empty_translator: Translator::new(behavior),
-            filter: EvidenceKeyFilterWhitelist::new(LANGUAGE_EVIDENCE_KEYS),
+            filter: EvidenceKeyFilterWhitelist::new(accepted),
             properties,
         }
     }
