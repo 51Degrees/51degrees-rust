@@ -268,7 +268,7 @@ fn header_evidence_replacing_cookie_evidence_logs_a_warning() {
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'header.51d_mark=A' evidence conflicts with 'cookie.51d_mark=B'"]
+        vec!["WARN 'header.51d_mark' evidence conflicts with 'cookie.51d_mark'"]
     );
 }
 
@@ -284,7 +284,7 @@ fn a_conflict_warning_names_each_key_as_first_spelled() {
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'Header.51D_Mark=A' evidence conflicts with 'Cookie.51D_MARK=B'"]
+        vec!["WARN 'Header.51D_Mark' evidence conflicts with 'Cookie.51D_MARK'"]
     );
 }
 
@@ -318,7 +318,7 @@ fn evidence_with_no_prefix_logs_as_a_key_whose_prefix_is_the_whole_key() {
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'header.x-thing=header' evidence conflicts with 'x-thing=bare'"]
+        vec!["WARN 'header.x-thing' evidence conflicts with 'x-thing'"]
     );
 }
 
@@ -348,7 +348,7 @@ fn two_other_prefixes_sharing_a_name_log_a_warning() {
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'server.client-ip=1.1.1.1' evidence conflicts with 'custom.client-ip=2.2.2.2'"]
+        vec!["WARN 'server.client-ip' evidence conflicts with 'custom.client-ip'"]
     );
 }
 

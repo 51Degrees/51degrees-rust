@@ -1441,28 +1441,22 @@ fn request_precedence(key: &str) -> (u32, &str, &str) {
 
 /// Log a warning that `entry` replaces evidence sent under the same `field`,
 /// naming every other entry whose key ends with that field, as .NET does.
-/// Each key is written as it was first spelled. A credential can be among
-/// them, as `query.resource` ends with `source`, so each value is written as
-/// [`shown_value`] gives it, and one that shows whole as
-/// [`FlowData::error_log_text`] does.
+/// Each key is written as it was first spelled, with no value, and as
+/// [`FlowData::error_log_text`] gives it.
 fn log_conflict(
     data: &FlowData,
     entry: &EvidenceEntry<'_>,
     field: &str,
     entries: &[EvidenceEntry<'_>],
 ) {
-    let shown = |entry: &EvidenceEntry<'_>| match shown_value(entry.key(), entry.value()) {
-        Cow::Borrowed(value) if value == entry.value() => data.error_log_text(&value),
-        shown => shown.into_owned(),
-    };
+    let shown = |entry: &EvidenceEntry<'_>| data.error_log_text(&entry.key_as_given());
     let conflicts: Vec<String> = entries
         .iter()
         .filter(|other| other.key() != entry.key() && other.key().ends_with(field))
-        .map(|other| format!("{}={}", other.key_as_given(), shown(other)))
+        .map(shown)
         .collect();
     log::warn!(
-        "'{}={}' evidence conflicts with '{}'",
-        entry.key_as_given(),
+        "'{}' evidence conflicts with '{}'",
         shown(entry),
         conflicts.join("', '")
     );
