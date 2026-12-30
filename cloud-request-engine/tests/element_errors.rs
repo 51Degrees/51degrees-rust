@@ -661,10 +661,10 @@ fn a_log_entry_leaves_out_the_values_of_every_engine_in_either_order() {
     }
 }
 
-/// The warning about evidence that clashes leaves the values out too, under any
-/// field name.
+/// The warning about evidence that clashes gives the keys alone, and leaves a
+/// value the engine sends out of a key too.
 #[test]
-fn a_conflict_warning_leaves_out_the_values_under_any_name() {
+fn a_conflict_warning_gives_the_keys_with_no_value_in_them() {
     let _serial = start();
     let pipeline = Pipeline::builder()
         .add_element(engine())
@@ -676,15 +676,17 @@ fn a_conflict_warning_leaves_out_the_values_under_any_name() {
         .add("query.transaction", "a-transaction-1234")
         .add("header.51d_other", format!("a {SEALED}"))
         .add("cookie.51d_other", "b a-transaction-1234")
+        .add("header.51d_a-transaction-1234", "first")
+        .add("cookie.51d_a-transaction-1234", "second")
         .build();
     pipeline.create_flow_data_with(evidence).process().unwrap();
     let logged = take_logged();
-    assert!(
-        logged.contains(
-            "'header.51d_other=a (hidden)' evidence conflicts with 'cookie.51d_other=b (hidden)'"
-        ),
-        "{logged}"
-    );
+    for expected in [
+        "'header.51d_other' evidence conflicts with 'cookie.51d_other'",
+        "'header.51d_(hidden)' evidence conflicts with 'cookie.51d_(hidden)'",
+    ] {
+        assert!(logged.contains(expected), "{logged}");
+    }
     assert_leaves_out("the log", &logged, "a-transaction-1234");
 }
 
@@ -723,8 +725,8 @@ fn a_conflict_warning_leaves_out_the_values_the_engine_does_not_send() {
             .lines()
             .find(|line| line.contains("evidence conflicts with"))
             .unwrap_or_else(|| panic!("no warning: {logged}"));
-        assert!(warning.contains("header.51d_x=(hidden)"), "{warning}");
-        assert!(warning.contains("cookie.51d_x=(hidden)"), "{warning}");
+        assert!(warning.contains("'header.51d_x'"), "{warning}");
+        assert!(warning.contains("'cookie.51d_x'"), "{warning}");
         assert!(!warning.contains(value), "{warning}");
     }
 }
