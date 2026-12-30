@@ -495,7 +495,9 @@ extern "C" {
     pub fn fiftyoneDegreesResourceHandleGetUse(handle: *mut ResourceHandle) -> i32;
 
     /// Replaces the managed resource with a new one, freeing the old resource
-    /// once it is no longer in use.
+    /// once it is no longer in use. Returns false if there is not enough
+    /// memory. The manager is then unchanged, and the new resource stays with
+    /// the caller.
     ///
     /// # Safety
     /// `manager` must be initialized and `new_resource_handle` must point to the
@@ -504,7 +506,7 @@ extern "C" {
         manager: *mut ResourceManager,
         new_resource: *mut c_void,
         new_resource_handle: *mut *mut ResourceHandle,
-    );
+    ) -> bool;
 
     // -- evidence.h --
 

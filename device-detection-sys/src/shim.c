@@ -172,9 +172,7 @@ fiftyoneDegreesDataSetHash* fiftyoneDegreesShimHashResultsGetDataSet(
  * library's allocator, and the configuration of the data set in use, which
  * the reload copies, is set to free it, so the new data set frees the copy
  * when it is freed. The flag is read only while a data set is initialised.
- * When the C library cannot allocate the new data set itself the copy is not
- * freed, because the status does not tell that failure apart from the ones
- * after which the C library has freed it.
+ * Any status but success leaves the data set in use and frees the copy.
  *
  * The flag stays on for the life of the manager, because every reload copies
  * the configuration of the data set in use. So after a reload through this
