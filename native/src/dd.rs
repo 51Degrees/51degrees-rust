@@ -1667,10 +1667,8 @@ impl Results {
     /// Run a detection from a 51Degrees device id. Returns the number of valid
     /// profiles parsed from the id.
     pub fn process_device_id(&mut self, device_id: &str) -> Result<i32> {
-        // The native parser reads each profile id up to the first byte that
-        // is not a digit, whatever the length it is given, so the id is
-        // passed as a null terminated copy. A Rust string slice is not null
-        // terminated, and digits just past it would join the last profile id.
+        // The id is passed as a null terminated copy, and one with a null
+        // byte in it is an error.
         let device_id_c = CString::new(device_id).map_err(|_| Error::Native {
             status: String::from("InvalidInput"),
             message: String::from("device id contains an interior nul byte"),

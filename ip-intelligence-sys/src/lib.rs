@@ -1335,8 +1335,8 @@ extern "C" {
     /// at `data`, as [`fiftyoneDegreesIpiReloadManagerFromMemory`] does, with
     /// the copy made by the C library's allocator and freed with the new data
     /// set, as the C++ engine's `refreshData` makes it. The caller keeps
-    /// nothing. Any status but success leaves the data set in use. When the C
-    /// library cannot allocate the new data set itself the copy is not freed.
+    /// nothing. Any status but success leaves the data set in use and frees
+    /// the copy.
     ///
     /// # Safety
     /// `manager` must be an initialized IP Intelligence manager that no other

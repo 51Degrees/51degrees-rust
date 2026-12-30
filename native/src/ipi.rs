@@ -1511,21 +1511,15 @@ impl Results {
     /// An IPv4-mapped IPv6 address, such as `::ffff:1.1.1.1`, gives the answers
     /// of its IPv4 address.
     pub fn process_ip(&mut self, ip_address: &str) -> Result<()> {
-        // The native parser reads one byte past the supplied length, expecting a
-        // string terminator (or another break character such as a space or comma)
-        // to sit at that position. The native examples pass a null terminated C
-        // string with strlen as the length, so the byte at the end is the nul.
-        // A Rust string slice is not null terminated, so the byte just past it is
-        // arbitrary and the parse fails with an incorrect-format error. Pass an
-        // owned null terminated copy so the terminator is present, with the length
-        // excluding the nul to match the strlen convention.
+        // The address is passed as a null terminated copy, with the length
+        // excluding the nul, as the native examples pass theirs.
         let ip_c = CString::new(ip_address).map_err(|_| Error::Native {
             status: String::from("IncorrectIpAddressFormat"),
             message: String::from("IP address contains an interior nul byte"),
         })?;
         let mut exception = sys::Exception::cleared();
         // Safety: `ip_c` is a null terminated buffer valid for the duration of the
-        // call, and the length passed excludes the terminator the parser reads.
+        // call, and the length passed excludes the terminator.
         unsafe {
             sys::fiftyoneDegreesResultsIpiFromIpAddressString(
                 self.as_ptr(),
