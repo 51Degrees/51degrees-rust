@@ -55,7 +55,7 @@ use crate::http::{
     AsyncCloudHttpClient, CloudHttpClient, CloudHttpRequest, CloudHttpResponse, HttpMethod,
 };
 use crate::human_confidence::{self, SealedHumanConfidence};
-use crate::json::leave_out_of_json;
+use crate::json::{leave_out_of_json, leave_out_of_members};
 use crate::properties::LicensedProducts;
 use crate::recovery::{RecoveryConfig, RecoveryGate};
 use crate::response::{cloud_error, validate_hiding, validate_keeping_warnings, ParsedResponse};
@@ -1585,20 +1585,70 @@ fn sealed_values(evidence: &Evidence) -> impl Iterator<Item = String> + '_ {
         .map(|entry| entry.value().to_owned())
 }
 
-/// The text of a log entry without any sealed result or transaction in the
-/// evidence, for an element in a pipeline with no cloud request engine.
+/// The fields of evidence that hold a License Key.
+const LICENSE_KEY_FIELDS: [&str; 4] = ["license-key", "licence-key", "license", "licence"];
+
+/// How many License Keys that came with a request are left out.
+const MAX_REQUEST_LICENSE_KEYS: usize = 20;
+
+/// What to leave out for each License Key in the evidence of `data`, being
+/// those that came with the request, in its query, headers or cookies, where
+/// `sent`, and otherwise those your code gave.
+fn license_keys_in(data: &FlowData, sent: bool) -> impl Iterator<Item = String> + '_ {
+    evidence_of(data)
+        .flat_map(Evidence::entries)
+        .filter(move |entry| {
+            let field = strip_prefix(entry.key());
+            let from_request = matches!(
+                EvidencePrefix::parse(key_prefix(entry.key())),
+                Some(EvidencePrefix::Query | EvidencePrefix::Header | EvidencePrefix::Cookie)
+            );
+            from_request == sent
+                && !human_confidence::is_blank(entry.value())
+                && LICENSE_KEY_FIELDS
+                    .iter()
+                    .any(|name| field.eq_ignore_ascii_case(name))
+        })
+        .flat_map(|entry| license_keys(entry.value()))
+}
+
+/// What to leave out for each License Key your code gave as evidence.
+fn given_license_keys(data: &FlowData) -> impl Iterator<Item = String> + '_ {
+    license_keys_in(data, false)
+}
+
+/// What to leave out of an error, a warning and the log for the License Keys
+/// that came with the request.
+fn sent_license_keys(data: &FlowData) -> impl Iterator<Item = String> + '_ {
+    license_keys_in(data, true).take(MAX_REQUEST_LICENSE_KEYS)
+}
+
+/// The text of a log entry without any sealed result, transaction or License
+/// Key in the evidence, for an element in a pipeline with no cloud request
+/// engine.
 pub(crate) fn sealed_error_log_text(text: &str, data: &FlowData) -> String {
-    let secrets = Secrets {
+    let mut secrets = Secrets {
         hidden: evidence_of(data).flat_map(sealed_values).collect(),
         ..Secrets::default()
     };
+    secrets.license_keys.extend(given_license_keys(data));
+    secrets.hidden.extend(sent_license_keys(data));
     secrets.clean(text)
 }
 
 impl CloudRequestEngine {
-    /// What a log entry about the request leaves out, being what every engine
-    /// in the pipeline gives and the values in the evidence.
+    /// What a log entry about the request leaves out, being what
+    /// [`Self::request_values`] gives and the License Keys in the evidence.
     fn request_secrets(&self, data: &FlowData) -> Secrets {
+        let mut secrets = self.request_values(data);
+        secrets.license_keys.extend(given_license_keys(data));
+        secrets.hidden.extend(sent_license_keys(data));
+        secrets
+    }
+
+    /// What every engine in the pipeline gives, and the sealed results and
+    /// transactions in the evidence.
+    fn request_values(&self, data: &FlowData) -> Secrets {
         let mut secrets = self.secrets_for(data);
         for engine in request_engines(data) {
             if !std::ptr::eq(Arc::as_ptr(&engine), self) {
@@ -1611,11 +1661,13 @@ impl CloudRequestEngine {
         secrets
     }
 
-    /// The response `json` with what a log entry about the request leaves out,
-    /// and each of `sent`, left out of its null reasons.
+    /// The response `json` with what [`Self::request_values`] gives, the
+    /// License Keys your code gave as evidence, and each of `sent`, left out of
+    /// its null reasons.
     fn reasons_for(&self, json: String, data: &FlowData, sent: &[String]) -> String {
-        let secrets = self.request_secrets(data);
-        let values = [&secrets.license_keys, &secrets.hidden, sent].concat();
+        let secrets = self.request_values(data);
+        let given: Vec<String> = given_license_keys(data).collect();
+        let values = [&secrets.license_keys, &given, &secrets.hidden, sent].concat();
         leave_out_of_reasons(json, &values)
     }
 
@@ -1653,14 +1705,14 @@ impl CloudRequestEngine {
         // A request that is one iteration of a page's back and forth, or that
         // carries a visitor's transport values, is answered for that session
         // and visitor alone, so the cache neither serves nor stores it. The same
-        // goes for one with a value that a log entry about it leaves out.
+        // goes for one with a sealed result or a transaction.
         let cache_key = self
             .response_cache
             .as_ref()
             .filter(|_| {
                 !carries_per_request_evidence(data)
                     && self
-                        .request_secrets(data)
+                        .request_values(data)
                         .hidden
                         .iter()
                         .all(|value| human_confidence::is_blank(value))
@@ -1687,8 +1739,10 @@ impl CloudRequestEngine {
                     body,
                     retry_after: None,
                 };
+                let mut secrets = self.secrets.clone();
+                secrets.license_keys.extend(given_license_keys(data));
                 if let Ok(mut parsed) =
-                    validate_hiding(&cached, &self.endpoints.data, true, &self.secrets)
+                    validate_hiding(&cached, &self.endpoints.data, true, &secrets)
                 {
                     // A cached body is as good a sample as a live one for the
                     // asked-for property check, and on a short-lived host the
@@ -1741,6 +1795,10 @@ impl CloudRequestEngine {
         let mut secrets = self.secrets.clone();
         secrets.hidden.extend(sealed.iter().cloned());
         secrets.hidden.extend(transaction);
+        let withheld = secrets.hidden.clone();
+        let given: Vec<String> = given_license_keys(data).collect();
+        secrets.license_keys.extend(given.iter().cloned());
+        secrets.hidden.extend(sent_license_keys(data));
         let mut errors = Vec::new();
         let mut made = false;
         let sent = send_and_validate_reading_errors(
@@ -1769,8 +1827,11 @@ impl CloudRequestEngine {
             }
         };
         // First, so every value is looked for in the reasons as they came.
-        parsed.json = self.reasons_for(parsed.json, data, &secrets.hidden);
+        parsed.json = self.reasons_for(parsed.json, data, &withheld);
         parsed.json = hide_in_response(parsed.json, &self.secrets.license_keys);
+        parsed.json = hide_in_warnings(parsed.json, &given);
+        let sent: Vec<String> = sent_license_keys(data).collect();
+        let names_sent_key = matches!(leave_out_of_warnings(&parsed.json, &sent), Cow::Owned(_));
         self.add_missing_values_warning(&mut parsed);
         if transaction_sent {
             let properties = human_confidence::from_response(&parsed.json);
@@ -1780,9 +1841,11 @@ impl CloudRequestEngine {
         }
 
         // Store the successful response so the next identical request is a hit,
-        // unless it was made for this request's visitor alone.
+        // unless it was made for this request's visitor alone, or a warning in it
+        // names a License Key that came with the request.
         if let (Some(cache), Some(key)) = (&self.response_cache, cache_key) {
-            if !made_for_one_visitor(&parsed.json, self.public_properties().ok()) {
+            if !names_sent_key && !made_for_one_visitor(&parsed.json, self.public_properties().ok())
+            {
                 cache.put(key, parsed.json.clone());
             }
         }
@@ -2698,6 +2761,21 @@ impl Secrets {
 /// and in any letter case. A response without a secret is returned as it came.
 fn hide_in_response(json: String, secrets: &[String]) -> String {
     match leave_out_of_json(&json, secrets) {
+        Cow::Owned(hidden) => hidden,
+        Cow::Borrowed(_) => json,
+    }
+}
+
+/// The response `json` with each of `keys` left out of its warnings.
+fn leave_out_of_warnings<'a>(json: &'a str, keys: &[String]) -> Cow<'a, str> {
+    leave_out_of_members(json, keys, |name, _| {
+        name.eq_ignore_ascii_case(constants::WARNINGS_KEY)
+    })
+}
+
+/// As [`leave_out_of_warnings`], for a response it takes.
+fn hide_in_warnings(json: String, keys: &[String]) -> String {
+    match leave_out_of_warnings(&json, keys) {
         Cow::Owned(hidden) => hidden,
         Cow::Borrowed(_) => json,
     }

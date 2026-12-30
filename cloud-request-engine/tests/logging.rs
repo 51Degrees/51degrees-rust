@@ -544,3 +544,116 @@ fn a_process_call_the_recovery_gate_stops_logs_no_discovery_error() {
     assert_eq!(evidence_key_requests.load(Ordering::Relaxed), 2);
     assert_eq!(data_requests.load(Ordering::Relaxed), 0);
 }
+
+/// A License Key given as evidence is left out of an error and a warning of
+/// the service, whichever prefix it has.
+#[test]
+fn a_license_key_in_evidence_is_left_out_of_errors_and_warnings() {
+    const EVIDENCE_KEY: &str = "EVIDENCEKEY-0001";
+    for key in [
+        "fiftyone.license-key",
+        "server.License-Key",
+        "header.license-key",
+        "query.license-key",
+    ] {
+        for data in [
+            (
+                400,
+                r#"{"errors":["the value 'EVIDENCEKEY-0001' is not valid"]}"#,
+            ),
+            (
+                200,
+                r#"{"warnings":["the value 'EVIDENCEKEY-0001' is not valid"],"device":{}}"#,
+            ),
+        ] {
+            let _serial = start();
+            let pipeline = pipeline(
+                FakeCloud {
+                    data,
+                    ..FakeCloud::default()
+                },
+                false,
+            );
+            let evidence = Evidence::builder().add(key, EVIDENCE_KEY).build();
+            let result = pipeline.create_flow_data_with(evidence).process();
+            let text = match &result {
+                Ok(_) => take_logged().join("\n"),
+                Err(error) => error.to_string(),
+            };
+            assert!(
+                text.contains("the value '(hidden)' is not valid"),
+                "{key}: {text}"
+            );
+            assert!(!text.contains(EVIDENCE_KEY), "{key}: {text}");
+        }
+    }
+}
+
+/// A request with a License Key in its evidence is cached as any other is.
+#[test]
+fn a_request_with_a_license_key_in_its_evidence_is_cached() {
+    for key in ["fiftyone.license-key", "header.license-key"] {
+        let _serial = start();
+        let cloud = FakeCloud::default();
+        let requests = Arc::clone(&cloud.data_requests);
+        let engine = CloudRequestEngine::builder()
+            .resource_key("test-resource-key")
+            .endpoint(ENDPOINT)
+            .http_client(Arc::new(cloud))
+            .cache(Arc::new(LruCache::new(16, 1)))
+            .build()
+            .unwrap();
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(engine))
+            .build()
+            .unwrap();
+        for _ in 0..3 {
+            process(
+                &pipeline,
+                &[("header.user-agent", "A"), (key, "EVIDENCEKEY-0001")],
+            );
+        }
+        assert_eq!(requests.load(Ordering::Relaxed), 1, "{key}");
+    }
+}
+
+/// A cached answer's warning is logged as a live one's is, without the
+/// License Key in the evidence.
+#[test]
+fn a_cached_warning_leaves_out_the_license_key_in_evidence() {
+    let _serial = start();
+    let cloud = FakeCloud {
+        data: (
+            200,
+            r#"{"warnings":["the value 'EVIDENCEKEY-0001' is not valid"],"device":{"a":1}}"#,
+        ),
+        ..FakeCloud::default()
+    };
+    let requests = Arc::clone(&cloud.data_requests);
+    let engine = CloudRequestEngine::builder()
+        .resource_key("test-resource-key")
+        .endpoint(ENDPOINT)
+        .http_client(Arc::new(cloud))
+        .cache(Arc::new(LruCache::new(16, 1)))
+        .build()
+        .unwrap();
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::new(engine))
+        .build()
+        .unwrap();
+    for request in 1..=2 {
+        process(&pipeline, &[("fiftyone.license-key", "EVIDENCEKEY-0001")]);
+        assert_eq!(
+            take_logged(),
+            vec!["WARN the value '(hidden)' is not valid"],
+            "request {request}"
+        );
+    }
+    // The key can be left out of the evidence of a later request.
+    process(&pipeline, &[]);
+    assert_eq!(
+        take_logged(),
+        vec!["WARN the value '(hidden)' is not valid"]
+    );
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
+}
