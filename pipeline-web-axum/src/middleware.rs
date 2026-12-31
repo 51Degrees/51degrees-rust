@@ -32,7 +32,10 @@
 //! 2. **Processes the pipeline** for every other request (off the async runtime,
 //!    see [`crate::process`]), then stores the processed flow data in the request
 //!    extensions as a [`FiftyOneResult`] so a downstream handler can read it
-//!    through the extractor.
+//!    through the extractor. The fields of an
+//!    `application/x-www-form-urlencoded` POST become evidence under `query.`,
+//!    as the web integration specification asks, and the application is given
+//!    the same body.
 //! 3. **Calls the next layer** and, on the way back out, **applies the
 //!    set-headers output**: every response header the set-headers element asked
 //!    for is appended to the response (joined with the HTTP list separator when
@@ -55,11 +58,11 @@
 //! # let _ = build;
 //! ```
 
-use axum::body::Body;
+use axum::body::{to_bytes, Body};
 use axum::extract::State;
-use axum::http::{HeaderName, HeaderValue, Method, Request};
+use axum::http::{header, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use fiftyone_pipeline_web::{response_headers, WebEndpoint};
 
 use crate::handlers::{javascript_handler, json_handler};
@@ -85,20 +88,35 @@ pub async fn fiftyone_middleware(
         };
     }
 
-    // 2. Process the pipeline for every other request. A non-endpoint request
-    // has no relevant body, so the form body is empty. The method and the URI
-    // as sent make up the request line.
+    // 2. Process the pipeline for every other request. The fields of a form
+    // POST are evidence, so its body is read here and given to the
+    // application again. Any other body is left unread. The method and the
+    // URI as sent make up the request line.
+    let (parts, body) = request.into_parts();
+    let (form_body, body) = if reads_form_body(&parts) {
+        match to_bytes(body, MAX_FORM_BYTES).await {
+            Ok(bytes) => (bytes.to_vec(), Body::from(bytes)),
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "the request's form body could not be read",
+                )
+                    .into_response()
+            }
+        }
+    } else {
+        (Vec::new(), body)
+    };
     let captured = CapturedRequest {
-        headers: request.headers().clone(),
-        uri: sent_uri(request.extensions(), request.uri().clone()),
-        body: Vec::new(),
-        peer_addr: request
-            .extensions()
+        headers: parts.headers.clone(),
+        uri: sent_uri(&parts.extensions, parts.uri.clone()),
+        body: form_body,
+        peer_addr: parts
+            .extensions
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|connect_info| connect_info.0),
     };
-    let method = Some(request.method().clone());
-    let (parts, body) = request.into_parts();
+    let method = Some(parts.method.clone());
     let added = state.added_evidence(&parts);
     let request = Request::from_parts(parts, body);
 
@@ -134,6 +152,38 @@ pub async fn fiftyone_middleware(
     apply_set_headers_to_response(&mut response, &set_headers);
 
     response
+}
+
+/// The largest form body the middleware reads for evidence, in bytes.
+const MAX_FORM_BYTES: usize = 64 * 1024;
+
+/// Whether the middleware reads the request's body for form fields: a POST
+/// whose `Content-Type` is `application/x-www-form-urlencoded`, with a
+/// `Content-Length` of at most [`MAX_FORM_BYTES`].
+///
+/// A body whose length isn't given, or is larger, is passed to the
+/// application unread, as it can't be given back once it has been partly read.
+/// Its fields are then not evidence.
+fn reads_form_body(parts: &axum::http::request::Parts) -> bool {
+    if parts.method != Method::POST {
+        return false;
+    }
+    let is_form = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| {
+            media_type
+                .trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        });
+    let length = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<usize>().ok());
+    is_form && length.is_some_and(|length| length <= MAX_FORM_BYTES)
 }
 
 /// Decide whether a request targets a client-side endpoint, matching both the
