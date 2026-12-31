@@ -68,8 +68,9 @@ use axum::extract::State;
 use axum::http::{header, HeaderName, HeaderValue, Method, Request};
 use axum::middleware::Next;
 use axum::response::Response;
+use axum::BoxError;
 use fiftyone_pipeline_web::{response_headers, WebEndpoint};
-use http_body::Frame;
+use http_body::{Frame, SizeHint};
 use http_body_util::BodyExt;
 
 use crate::handlers::{javascript_handler, json_handler};
@@ -220,7 +221,7 @@ async fn read_form_body(mut body: Body) -> (Vec<u8>, Body) {
                 }
             }
             Some(Err(error)) => {
-                then = Then::Error(error);
+                then = Then::Error(error.into_inner());
                 break;
             }
         }
@@ -240,8 +241,9 @@ async fn read_form_body(mut body: Body) -> (Vec<u8>, Body) {
 enum Then {
     /// Nothing: the body ended.
     End,
-    /// The error the body gave.
-    Error(axum::Error),
+    /// The error the body gave, as it was before axum wrapped it, so that an
+    /// application that looks for a particular error still finds it.
+    Error(BoxError),
     /// The rest of a body that was longer than it said.
     Rest(Body),
 }
@@ -254,12 +256,12 @@ struct Replay {
 
 impl http_body::Body for Replay {
     type Data = Bytes;
-    type Error = axum::Error;
+    type Error = BoxError;
 
     fn poll_frame(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let this = self.get_mut();
         if let Some(read) = this.read.take() {
             if !read.is_empty() {
@@ -268,12 +270,46 @@ impl http_body::Body for Replay {
         }
         match &mut this.then {
             Then::End => Poll::Ready(None),
-            Then::Rest(rest) => Pin::new(rest).poll_frame(cx),
+            Then::Rest(rest) => Pin::new(rest)
+                .poll_frame(cx)
+                .map(|frame| frame.map(|frame| frame.map_err(axum::Error::into_inner))),
             Then::Error(_) => match std::mem::replace(&mut this.then, Then::End) {
                 Then::Error(error) => Poll::Ready(Some(Err(error))),
                 _ => Poll::Ready(None),
             },
         }
+    }
+
+    /// The bytes still to give, then what the rest says of itself. A body
+    /// that ended in an error says nothing more.
+    fn size_hint(&self) -> SizeHint {
+        let read = self.read.as_ref().map_or(0, |read| read.len() as u64);
+        match &self.then {
+            Then::End => SizeHint::with_exact(read),
+            Then::Error(_) => {
+                let mut hint = SizeHint::new();
+                hint.set_lower(read);
+                hint
+            }
+            Then::Rest(rest) => {
+                let rest = rest.size_hint();
+                let mut hint = SizeHint::new();
+                hint.set_lower(read + rest.lower());
+                if let Some(upper) = rest.upper() {
+                    hint.set_upper(read + upper);
+                }
+                hint
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.read.as_ref().is_none_or(|read| read.is_empty())
+            && match &self.then {
+                Then::End => true,
+                Then::Error(_) => false,
+                Then::Rest(rest) => rest.is_end_stream(),
+            }
     }
 }
 

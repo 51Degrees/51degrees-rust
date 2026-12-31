@@ -151,6 +151,53 @@ async fn page_that_reads_no_body() -> &'static str {
     "answered"
 }
 
+/// A page that takes the body as a string, so axum chooses the answer when it
+/// can't be read.
+async fn page_that_takes_a_string(body: String) -> String {
+    body
+}
+
+/// A page that answers with the size its body says it has.
+async fn page_that_reports_the_size(body: Body) -> String {
+    let hint = http_body::Body::size_hint(&body);
+    format!("{} {:?}", hint.lower(), hint.upper())
+}
+
+/// A router whose one page is `page` at `/`, behind the middleware, with a
+/// usage sharing element that keeps its documents in `sink`.
+fn app_with<H, T>(page: H, sink: &Arc<Keep>) -> (Router, WebPipeline)
+where
+    H: axum::handler::Handler<T, ()>,
+    T: 'static,
+{
+    let share = Arc::new(ShareUsageElement::with_sink(
+        ShareUsageConfig::builder().build(),
+        Arc::clone(sink),
+    ));
+    let web = WebPipeline::build(
+        vec![share as Arc<dyn FlowElement>],
+        WebIntegrationOptions::default(),
+    )
+    .expect("web pipeline builds");
+    let app = register(
+        Router::new().route("/", post(page)),
+        FiftyOneState::from_web_pipeline(&web),
+    );
+    (app, web)
+}
+
+/// A form POST to `/` with `body`, saying it has `length` bytes.
+fn form_post(length: usize, body: Body) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", "localhost")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header("content-length", length.to_string())
+        .body(body)
+        .unwrap()
+}
+
 /// A POST of `body` to `uri` with the headers given. Gives the status, what
 /// the page answered and the one usage sharing document.
 async fn send_to(
@@ -398,4 +445,36 @@ async fn a_form_cut_short_still_reaches_a_page_that_reads_no_body() {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer, "answered");
+}
+
+#[tokio::test]
+async fn a_limit_on_the_body_outside_the_middleware_still_gives_413() {
+    // An outer limit of 10 bytes, as a layer around the application would set.
+    let limited = http_body_util::Limited::new(Body::from(FORM), 10);
+    let sink = Arc::new(Keep::default());
+    let (app, _web) = app_with(page_that_takes_a_string, &sink);
+
+    let response = app
+        .oneshot(form_post(FORM.len(), Body::new(limited)))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn the_page_is_told_the_size_of_the_body() {
+    let sink = Arc::new(Keep::default());
+    let (app, _web) = app_with(page_that_reports_the_size, &sink);
+
+    let response = app
+        .oneshot(form_post(FORM.len(), Body::from(FORM)))
+        .await
+        .unwrap();
+    let answer = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+
+    assert_eq!(
+        String::from_utf8(answer.to_vec()).unwrap(),
+        format!("{} Some({})", FORM.len(), FORM.len())
+    );
 }
