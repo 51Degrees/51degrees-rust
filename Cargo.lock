@@ -1066,6 +1066,7 @@ dependencies = [
  "fiftyone-pipeline-core",
  "fiftyone-pipeline-engines-fiftyone",
  "fiftyone-pipeline-web",
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-util",

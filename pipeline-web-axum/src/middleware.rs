@@ -32,10 +32,12 @@
 //! 2. **Processes the pipeline** for every other request (off the async runtime,
 //!    see [`crate::process`]), then stores the processed flow data in the request
 //!    extensions as a [`FiftyOneResult`] so a downstream handler can read it
-//!    through the extractor. The fields of an
-//!    `application/x-www-form-urlencoded` POST become evidence under `query.`,
-//!    as the web integration specification asks, and the application is given
-//!    the same body.
+//!    through the extractor. The body of an `application/x-www-form-urlencoded`
+//!    POST with a `Content-Length` of at most 64 KiB is read, and its fields
+//!    are added to the request under `query.`, as the web integration
+//!    specification asks. Those the pipeline accepts become evidence. The
+//!    application is given a body with the same bytes, and if the body
+//!    couldn't be read to its end, the same error after them.
 //! 3. **Calls the next layer** and, on the way back out, **applies the
 //!    set-headers output**: every response header the set-headers element asked
 //!    for is appended to the response (joined with the HTTP list separator when
@@ -58,12 +60,17 @@
 //! # let _ = build;
 //! ```
 
-use axum::body::{to_bytes, Body};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{header, HeaderName, HeaderValue, Method, Request, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, Method, Request};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use fiftyone_pipeline_web::{response_headers, WebEndpoint};
+use http_body::Frame;
+use http_body_util::BodyExt;
 
 use crate::handlers::{javascript_handler, json_handler};
 use crate::process::{process_then, sent_uri, CapturedRequest};
@@ -94,16 +101,7 @@ pub async fn fiftyone_middleware(
     // URI as sent make up the request line.
     let (parts, body) = request.into_parts();
     let (form_body, body) = if reads_form_body(&parts) {
-        match to_bytes(body, MAX_FORM_BYTES).await {
-            Ok(bytes) => (bytes.to_vec(), Body::from(bytes)),
-            Err(_) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    "the request's form body could not be read",
-                )
-                    .into_response()
-            }
-        }
+        read_form_body(body).await
     } else {
         (Vec::new(), body)
     };
@@ -158,14 +156,27 @@ pub async fn fiftyone_middleware(
 const MAX_FORM_BYTES: usize = 64 * 1024;
 
 /// Whether the middleware reads the request's body for form fields: a POST
-/// whose `Content-Type` is `application/x-www-form-urlencoded`, with a
-/// `Content-Length` of at most [`MAX_FORM_BYTES`].
+/// whose `Content-Type` is `application/x-www-form-urlencoded`, with no
+/// `Content-Encoding` other than `identity`, and with a `Content-Length` of
+/// at most [`MAX_FORM_BYTES`].
 ///
-/// A body whose length isn't given, or is larger, is passed to the
-/// application unread, as it can't be given back once it has been partly read.
-/// Its fields are then not evidence.
+/// Any other body is passed to the application unread, and its fields are
+/// not evidence. Requiring the length means a request is never held while a
+/// body of unknown size arrives.
 fn reads_form_body(parts: &axum::http::request::Parts) -> bool {
     if parts.method != Method::POST {
+        return false;
+    }
+    let encoded = parts
+        .headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .any(|value| {
+            value
+                .to_str()
+                .map_or(true, |value| !value.trim().eq_ignore_ascii_case("identity"))
+        });
+    if encoded {
         return false;
     }
     let is_form = parts
@@ -184,6 +195,86 @@ fn reads_form_body(parts: &axum::http::request::Parts) -> bool {
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.trim().parse::<usize>().ok());
     is_form && length.is_some_and(|length| length <= MAX_FORM_BYTES)
+}
+
+/// Reads a form body to its end, or to the first error, and gives the bytes
+/// read with a body for the application. That body gives the same bytes, then
+/// the error if there was one, so the application sees what it would have
+/// seen had the body not been read here. The fields are given only when the
+/// whole body was read.
+async fn read_form_body(mut body: Body) -> (Vec<u8>, Body) {
+    let mut read = Vec::new();
+    let mut then = Then::End;
+    loop {
+        match body.frame().await {
+            None => break,
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    read.extend_from_slice(data);
+                }
+                if read.len() > MAX_FORM_BYTES {
+                    // Longer than it said. The rest goes to the application
+                    // unread, and the fields aren't evidence.
+                    then = Then::Rest(body);
+                    break;
+                }
+            }
+            Some(Err(error)) => {
+                then = Then::Error(error);
+                break;
+            }
+        }
+    }
+    let fields = match then {
+        Then::End => read.clone(),
+        _ => Vec::new(),
+    };
+    let replay = Replay {
+        read: Some(Bytes::from(read)),
+        then,
+    };
+    (fields, Body::new(replay))
+}
+
+/// What a [`Replay`] gives after the bytes it read.
+enum Then {
+    /// Nothing: the body ended.
+    End,
+    /// The error the body gave.
+    Error(axum::Error),
+    /// The rest of a body that was longer than it said.
+    Rest(Body),
+}
+
+/// A body that gives the bytes the middleware read, then what came after them.
+struct Replay {
+    read: Option<Bytes>,
+    then: Then,
+}
+
+impl http_body::Body for Replay {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let this = self.get_mut();
+        if let Some(read) = this.read.take() {
+            if !read.is_empty() {
+                return Poll::Ready(Some(Ok(Frame::data(read))));
+            }
+        }
+        match &mut this.then {
+            Then::End => Poll::Ready(None),
+            Then::Rest(rest) => Pin::new(rest).poll_frame(cx),
+            Then::Error(_) => match std::mem::replace(&mut this.then, Then::End) {
+                Then::Error(error) => Poll::Ready(Some(Err(error))),
+                _ => Poll::Ready(None),
+            },
+        }
+    }
 }
 
 /// Decide whether a request targets a client-side endpoint, matching both the

@@ -22,6 +22,10 @@ tower.workspace = true
 # Only the runtime is needed at build time. spawn_blocking lives in the default
 # feature set, so no extra features are required for the library itself.
 tokio = { workspace = true, features = ["rt"] }
+# The page middleware reads a form body one frame at a time, and gives the
+# application a body that repeats what it read. axum already depends on both.
+http-body = "1"
+http-body-util = "0.1"
 
 [dev-dependencies]
 # The integration test drives the router in process, so it needs a real
