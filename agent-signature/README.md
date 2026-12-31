@@ -160,15 +160,19 @@ keys. This is deliberate, and not a fault. A request with more than one
 signature waits for one wait budget in all, across every key directory and
 registry card it needs, and a registry card is waited for last. The
 directories are held in a bounded cache for a day, a failed fetch is
-remembered for five minutes, and no more than 64 fetches run at once for one
-element. `ReqwestClient` looks each host name up on a thread of its own, which
-can outlast its fetch, and no more than 256 lookups run at once for one
-client. A key directory fetch refused at either limit reports
-DirectoryUnavailable and isn't remembered, so the next request from that agent
-tries again. A client of your own that calls `ReqwestClient` cannot pass on that
-a lookup was refused at the limit, so that failure is remembered as any other
-is. A fetch connects only to an address that the IANA IPv4 and IPv6
-Special-Purpose Address Registries don't mark as not globally reachable (RFC
+remembered for five minutes, and no more than 256 fetches run at once for one
+element. That many can start together, and after that 128 can start in a second.
+You can set both numbers. The places are shared between sites, going by the end
+of the host name, such as `example.com`. When every place is taken, a new fetch
+takes the place of the oldest one from the site that has the most. If no site
+has more than its share, it takes the oldest one of all. A fetch that doesn't
+start, or loses its place, reports DirectoryUnavailable and isn't remembered, so
+the next request from that agent tries again. `ReqwestClient` has the system look
+up no more than 256 host names at once. It can also ask the DNS servers in
+`/etc/resolv.conf` itself, and that doesn't read the hosts file. A client of your
+own that calls `ReqwestClient` cannot pass on that a lookup could not start, so
+that failure is remembered as any other is. A fetch connects only to an address
+that the IANA IPv4 and IPv6 Special-Purpose Address Registries don't mark as not globally reachable (RFC
 6890 sections 2.2.2 and 2.2.3, with globally reachable as RFC 8190 section 2.1
 defines it), and never to a multicast or IPv6 site-local (RFC 3879) address. An
 IPv6 address that carries an IPv4 address is held to the same rule for the IPv4
@@ -183,9 +187,8 @@ none did. Where the request's own connection can't be made, the addresses after
 that one are tried in the same way. That connection has all the time that is
 left and not a share, so where the address gives it no answer, the fetch ends at
 its timeout and no other address is tried. All of it is within the one fetch
-timeout. The request is sent by a reqwest client that sends one at a time and
-has a thread of its own. It is taken once the address is chosen, is built when
-none is idle, and is kept for later fetches, so there are at most as many as
+timeout. The request is sent by a reqwest client that sends one at a time. It is
+taken once the address is chosen, is built when none is idle, and is kept for later fetches, so there are at most as many as
 requests that were being sent at once. A client supplied with `set_http_client`
 resolves names itself, so it must apply the same rule when it connects, or send
 the fetches through a proxy that does. A document that arrives from any address
@@ -245,6 +248,8 @@ affected.
 | `set_allow_legacy_signature_agent` | On |
 | `set_allow_inline_directory` | Off |
 | `set_max_response_bytes` | 262,144 bytes |
+| `set_maximum_fetches` | 256 at once |
+| `set_maximum_fetches_per_second` | 128 |
 | `set_reachability_check_url` | None |
 
 ## License

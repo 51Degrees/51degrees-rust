@@ -124,6 +124,9 @@ impl CloudHttpClient for Cloud {
     }
 }
 
+/// How many fetches a site runs at once.
+const PLACES: usize = 4;
+
 type Answer = Box<dyn Fn(&str) -> std::result::Result<HttpResponse, String> + Send + Sync>;
 
 /// Answers each address with `answer` once it is released, and keeps the
@@ -247,6 +250,8 @@ impl Site {
                 // So a request after a failed fetch tries it again.
                 .set_negative_cache_lifetime(Duration::ZERO)
                 .set_allow_inline_directory(true)
+                .set_maximum_fetches(PLACES)
+                .set_maximum_fetches_per_second(MOST_FETCHES)
                 .build()
                 .unwrap(),
         );
@@ -514,17 +519,24 @@ fn entries_about_a_running_fetch_are_without_the_values_of_the_request() {
             site.request(&slow, "k");
             assert_logged(&site, &format!("{level} The key directory at"), 1);
         }
-        for i in 1..MAXIMUM_FETCHES_RUNNING {
+        // The client has at most twice as many as may run.
+        let held = 2 * PLACES;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut i = 0;
+        while site.agent.asked.lock().unwrap().len() < held {
+            assert!(Instant::now() < deadline, "the fetches never started");
             site.request(&format!("\"https://a{i}.test\""), "k");
+            i += 1;
+            std::thread::sleep(Duration::from_millis(5));
         }
         LOGGED.lock().unwrap().clear();
         let refused = format!("\"https://refused.test/?{}\";type=jwks_uri", site.values);
         site.request(&refused, "k");
-        assert_logged(&site, "fetches are already running", 1);
+        assert_logged(&site, "too many fetches have started", 1);
 
         site.agent.released.store(true, Ordering::SeqCst);
-        let ended = logged("could not be read", MAXIMUM_FETCHES_RUNNING);
-        assert_eq!(ended.len(), MAXIMUM_FETCHES_RUNNING);
+        let ended = logged("could not be read", held);
+        assert_eq!(ended.len(), held);
         assert_logged(&site, "at 'https://agent.test/keys?", 1);
     }
 }

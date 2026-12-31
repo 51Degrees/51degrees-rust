@@ -273,24 +273,33 @@ pub const DEFAULT_TRUST_FORWARDED_EVIDENCE: bool = false;
 /// sent the request, so the size has to be held down.
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
-/// The most key directory fetches one element runs at once. Each fetch runs
-/// on a thread of its own and the sender of a request chooses the address,
-/// so without a bound a stream of requests naming new addresses that never
-/// answer would hold a thread each for the whole fetch timeout. A fetch that
-/// cannot start because the bound is reached reports DirectoryUnavailable,
-/// and a later request for that directory tries again.
-pub const MAXIMUM_FETCHES_RUNNING: usize = 64;
+/// The default for the most key directory and agent card fetches one element
+/// runs at once, each on a thread of its own. Once this many are running, a new
+/// one takes the place of an older one or doesn't start. A request whose fetch
+/// doesn't start, or is ended, reports DirectoryUnavailable, and a later request
+/// for that directory tries again.
+pub const DEFAULT_MAXIMUM_FETCHES: usize = 256;
 
-/// The most host name lookups one built-in client runs at once. Each lookup
-/// runs on a thread of its own, which the system's resolver can hold for
-/// longer than the fetch timeout, so the bound on fetches doesn't bound it.
-/// This is four times that bound, which leaves room for lookups that outlast
-/// their fetch. A fetch whose lookup cannot start because the bound is
-/// reached reports DirectoryUnavailable, and a later request for that
-/// directory tries again. A registry of agent cards, or a card one lists, is
+/// The default for the most key directory and agent card fetches one element
+/// starts in a second. As many as may run at once may start together before
+/// this applies.
+pub const DEFAULT_MAXIMUM_FETCHES_PER_SECOND: usize = 128;
+
+/// The most that either setting for the number of fetches may be.
+pub const MOST_FETCHES: usize = 10_000;
+
+/// The most key directory fetches an element runs at once unless it is set,
+/// which is [`DEFAULT_MAXIMUM_FETCHES`].
+pub const MAXIMUM_FETCHES_RUNNING: usize = DEFAULT_MAXIMUM_FETCHES;
+
+/// The most host names one built-in client has the system's resolver look up at
+/// once. Each lookup runs on a thread of its own. Past this many, the client
+/// asks the DNS servers in `/etc/resolv.conf` itself, which reads no hosts file.
+/// Where there are none, the fetch reports DirectoryUnavailable, and a later
+/// request for that directory tries again. A registry of agent cards, or a card one lists, is
 /// tried again when the registry is next read. The built-in client has a bound
 /// of its own for them.
-pub const MAXIMUM_LOOKUPS_RUNNING: usize = 4 * MAXIMUM_FETCHES_RUNNING;
+pub const MAXIMUM_LOOKUPS_RUNNING: usize = 256;
 
 /// The longest period any of the builder's period settings may be given.
 pub const MAXIMUM_PERIOD: Duration = Duration::from_secs(365 * 24 * 60 * 60);

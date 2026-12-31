@@ -562,12 +562,15 @@ const SLACK: Duration = Duration::from_secs(2);
 
 #[test]
 fn no_more_key_directory_fetches_run_at_once_than_the_limit() {
+    const PLACES: usize = 8;
     let client = Arc::new(HoldingClient::default());
     let pipeline = pipeline_with(client.clone(), |builder| {
-        builder.set_wait_budget(WAIT_BUDGET)
+        builder
+            .set_wait_budget(WAIT_BUDGET)
+            .set_maximum_fetches(PLACES)
+            .set_maximum_fetches_per_second(MOST_FETCHES)
     });
-    let beyond = 10;
-    let agents = MAXIMUM_FETCHES_RUNNING + beyond;
+    let agents = 3 * PLACES;
     let signed_by = |index: usize| {
         Signer {
             agent: Some(format!("https://agent-{index}.test")),
@@ -587,20 +590,18 @@ fn no_more_key_directory_fetches_run_at_once_than_the_limit() {
         );
         *reasons.entry(reason).or_default() += 1;
     }
-    // Every fetch is held, so the first ones started wait out the budget and
-    // the rest are refused at once.
+    // The first ones wait out the budget, and a later one may take the place of
+    // one of them. The client has at most twice as many as may run.
+    let count = |reason: &str| reasons.get(reason).copied().unwrap_or_default();
+    let pending = count(REASON_DIRECTORY_PENDING);
     assert_eq!(
-        reasons.get(REASON_DIRECTORY_PENDING),
-        Some(&MAXIMUM_FETCHES_RUNNING),
+        pending + count(REASON_DIRECTORY_UNAVAILABLE),
+        agents,
         "{reasons:?}"
     );
-    assert_eq!(
-        reasons.get(REASON_DIRECTORY_UNAVAILABLE),
-        Some(&beyond),
-        "{reasons:?}"
-    );
-    assert_eq!(client.calls(), MAXIMUM_FETCHES_RUNNING);
-    assert!(client.most() <= MAXIMUM_FETCHES_RUNNING);
+    assert!((PLACES..=2 * PLACES).contains(&pending), "{reasons:?}");
+    assert_eq!(client.calls(), pending);
+    assert_eq!(client.most(), pending);
 
     // Once the fetches finish, an agent that was refused gets a fetch of its
     // own on a later request.

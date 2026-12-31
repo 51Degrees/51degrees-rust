@@ -128,6 +128,8 @@ fn assert_defaults(element: &AgentSignatureElement) {
     assert_eq!(element.reachability_check_url(), None);
     assert!(!element.allow_inline_directory());
     assert_eq!(element.max_response_bytes(), 262_144);
+    assert_eq!(element.maximum_fetches(), 256);
+    assert_eq!(element.maximum_fetches_per_second(), 128);
     assert!(element.registries().is_empty());
 }
 
@@ -168,6 +170,8 @@ fn every_setting_is_read_as_dotnet_reads_it() {
         ("AllowLegacySignatureAgent", "false"),
         ("AllowInlineDirectory", "True"),
         ("MaxResponseBytes", "1000"),
+        ("MaximumFetches", "300"),
+        ("MaximumFetchesPerSecond", "200"),
     ]));
     assert_eq!(element.cache_size(), 5);
     assert_eq!(element.cache_lifetime(), Duration::from_secs(2 * 60 * 60));
@@ -183,6 +187,8 @@ fn every_setting_is_read_as_dotnet_reads_it() {
     assert!(!element.allow_legacy_signature_agent());
     assert!(element.allow_inline_directory());
     assert_eq!(element.max_response_bytes(), 1000);
+    assert_eq!(element.maximum_fetches(), 300);
+    assert_eq!(element.maximum_fetches_per_second(), 200);
 }
 
 #[test]
@@ -258,6 +264,35 @@ fn a_count_below_one_is_refused_with_dotnets_message() {
         element(with(&[("MaxResponseBytes", "2147483647")])).max_response_bytes(),
         2_147_483_647
     );
+}
+
+#[test]
+fn a_number_of_fetches_is_from_1_to_10000() {
+    let range = "The number of fetches must be from 1 to 10000.";
+    for setting in ["MaximumFetches", "MaximumFetchesPerSecond"] {
+        for value in ["0", "-1", "10001"] {
+            assert_eq!(
+                message(with(&[(setting, value)])),
+                failed(&format!(
+                    "{range} (Parameter 'maximum')\nActual value was {value}."
+                )),
+                "{setting} {value}"
+            );
+        }
+        for value in ["1", "10000"] {
+            assert!(with(&[(setting, value)]).is_ok(), "{setting} {value}");
+        }
+    }
+    for builder in [
+        AgentSignatureElement::builder().set_maximum_fetches(0),
+        AgentSignatureElement::builder().set_maximum_fetches_per_second(10_001),
+    ] {
+        let refused = builder
+            .build()
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        assert!(refused.is_err_and(|error| error.contains(range)));
+    }
 }
 
 #[test]
@@ -454,6 +489,8 @@ fn an_unknown_setting_lists_dotnets_settings() {
         "SetAllowLegacySignatureAgent (Boolean)",
         "SetAllowInlineDirectory (Boolean)",
         "SetMaxResponseBytes (Int32)",
+        "SetMaximumFetches (Int32)",
+        "SetMaximumFetchesPerSecond (Int32)",
     ]
     .iter()
     .map(|s| format!("{s}\n"))

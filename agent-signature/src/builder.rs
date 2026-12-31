@@ -30,20 +30,25 @@ use fiftyone_pipeline_core::{Error, Result};
 
 use crate::constants::{
     DEFAULT_ALLOW_INLINE_DIRECTORY, DEFAULT_ALLOW_LEGACY_SIGNATURE_AGENT, DEFAULT_CACHE_LIFETIME,
-    DEFAULT_CACHE_SIZE, DEFAULT_CLOCK_SKEW, DEFAULT_FETCH_TIMEOUT, DEFAULT_MAX_LIFETIME,
-    DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_NEGATIVE_CACHE_LIFETIME, DEFAULT_TRUST_FORWARDED_EVIDENCE,
-    DEFAULT_WAIT_BUDGET, MAXIMUM_PERIOD,
+    DEFAULT_CACHE_SIZE, DEFAULT_CLOCK_SKEW, DEFAULT_FETCH_TIMEOUT, DEFAULT_MAXIMUM_FETCHES,
+    DEFAULT_MAXIMUM_FETCHES_PER_SECOND, DEFAULT_MAX_LIFETIME, DEFAULT_MAX_RESPONSE_BYTES,
+    DEFAULT_NEGATIVE_CACHE_LIFETIME, DEFAULT_TRUST_FORWARDED_EVIDENCE, DEFAULT_WAIT_BUDGET,
+    MAXIMUM_PERIOD, MOST_FETCHES,
 };
 use crate::element::AgentSignatureElement;
 use crate::fetcher::{is_https_without_user_info, Fetcher};
 use crate::http::HttpClient;
 use crate::scheme::{HTTP, HTTPS};
+use crate::sites::FetchLimits;
 use crate::{Clock, Timer};
 
 /// What a build with no client and no built-in one says, for a caller of
 /// the builder in code.
 const NO_CLIENT: &str = "The agent signature element needs an HTTP client. Turn on the \
                          reqwest-client feature or supply one with set_http_client.";
+
+/// What a build with a number of fetches out of range says.
+pub(crate) const FETCHES_OUT_OF_RANGE: &str = "The number of fetches must be from 1 to 10000.";
 
 /// The settings an element runs with, once the builder has checked them.
 pub(crate) struct Settings {
@@ -62,6 +67,7 @@ pub(crate) struct Settings {
     pub(crate) fixed_scheme: Option<&'static str>,
     pub(crate) registries: Vec<String>,
     pub(crate) reachability_check_url: Option<String>,
+    pub(crate) fetch_limits: FetchLimits,
 }
 
 /// Builds an [`AgentSignatureElement`].
@@ -89,6 +95,8 @@ pub struct AgentSignatureElementBuilder {
     trust_forwarded_evidence: bool,
     fixed_scheme: Option<String>,
     max_response_bytes: usize,
+    maximum_fetches: usize,
+    maximum_fetches_per_second: usize,
     registries: Vec<String>,
     reachability_check_url: Option<String>,
     clock: Clock,
@@ -112,6 +120,8 @@ impl Default for AgentSignatureElementBuilder {
             trust_forwarded_evidence: DEFAULT_TRUST_FORWARDED_EVIDENCE,
             fixed_scheme: None,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            maximum_fetches: DEFAULT_MAXIMUM_FETCHES,
+            maximum_fetches_per_second: DEFAULT_MAXIMUM_FETCHES_PER_SECOND,
             registries: Vec::new(),
             reachability_check_url: None,
             clock: Arc::new(Utc::now),
@@ -278,6 +288,28 @@ impl AgentSignatureElementBuilder {
         self
     }
 
+    /// The most key directory and agent card fetches that run at once. Default
+    /// 256. Must be from 1 to 10,000. Each takes a thread and a connection
+    /// while it runs. Once this many are running, a new one takes the place of
+    /// an older one or doesn't start. A request whose fetch doesn't start, or
+    /// is ended, reports Unverified, and a later request for the same agent
+    /// tries again. An agent whose key directory is held needs no fetch. An HTTP
+    /// client of your own can have up to twice as many requests at once.
+    pub fn set_maximum_fetches(mut self, maximum: usize) -> Self {
+        self.maximum_fetches = maximum;
+        self
+    }
+
+    /// The most key directory and agent card fetches that start in a second.
+    /// Default 128. Must be from 1 to 10,000. As many as
+    /// [`AgentSignatureElementBuilder::set_maximum_fetches`] allows may start
+    /// together before this applies. A request whose fetch doesn't start
+    /// reports Unverified, and a later request for the same agent tries again.
+    pub fn set_maximum_fetches_per_second(mut self, maximum: usize) -> Self {
+        self.maximum_fetches_per_second = maximum;
+        self
+    }
+
     /// The system's clock, so the tests can move it.
     #[cfg(test)]
     pub(crate) fn set_clock(
@@ -328,6 +360,11 @@ impl AgentSignatureElementBuilder {
             return Err(Error::configuration(
                 "The response limit must allow at least one byte to be read.",
             ));
+        }
+        for maximum in [self.maximum_fetches, self.maximum_fetches_per_second] {
+            if !(1..=MOST_FETCHES).contains(&maximum) {
+                return Err(Error::configuration(FETCHES_OUT_OF_RANGE));
+            }
         }
         let fixed_scheme = match self.fixed_scheme.as_deref() {
             None => None,
@@ -383,6 +420,10 @@ impl AgentSignatureElementBuilder {
             fixed_scheme,
             registries: self.registries,
             reachability_check_url: self.reachability_check_url,
+            fetch_limits: FetchLimits {
+                running: self.maximum_fetches,
+                per_second: self.maximum_fetches_per_second,
+            },
         };
         Ok(AgentSignatureElement::new(
             settings,
