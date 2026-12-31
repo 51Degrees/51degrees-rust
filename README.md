@@ -1,6 +1,6 @@
 # 51Degrees Device Detection and IP Intelligence for Rust
 
-<img src=".github/images/logo.png" alt="51Degrees" title="Data rewards the curious" width="160">
+<img src="https://raw.githubusercontent.com/51Degrees/51degrees-rust/main/.github/images/logo.png" alt="51Degrees" title="Data rewards the curious" width="160">
 
 Our User-Agent parser for Rust supports Device Detection, browser detection, mobile detection, and crawler detection on-premise or in the cloud. IP Intelligence adds IP geolocation, including IP to country data.
 
