@@ -1672,10 +1672,15 @@ mod tests {
 
     /// Over HTTPS, a request to an address chosen from several checks the
     /// certificate against the name in the URL, and sends that name to TLS and
-    /// in the Host header.
+    /// in the Host header. The system refuses a certificate that it doesn't trust.
     #[test]
     fn a_chosen_address_is_fetched_over_https_by_the_name_in_the_url() {
-        for (certificate_name, answers) in [("agent.example", true), ("other.example", false)] {
+        for (certificate_name, trusted) in [
+            ("agent.example", true),
+            ("other.example", true),
+            ("agent.example", false),
+        ] {
+            let answers = trusted && certificate_name == "agent.example";
             let (key, certificate) = certificate_for(certificate_name);
             let config = rustls::ServerConfig::builder_with_provider(Arc::new(
                 rustls::crypto::aws_lc_rs::default_provider(),
@@ -1712,7 +1717,8 @@ mod tests {
                 Some((tls.server_name()?.to_owned(), host?.to_owned()))
             });
 
-            for_tests::TRUSTED.set(Some(reqwest::Certificate::from_der(&certificate).unwrap()));
+            for_tests::TRUSTED
+                .set(trusted.then(|| reqwest::Certificate::from_der(&certificate).unwrap()));
             let (client, made) = client_of(&["::1", "127.0.0.1", "::1"], taken);
             let url = format!("https://agent.example:{port}/keys");
             let answer = status(&client, &url, Duration::from_secs(60));
