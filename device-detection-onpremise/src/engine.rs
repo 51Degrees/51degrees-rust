@@ -347,6 +347,9 @@ struct LoadedDataSet {
     /// Each data file property's place among the data file's properties and
     /// its number of values, by name.
     file_properties: HashMap<String, FilePropertyPlace>,
+    /// The property metadata of this data set, which every data made from it
+    /// holds.
+    properties: Arc<[PropertyMetaData]>,
     /// Why a property is missing, from the metadata of this data set, added to
     /// every device data a detection writes.
     missing: Arc<MissingPropertySource>,
@@ -381,7 +384,7 @@ struct EngineMetadata {
 /// which [`Retained`] keeps for the engine's life.
 #[derive(PartialEq)]
 struct LentMetadata {
-    properties: Vec<PropertyMetaData>,
+    properties: Arc<[PropertyMetaData]>,
     aspect_properties: Vec<AspectPropertyMetaData>,
     tier: String,
 }
@@ -459,6 +462,7 @@ fn describe(
             manager,
             readable,
             file_properties: file_property_places,
+            properties: Arc::clone(&lent.properties),
             missing,
             fiftyone_properties: fiftyone_properties.into(),
             components: components.into(),
@@ -832,15 +836,22 @@ impl DeviceDetectionOnPremiseEngine {
     /// nothing reads it.
     fn swap_in(&self, copy: Option<OperationalCopy>, manager: Arc<Manager>) -> Result<()> {
         let evidence_keys = manager.evidence_keys();
-        let (mut loaded, metadata) = match describe(None, manager, &self.tier_override, &self.names)
-        {
-            Ok(described) => described,
-            Err(error) => {
-                self.keep_copy(copy);
-                return Err(error);
-            }
-        };
+        let (mut loaded, mut metadata) =
+            match describe(None, manager, &self.tier_override, &self.names) {
+                Ok(described) => described,
+                Err(error) => {
+                    self.keep_copy(copy);
+                    return Err(error);
+                }
+            };
         loaded._copy = copy;
+        // Equal lists share one allocation, so the data made from either data
+        // set holds the list the engine gives.
+        let current = &self.metadata.current().properties;
+        if metadata.properties == *current {
+            metadata.properties = Arc::clone(current);
+            loaded.properties = Arc::clone(current);
+        }
         if let Some(file) = self.data_files.first() {
             record_dates(&loaded.manager, file);
         }
@@ -860,6 +871,7 @@ impl DeviceDetectionOnPremiseEngine {
             manager: Arc::clone(&current.manager),
             readable: Arc::clone(&current.readable),
             file_properties: current.file_properties.clone(),
+            properties: Arc::clone(&current.properties),
             missing: Arc::clone(&current.missing),
             fiftyone_properties: Arc::clone(&current.fiftyone_properties),
             components: Arc::clone(&current.components),
@@ -1173,9 +1185,9 @@ struct DetectionReader {
 /// requested, giving the reason a property its data set lacks is missing.
 fn device_data(reader: DetectionReader) -> DeviceDataBase {
     let mut device = DeviceDataBase::new();
-    device
-        .base_mut()
-        .add_missing_property_source(Arc::clone(&reader.loaded.missing));
+    let base = device.base_mut();
+    base.add_missing_property_source(Arc::clone(&reader.loaded.missing));
+    base.set_source_properties(Arc::clone(&reader.loaded.properties));
     device.with_reader(reader)
 }
 

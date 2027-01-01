@@ -1275,6 +1275,10 @@ impl ElementData for IpIntelligenceDataBase {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+
+    fn source_properties(&self) -> Option<&[PropertyMetaData]> {
+        self.base.source_properties()
+    }
 }
 
 impl AspectData for IpIntelligenceDataBase {

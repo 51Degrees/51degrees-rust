@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::panic::RefUnwindSafe;
 
 use fiftyone_pipeline_core::{
-    ElementData, FlowData, NoValueError, Pipeline, PropertyMetaData, PropertyValue,
+    ElementData, FlowData, FlowElement, NoValueError, PropertyMetaData, PropertyValue,
     PropertyValueType,
 };
 
@@ -61,15 +61,15 @@ impl PipelineConfig {
     }
 
     /// Read the available property metadata of every element whose data the
-    /// output can hold.
-    pub(crate) fn from_pipeline(pipeline: &Pipeline, element: &JsonBuilderElement) -> Self {
+    /// output of `data` can hold.
+    pub(crate) fn from_flow_data(data: &FlowData, element: &JsonBuilderElement) -> Self {
         let mut config = PipelineConfig::default();
-        for flow_element in pipeline.flow_elements() {
+        for flow_element in data.pipeline().flow_elements() {
             let element_key = flow_element.data_key().to_lowercase();
             if element.is_element_excluded(&element_key) {
                 continue;
             }
-            for property in flow_element.properties().iter().filter(|p| p.available) {
+            for property in listed_properties(data, &**flow_element) {
                 config.record_property(&element_key, property);
             }
         }
@@ -116,6 +116,28 @@ impl PipelineConfig {
             !evidence.is_empty()
         });
     }
+}
+
+/// The available properties of `flow_element` that the output of `data` can
+/// hold. Those its data was made from come first, where the data holds them
+/// (see [`ElementData::source_properties`]), and then those it has now, so a
+/// property in both lists is given twice. The element's own are always given,
+/// because several elements can share the data.
+pub(crate) fn listed_properties<'a>(
+    data: &'a FlowData,
+    flow_element: &'a dyn FlowElement,
+) -> impl Iterator<Item = &'a PropertyMetaData> {
+    let current = flow_element.properties();
+    let source = data
+        .get_str(flow_element.data_key())
+        .and_then(ElementData::source_properties)
+        // The same list need not be read twice.
+        .filter(|source| !std::ptr::eq(*source, current))
+        .unwrap_or_default();
+    source
+        .iter()
+        .chain(current)
+        .filter(|property| property.available)
 }
 
 /// What every step is given: the element, the flow data being written and

@@ -171,7 +171,7 @@ pub struct IpIntelligenceOnPremiseEngine {
 /// reference, which [`Retained`] keeps for the engine's life.
 #[derive(PartialEq)]
 struct LentMetadata {
-    properties: Vec<PropertyMetaData>,
+    properties: Arc<[PropertyMetaData]>,
     aspect_properties: Vec<AspectPropertyMetaData>,
     tier: String,
     /// The names of the properties a lookup reads, in the data file's order.
@@ -264,6 +264,7 @@ fn describe(
             manager,
             readable,
             file_properties: file_property_places,
+            properties: Arc::clone(&lent.properties),
             missing,
             fiftyone_properties: fiftyone_properties.into(),
             components: components.into(),
@@ -552,8 +553,9 @@ impl IpIntelligenceOnPremiseEngine {
         let mut results = loaded.manager.create_results()?;
         let client_ip = results.process_client_ip_evidence(data.evidence())?;
         let mut ip = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME).with_values_as_strings();
-        ip.base_mut()
-            .add_missing_property_source(Arc::clone(&loaded.missing));
+        let base = ip.base_mut();
+        base.add_missing_property_source(Arc::clone(&loaded.missing));
+        base.set_source_properties(Arc::clone(&loaded.properties));
         Ok(ip.with_reader(LookupReader {
             results,
             client_ip,
@@ -625,15 +627,22 @@ impl IpIntelligenceOnPremiseEngine {
     /// nothing reads it.
     fn swap_in(&self, copy: Option<OperationalCopy>, manager: Arc<Manager>) -> Result<()> {
         let evidence_keys = DataFileEvidenceKeys::whitelist(&manager);
-        let (mut loaded, metadata) = match describe(None, manager, &self.tier_override, &self.names)
-        {
-            Ok(described) => described,
-            Err(error) => {
-                self.keep_copy(copy);
-                return Err(error);
-            }
-        };
+        let (mut loaded, mut metadata) =
+            match describe(None, manager, &self.tier_override, &self.names) {
+                Ok(described) => described,
+                Err(error) => {
+                    self.keep_copy(copy);
+                    return Err(error);
+                }
+            };
         loaded._copy = copy;
+        // Equal lists share one allocation, so the data made from either data
+        // set holds the list the engine gives.
+        let current = &self.metadata.current().properties;
+        if metadata.properties == *current {
+            metadata.properties = Arc::clone(current);
+            loaded.properties = Arc::clone(current);
+        }
         let loaded = Arc::new(loaded);
         self.loaded.store(Arc::clone(&loaded));
         self.evidence_key_filter.keys.store(Arc::new(evidence_keys));
@@ -656,6 +665,7 @@ impl IpIntelligenceOnPremiseEngine {
             manager: Arc::clone(&current.manager),
             readable: Arc::clone(&current.readable),
             file_properties: current.file_properties.clone(),
+            properties: Arc::clone(&current.properties),
             missing: Arc::clone(&current.missing),
             fiftyone_properties: Arc::clone(&current.fiftyone_properties),
             components: Arc::clone(&current.components),
@@ -853,6 +863,9 @@ struct LoadedDataSet {
     /// Each data file property's place among the data file's properties and
     /// its number of values, by name.
     file_properties: HashMap<String, FilePropertyPlace>,
+    /// The property metadata of this data set, which every data made from it
+    /// holds.
+    properties: Arc<[PropertyMetaData]>,
     /// Why a property is missing, from the metadata of this data set, added to
     /// every result a lookup writes.
     missing: Arc<MissingPropertySource>,

@@ -161,6 +161,35 @@ fn detect(
         .clone()
 }
 
+/// Device data holds the engine's own property list, before and after a
+/// refresh from the same file, so the JSON builder reads one list.
+#[test]
+fn device_data_holds_the_property_list_of_the_engine() {
+    let Some(engine) = build_engine() else {
+        eprintln!("no Lite Hash data file found; skipping the property list test");
+        return;
+    };
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::clone(&engine) as Arc<dyn FlowElement>)
+        .build()
+        .expect("pipeline builds");
+    for _ in 0..2 {
+        let mut data = pipeline.create_flow_data_with(
+            Evidence::builder()
+                .add("header.user-agent", MOBILE_USER_AGENT)
+                .build(),
+        );
+        data.process().expect("processing succeeds");
+        let held = data.get(DEVICE_DATA_KEY).unwrap().source_properties();
+        assert!(!engine.properties().is_empty());
+        assert!(std::ptr::eq(
+            held.expect("the data holds a list"),
+            engine.properties()
+        ));
+        engine.refresh(None).expect("the same file loads");
+    }
+}
+
 #[test]
 fn detects_a_desktop_user_agent() {
     let Some(engine) = build_engine() else {
