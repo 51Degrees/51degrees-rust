@@ -32,7 +32,12 @@
 //! 2. **Processes the pipeline** for every other request (off the async runtime,
 //!    see [`crate::process`]), then stores the processed flow data in the request
 //!    extensions as a [`FiftyOneResult`] so a downstream handler can read it
-//!    through the extractor.
+//!    through the extractor. The body of an `application/x-www-form-urlencoded`
+//!    POST with a `Content-Length` of at most 64 KiB is read, and its fields
+//!    are added to the request under `query.`, as the web integration
+//!    specification asks. Those the pipeline accepts become evidence. The
+//!    application is given a body with the same bytes, and if the body
+//!    couldn't be read to its end, the same error after them.
 //! 3. **Calls the next layer** and, on the way back out, **applies the
 //!    set-headers output**: every response header the set-headers element asked
 //!    for is appended to the response (joined with the HTTP list separator when
@@ -55,12 +60,18 @@
 //! # let _ = build;
 //! ```
 
-use axum::body::Body;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{HeaderName, HeaderValue, Method, Request};
+use axum::http::{header, HeaderName, HeaderValue, Method, Request};
 use axum::middleware::Next;
 use axum::response::Response;
+use axum::BoxError;
 use fiftyone_pipeline_web::{response_headers, WebEndpoint};
+use http_body::{Frame, SizeHint};
+use http_body_util::BodyExt;
 
 use crate::handlers::{javascript_handler, json_handler};
 use crate::process::{process_then, sent_uri, CapturedRequest};
@@ -85,20 +96,26 @@ pub async fn fiftyone_middleware(
         };
     }
 
-    // 2. Process the pipeline for every other request. A non-endpoint request
-    // has no relevant body, so the form body is empty. The method and the URI
-    // as sent make up the request line.
+    // 2. Process the pipeline for every other request. The fields of a form
+    // POST are evidence, so its body is read here and given to the
+    // application again. Any other body is left unread. The method and the
+    // URI as sent make up the request line.
+    let (parts, body) = request.into_parts();
+    let (form_body, body) = if reads_form_body(&parts) {
+        read_form_body(body).await
+    } else {
+        (Vec::new(), body)
+    };
     let captured = CapturedRequest {
-        headers: request.headers().clone(),
-        uri: sent_uri(request.extensions(), request.uri().clone()),
-        body: Vec::new(),
-        peer_addr: request
-            .extensions()
+        headers: parts.headers.clone(),
+        uri: sent_uri(&parts.extensions, parts.uri.clone()),
+        body: form_body,
+        peer_addr: parts
+            .extensions
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|connect_info| connect_info.0),
     };
-    let method = Some(request.method().clone());
-    let (parts, body) = request.into_parts();
+    let method = Some(parts.method.clone());
     let added = state.added_evidence(&parts);
     let request = Request::from_parts(parts, body);
 
@@ -134,6 +151,166 @@ pub async fn fiftyone_middleware(
     apply_set_headers_to_response(&mut response, &set_headers);
 
     response
+}
+
+/// The largest form body the middleware reads for evidence, in bytes.
+const MAX_FORM_BYTES: usize = 64 * 1024;
+
+/// Whether the middleware reads the request's body for form fields: a POST
+/// whose `Content-Type` is `application/x-www-form-urlencoded`, with no
+/// `Content-Encoding` other than `identity`, and with a `Content-Length` of
+/// at most [`MAX_FORM_BYTES`].
+///
+/// Any other body is passed to the application unread, and its fields are
+/// not evidence. Requiring the length means a request is never held while a
+/// body of unknown size arrives.
+fn reads_form_body(parts: &axum::http::request::Parts) -> bool {
+    if parts.method != Method::POST {
+        return false;
+    }
+    let encoded = parts
+        .headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .any(|value| {
+            value
+                .to_str()
+                .map_or(true, |value| !value.trim().eq_ignore_ascii_case("identity"))
+        });
+    if encoded {
+        return false;
+    }
+    let is_form = parts
+        .headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media_type| {
+            media_type
+                .trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        });
+    let length = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<usize>().ok());
+    is_form && length.is_some_and(|length| length <= MAX_FORM_BYTES)
+}
+
+/// Reads a form body to its end, or to the first error, and gives the bytes
+/// read with a body for the application. That body gives the same bytes, then
+/// the error if there was one, so the application sees what it would have
+/// seen had the body not been read here. The fields are given only when the
+/// whole body was read.
+async fn read_form_body(mut body: Body) -> (Vec<u8>, Body) {
+    let mut read = Vec::new();
+    let mut then = Then::End;
+    loop {
+        match body.frame().await {
+            None => break,
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    read.extend_from_slice(data);
+                }
+                if read.len() > MAX_FORM_BYTES {
+                    // Longer than it said. The rest goes to the application
+                    // unread, and the fields aren't evidence.
+                    then = Then::Rest(body);
+                    break;
+                }
+            }
+            Some(Err(error)) => {
+                then = Then::Error(error.into_inner());
+                break;
+            }
+        }
+    }
+    let fields = match then {
+        Then::End => read.clone(),
+        _ => Vec::new(),
+    };
+    let replay = Replay {
+        read: Some(Bytes::from(read)),
+        then,
+    };
+    (fields, Body::new(replay))
+}
+
+/// What a [`Replay`] gives after the bytes it read.
+enum Then {
+    /// Nothing: the body ended.
+    End,
+    /// The error the body gave, as it was before axum wrapped it, so that an
+    /// application that looks for a particular error still finds it.
+    Error(BoxError),
+    /// The rest of a body that was longer than it said.
+    Rest(Body),
+}
+
+/// A body that gives the bytes the middleware read, then what came after them.
+struct Replay {
+    read: Option<Bytes>,
+    then: Then,
+}
+
+impl http_body::Body for Replay {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = self.get_mut();
+        if let Some(read) = this.read.take() {
+            if !read.is_empty() {
+                return Poll::Ready(Some(Ok(Frame::data(read))));
+            }
+        }
+        match &mut this.then {
+            Then::End => Poll::Ready(None),
+            Then::Rest(rest) => Pin::new(rest)
+                .poll_frame(cx)
+                .map(|frame| frame.map(|frame| frame.map_err(axum::Error::into_inner))),
+            Then::Error(_) => match std::mem::replace(&mut this.then, Then::End) {
+                Then::Error(error) => Poll::Ready(Some(Err(error))),
+                _ => Poll::Ready(None),
+            },
+        }
+    }
+
+    /// The bytes still to give, then what the rest says of itself. A body
+    /// that ended in an error says nothing more.
+    fn size_hint(&self) -> SizeHint {
+        let read = self.read.as_ref().map_or(0, |read| read.len() as u64);
+        match &self.then {
+            Then::End => SizeHint::with_exact(read),
+            Then::Error(_) => {
+                let mut hint = SizeHint::new();
+                hint.set_lower(read);
+                hint
+            }
+            Then::Rest(rest) => {
+                let rest = rest.size_hint();
+                let mut hint = SizeHint::new();
+                hint.set_lower(read + rest.lower());
+                if let Some(upper) = rest.upper() {
+                    hint.set_upper(read + upper);
+                }
+                hint
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.read.as_ref().is_none_or(|read| read.is_empty())
+            && match &self.then {
+                Then::End => true,
+                Then::Error(_) => false,
+                Then::Rest(rest) => rest.is_end_stream(),
+            }
+    }
 }
 
 /// Decide whether a request targets a client-side endpoint, matching both the
