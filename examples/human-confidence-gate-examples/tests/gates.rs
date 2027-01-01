@@ -337,6 +337,41 @@ fn transaction_in(html: &str) -> String {
 
 // The step 1 gate.
 
+#[test]
+fn step1_with_no_resource_key_says_how_to_get_one_and_ends() {
+    // The port is taken, so an example that starts its server ends with an
+    // error.
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    for key in [None, Some("  ")] {
+        let mut command = Command::new(STEP1);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("_51DEGREES_") {
+                command.env_remove(name);
+            }
+        }
+        command.env("_51DEGREES_EXAMPLE_HTTP_PORTS", &port);
+        if let Some(key) = key {
+            command.env("_51DEGREES_RESOURCE_KEY", key);
+        }
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{}: {stderr}", output.status);
+        assert!(stderr.contains("_51DEGREES_RESOURCE_KEY"), "{stderr}");
+        assert!(
+            stderr.contains(
+                "https://51degrees.com/configure?utm_source=code&utm_medium=example\
+                 &utm_campaign=51degrees-rust\
+                 &utm_content=examples-human-confidence-gate-examples-src-bin-human-confidence-gate-main.rs\
+                 &utm_term=resource-key-required"
+            ),
+            "{stderr}"
+        );
+        assert!(stdout.starts_with("Find out more:"), "{stdout}");
+    }
+}
+
 #[tokio::test]
 async fn step1_sends_an_unchecked_session_the_holding_page_with_its_transaction() {
     let cloud = StandIn::start(|_| redeemed("success", "High")).await;
