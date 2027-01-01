@@ -231,6 +231,7 @@ pub struct BuilderDefinition<B> {
     name: String,
     full_name: String,
     alternate_names: Vec<String>,
+    gives_way: bool,
     settings: Vec<Setting<B>>,
     build_methods: Vec<BuildMethod<B>>,
     finish: Finish<B>,
@@ -248,6 +249,7 @@ impl<B: Send + 'static> BuilderDefinition<B> {
             name: name.into(),
             full_name: type_name::<B>().to_string(),
             alternate_names: Vec::new(),
+            gives_way: false,
             settings: Vec::new(),
             build_methods: Vec::new(),
             finish: Box::new(finish),
@@ -258,6 +260,13 @@ impl<B: Send + 'static> BuilderDefinition<B> {
     /// attribute gives one.
     pub fn alternate_name(mut self, name: impl Into<String>) -> Self {
         self.alternate_names.push(name.into());
+        self
+    }
+
+    /// Use this builder only where no other builder is found by the name a
+    /// configuration gives.
+    pub fn gives_way(mut self) -> Self {
+        self.gives_way = true;
         self
     }
 
@@ -611,6 +620,7 @@ trait ElementFactory: Send + Sync {
     fn name(&self) -> &str;
     fn full_name(&self) -> &str;
     fn alternate_names(&self) -> &[String];
+    fn gives_way(&self) -> bool;
     fn create(
         &self,
         options: &ElementOptions,
@@ -634,6 +644,10 @@ impl<B: Send + 'static> ElementFactory for BuilderDefinition<B> {
 
     fn alternate_names(&self) -> &[String] {
         &self.alternate_names
+    }
+
+    fn gives_way(&self) -> bool {
+        self.gives_way
     }
 
     fn create(
@@ -908,7 +922,8 @@ impl BuilderRegistry {
     /// The builder `name` gives, as .NET's pipeline finds it. The first of
     /// these to match anything wins, being the builder's name, the builder's
     /// name with `Builder` removed from the end, and an alternate name, all
-    /// ignoring case.
+    /// ignoring case. A builder that gives way is found only where no other
+    /// is.
     fn find(&self, name: &str) -> std::result::Result<Option<&dyn ElementFactory>, ElementError> {
         let with_builder = format!("{name}Builder");
         let stages: [Matches<dyn ElementFactory>; 3] = [
@@ -920,13 +935,15 @@ impl BuilderRegistry {
                     .any(|a| equal_ignoring_case(a, name))
             },
         ];
+        let mut gives_way = None;
         for stage in stages {
-            let found: Vec<&dyn ElementFactory> = self
+            let (last, found): (Vec<&dyn ElementFactory>, Vec<_>) = self
                 .builders
                 .iter()
                 .map(|b| b.as_ref())
                 .filter(|b| stage(*b))
-                .collect();
+                .partition(|b| b.gives_way());
+            gives_way = gives_way.or(last.first().copied());
             match found.as_slice() {
                 [] => continue,
                 [one] => return Ok(Some(*one)),
@@ -940,7 +957,7 @@ impl BuilderRegistry {
                 }
             }
         }
-        Ok(None)
+        Ok(gives_way)
     }
 
     fn create_element(

@@ -46,6 +46,8 @@
 //!   [`fiftyone_device_detection_cloud::configuration`]).
 //! - With the `on-premise` feature, `DeviceDetectionHashEngineBuilder` (see
 //!   [`fiftyone_device_detection_onpremise::configuration`]).
+//! - `UachJsConversionElementBuilder`, for the deprecated high entropy decoder
+//!   (see [`fiftyone_device_detection_shared::configuration`]).
 //!
 //! .NET's package also has `AppleProfileEngineBuilder`, whose engine this
 //! crate does not have. [`add_builders`] adds the builders to a registry
@@ -91,6 +93,7 @@ pub fn add_builders(registry: &mut BuilderRegistry) -> &mut BuilderRegistry {
     }
     #[cfg(feature = "on-premise")]
     fiftyone_device_detection_onpremise::configuration::add_builders(registry);
+    fiftyone_device_detection_shared::configuration::add_builders(registry);
     registry
 }
 
