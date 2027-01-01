@@ -181,13 +181,6 @@ fn a_response_that_lacks_an_accepted_value_of_the_request_is_not_cached() {
             },
         ),
         (
-            "cookie",
-            Request {
-                cookie: Some("Listed"),
-                ..Request::default()
-            },
-        ),
-        (
             "query",
             Request {
                 query: Some("listed"),

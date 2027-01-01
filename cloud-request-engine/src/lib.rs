@@ -60,8 +60,9 @@
 //!    value of the same name in any letter case. Each name is sent as the
 //!    winning key spells it. The accepted evidence, resolved at build time
 //!    (see [discovery](#discovery)), is what the engine advertises to the
-//!    pipeline, and a stored response is found by the names in it and those
-//!    that start `51D_`. It also takes every
+//!    pipeline. It holds the keys of the service's list that a request can
+//!    carry. A stored response is found by the names the service lists and
+//!    those that start `51D_`. The accepted evidence also takes every
 //!    query or cookie value whose name starts with `51D_`, because a page's
 //!    scripts, such as the browser tests, send their answers under a name
 //!    that changes with each script and that the service cannot list. A web
