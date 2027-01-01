@@ -129,14 +129,23 @@ handler turns into a 404, and a cloud that cannot be reached raises
 also check that the challenge is one it issued and has not been redeemed
 before.
 
+### Using the 51Dids on another thread
+
+`/identifiers` answers with the type, domain, and date of each 51Did the
+server's pipeline gave for the request, or the message that says why there is
+none. The `show_identifiers` function reads the values and decodes them on
+another thread. Like the page's second route, the path is there only when the
+server could build its pipeline.
+
 ### What a run costs
 
 Every call the page or the server makes to the cloud is one use against the
 subscription behind the resource key. A browser checking a 51Did makes two,
 `verify-full` from the page and `redeem` from the server, so a browser-based
 context check is two uses every time. Checking only the signature with
-`verify` is one use. The server's own offline signature check costs nothing
-per identifier, because the public keys are fetched once and cached.
+`verify` is one use, and so is each request to `/identifiers`. The server's
+own offline signature check costs nothing per identifier, because the public
+keys are fetched once and cached.
 
 ### The copy-and-paste proof
 
