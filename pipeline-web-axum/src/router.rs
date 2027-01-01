@@ -57,7 +57,7 @@ use crate::state::FiftyOneState;
 /// pieces carry their state ([`FiftyOneState`]) themselves, so they do not
 /// constrain it. The returned router is the input router with:
 ///
-/// - `GET <javascript_endpoint>` routed to the JavaScript handler,
+/// - `GET` and `HEAD <javascript_endpoint>` routed to the JavaScript handler,
 /// - `POST <json_endpoint>` routed to the JSON handler,
 /// - the [`fiftyone_middleware`] layered over everything.
 ///
