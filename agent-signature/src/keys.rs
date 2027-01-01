@@ -121,25 +121,35 @@ const MAXIMUM_JSON_DEPTH: usize = 64;
 /// Read JSON text, or `None` where it is not JSON or is nested more than
 /// `MAXIMUM_JSON_DEPTH` levels deep.
 fn read_json(json: &str) -> Option<Value> {
-    serde_json::from_str(json)
-        .ok()
-        .filter(|root| is_within_depth(root, MAXIMUM_JSON_DEPTH))
+    if !is_within_depth(json, MAXIMUM_JSON_DEPTH) {
+        return None;
+    }
+    serde_json::from_str(json).ok()
 }
 
-/// Whether the value has at most `levels` levels of objects and arrays.
-fn is_within_depth(value: &Value, levels: usize) -> bool {
-    match value {
-        Value::Array(items) => {
-            levels > 0 && items.iter().all(|item| is_within_depth(item, levels - 1))
+/// Whether JSON text has at most `levels` levels of objects and arrays.
+fn is_within_depth(json: &str, levels: usize) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut bytes = json.bytes();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'"' => in_string = !in_string,
+            // An escaped character is part of the string.
+            b'\\' if in_string => {
+                bytes.next();
+            }
+            b'[' | b'{' if !in_string => {
+                depth += 1;
+                if depth > levels {
+                    return false;
+                }
+            }
+            b']' | b'}' if !in_string => depth = depth.saturating_sub(1),
+            _ => {}
         }
-        Value::Object(members) => {
-            levels > 0
-                && members
-                    .values()
-                    .all(|item| is_within_depth(item, levels - 1))
-        }
-        _ => true,
     }
+    true
 }
 
 /// A key directory, or the keys an agent card carries inline.
