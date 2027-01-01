@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::clock::{self, Clock};
-use super::codec::{decode_entry, encode_entry_published, read_header, Codec};
+use super::codec::{decode_entry, encode_entry_published, read_header, Codec, DecodeError};
 use super::entry::Entry;
 use super::store::{Lookup, Store};
 
@@ -254,6 +254,10 @@ where
                 if !B::DROPS_EXPIRED {
                     self.bytes.remove(&key).await;
                 }
+                Lookup::Miss
+            }
+            Err(DecodeError::Value) => {
+                self.bytes.remove(&key).await;
                 Lookup::Miss
             }
             Err(_) => Lookup::Miss,
