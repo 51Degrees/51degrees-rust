@@ -642,6 +642,10 @@ impl EvidenceKeyFilter for ElementEvidenceFilter {
         self.element.evidence_key_filter().named_keys()
     }
 
+    fn keys_version(&self) -> u64 {
+        self.element.evidence_key_filter().keys_version()
+    }
+
     fn unlisted_vary_keys(&self) -> Vec<String> {
         self.element.evidence_key_filter().unlisted_vary_keys()
     }

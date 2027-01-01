@@ -506,6 +506,18 @@ pub trait EvidenceKeyFilter: Send + Sync {
         None
     }
 
+    /// A number that grows each time the filter replaces the keys it accepts,
+    /// as an on-premise engine's does when a data file is loaded. The default
+    /// is always 0, which suits a filter whose keys stay the same.
+    ///
+    /// A consumer that keeps the filter's keys, such as the web `Vary` list,
+    /// collects them again when this changes. A filter stores its new keys
+    /// before it gives the new number. A filter that wraps another forwards
+    /// this.
+    fn keys_version(&self) -> u64 {
+        0
+    }
+
     /// The `header.` keys, lowercased, that a `Vary` header names beside
     /// those in [`EvidenceKeyFilter::named_keys`]. A filter gives here a
     /// header that can change its element's result and that a caller should
@@ -623,6 +635,13 @@ impl EvidenceKeyFilter for EvidenceKeyFilterAggregator {
         keys.sort();
         keys.dedup();
         Some(keys)
+    }
+
+    /// The sum of the children's numbers, which grows when any of them does.
+    fn keys_version(&self) -> u64 {
+        self.filters
+            .iter()
+            .fold(0, |sum, filter| sum.wrapping_add(filter.keys_version()))
     }
 
     /// The union of the children's keys.

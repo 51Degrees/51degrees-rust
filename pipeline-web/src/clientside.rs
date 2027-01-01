@@ -133,7 +133,8 @@
 //! response. An element can still be learning its accepted evidence after the
 //! pipeline is built, as the cloud request engine is after a transient
 //! discovery failure, so the list is collected again once every element's
-//! filter is complete (see [`crate::WebPipeline::vary_whitelist`]). An adapter
+//! filter is complete, and again after a data file refresh replaces the keys
+//! an engine accepts (see [`crate::WebPipeline::vary_whitelist`]). An adapter
 //! with its own view of the headers that change the result can pass a
 //! different list to [`EndpointOptions::new`].
 
@@ -238,8 +239,8 @@ pub struct EndpointOptions {
 /// A pipeline's shared `Vary` list that keeps [`EndpointOptions`]
 /// `UnwindSafe` and `RefUnwindSafe`.
 ///
-/// The options only read the list's whitelists, which are set once, so a
-/// panic elsewhere cannot leave a value half changed for them to read.
+/// The options only read the list's whitelists, each of which is added whole
+/// and never changed.
 #[derive(Debug, Clone)]
 struct SharedVaryList(Arc<VaryList>);
 
