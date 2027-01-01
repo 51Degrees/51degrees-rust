@@ -183,6 +183,8 @@ mod codec;
 pub mod configuration;
 pub mod constants;
 mod data;
+#[cfg(feature = "reqwest-client")]
+mod dns;
 mod element;
 mod fetcher;
 mod http;
@@ -195,6 +197,7 @@ mod scheme;
 mod signature_agent;
 mod signature_base;
 mod signature_input;
+mod sites;
 mod structured_field;
 mod verify;
 

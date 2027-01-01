@@ -27,9 +27,12 @@
 //! [`add_builders`] adds `AgentSignatureElementBuilder`, which a
 //! configuration can also name `AgentSignatureElement`, with the 14
 //! settings of .NET's builder, read and checked as .NET reads and checks
-//! them, and `SetFixedScheme`:
+//! them, `SetFixedScheme`, `SetMaximumFetches`, and
+//! `SetMaximumFetchesPerSecond`:
 //!
 //! - `SetCacheSize` and `SetMaxResponseBytes`, each at least 1.
+//! - `SetMaximumFetches` and `SetMaximumFetchesPerSecond`, each from 1 to
+//!   10,000.
 //! - `SetCacheLifetime`, `SetNegativeCacheLifetime`, `SetWaitBudget`,
 //!   `SetFetchTimeout`, `SetClockSkew` and `SetMaxLifetime`, each a period
 //!   written as .NET writes a `TimeSpan`, such as `00:05:00` or
@@ -105,7 +108,8 @@ use fiftyone_pipeline_core::configuration::{
 };
 use fiftyone_pipeline_core::{Error, FlowElement, Result};
 
-use crate::constants::MAXIMUM_PERIOD;
+use crate::builder::FETCHES_OUT_OF_RANGE;
+use crate::constants::{MAXIMUM_PERIOD, MOST_FETCHES};
 use crate::{AgentSignatureElement, AgentSignatureElementBuilder, HttpClient};
 
 /// .NET's message for a cache size below one.
@@ -223,6 +227,18 @@ fn agent_signature_element_builder() -> BuilderDefinition<AgentSignatureElementB
                 .map(|bytes| builder.set_max_response_bytes(bytes))
         },
     )
+    .try_setting(
+        "SetMaximumFetches",
+        |builder: AgentSignatureElementBuilder, maximum| {
+            fetches(maximum).map(|maximum| builder.set_maximum_fetches(maximum))
+        },
+    )
+    .try_setting(
+        "SetMaximumFetchesPerSecond",
+        |builder: AgentSignatureElementBuilder, maximum| {
+            fetches(maximum).map(|maximum| builder.set_maximum_fetches_per_second(maximum))
+        },
+    )
     .build_method(Vec::new(), |_, context| {
         let client = context.latest_resource::<Arc<dyn HttpClient>>();
         Ok(starting_builder(client.as_deref()))
@@ -246,6 +262,14 @@ fn at_least_one(value: i32, parameter: &str, message: &str) -> Result<usize> {
     match usize::try_from(value) {
         Ok(count) if count >= 1 => Ok(count),
         _ => Err(out_of_range(message, parameter, value)),
+    }
+}
+
+/// A number of fetches, refused out of its range.
+fn fetches(value: i32) -> Result<usize> {
+    match usize::try_from(value) {
+        Ok(count) if (1..=MOST_FETCHES).contains(&count) => Ok(count),
+        _ => Err(out_of_range(FETCHES_OUT_OF_RANGE, "maximum", value)),
     }
 }
 

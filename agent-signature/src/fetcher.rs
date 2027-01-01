@@ -40,6 +40,7 @@ use crate::constants::{
 use crate::element::{remember_once, LoggedKeys};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
+use crate::pending::Ended;
 use crate::request_text::RequestText;
 use crate::signature_base::{
     build_authority, build_signature_base, needs_another_form, trim_white_space, BaseFailure,
@@ -134,7 +135,12 @@ pub(crate) struct Fetcher {
     /// Set once the element is gone, for the registries and their cards, whose
     /// failures are then at debug level.
     stopping: Option<Arc<AtomicBool>>,
+    /// Ends the fetch early, where another can take its place.
+    ended: Option<Arc<Ended>>,
 }
+
+/// Why a fetch was ended.
+pub(crate) const PLACE_TAKEN: &str = "another fetch took its place";
 
 impl Fetcher {
     pub(crate) fn new(client: Arc<dyn HttpClient>, max_response_bytes: usize) -> Self {
@@ -151,6 +157,7 @@ impl Fetcher {
             logs_failures: true,
             request: None,
             stopping: None,
+            ended: None,
         }
     }
 
@@ -179,6 +186,7 @@ impl Fetcher {
             logs_failures: false,
             request: None,
             stopping: None,
+            ended: None,
         }
     }
 
@@ -210,6 +218,15 @@ impl Fetcher {
             logs_failures: self.logs_failures,
             request: Some(request),
             stopping: self.stopping.clone(),
+            ended: None,
+        }
+    }
+
+    /// The same fetcher for one fetch, which `ended` ends early.
+    pub(crate) fn ended_by(self, ended: Arc<Ended>) -> Self {
+        Fetcher {
+            ended: Some(ended),
+            ..self
         }
     }
 
@@ -440,12 +457,24 @@ impl Fetcher {
         if timeout.is_zero() {
             return Err(HttpFailure::not_tried("the fetch timed out"));
         }
-        self.client.get_or_failure(&HttpRequest {
+        let request = HttpRequest {
             url,
             accept,
             user_agent: &self.user_agent,
             timeout,
             max_response_bytes: self.max_response_bytes,
+        };
+        let Some(ended) = &self.ended else {
+            return self.client.get_or_failure(&request);
+        };
+        let sent = match ended.is_ended() {
+            false => self.client.get_unless_ended(&request, ended),
+            true => Err(PLACE_TAKEN.into()),
+        };
+        // Nothing is known of the address of a fetch that was ended.
+        sent.map_err(|failure| match ended.is_ended() {
+            false => failure,
+            true => HttpFailure::not_started(PLACE_TAKEN.to_owned()),
         })
     }
 

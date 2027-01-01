@@ -46,6 +46,7 @@ use crate::registries::RegistrySet;
 use crate::signature_agent::SignatureAgentEntry;
 use crate::signature_base::{build_signature_base, ComponentResolver};
 use crate::signature_input::SignatureCandidate;
+use crate::sites::{FetchLimits, FAIR_FETCH_TIME};
 use crate::structured_field::{parse_dictionary, serialize_item, Item};
 use crate::verify::{resolve_algorithm, verify};
 use crate::AgentSignatureElement;
@@ -633,7 +634,7 @@ fn each_stored_document_is_aged_on_the_clock_that_never_goes_back() {
                 negative_lifetime: TimeDelta::minutes(5),
                 fetch_timeout: Duration::from_secs(60),
             };
-            DirectoryCache::new(Arc::new(fetcher), 10, times)
+            DirectoryCache::new(Arc::new(fetcher), 10, times, DEFAULT_LIMITS)
         };
         let agent = SignatureAgentEntry {
             label: "agent1".to_owned(),
@@ -730,7 +731,7 @@ fn a_fetch_whose_lookup_could_not_start_is_tried_again_at_once() {
             negative_lifetime: TimeDelta::minutes(5),
             fetch_timeout: Duration::from_secs(5),
         };
-        let cache = DirectoryCache::new(Arc::new(fetcher), 10, times);
+        let cache = DirectoryCache::new(Arc::new(fetcher), 10, times, DEFAULT_LIMITS);
         let agent = SignatureAgentEntry {
             label: "agent1".to_owned(),
             value: AGENT.to_owned(),
@@ -1435,6 +1436,12 @@ fn only_a_signature_a_card_could_match_starts_a_read() {
     assert!(harness.element.has_started_a_read());
 }
 
+/// The limits on fetches of an element that sets none.
+const DEFAULT_LIMITS: FetchLimits = FetchLimits {
+    running: DEFAULT_MAXIMUM_FETCHES,
+    per_second: DEFAULT_MAXIMUM_FETCHES_PER_SECOND,
+};
+
 /// A cache whose fetches use `client`.
 fn cache_with(client: Arc<dyn HttpClient>) -> DirectoryCache {
     let fetcher = Fetcher::new(client, 1024);
@@ -1443,7 +1450,11 @@ fn cache_with(client: Arc<dyn HttpClient>) -> DirectoryCache {
         negative_lifetime: TimeDelta::minutes(5),
         fetch_timeout: Duration::from_secs(60),
     };
-    DirectoryCache::new(Arc::new(fetcher), 1000, times)
+    let limits = FetchLimits {
+        per_second: MOST_FETCHES,
+        ..DEFAULT_LIMITS
+    };
+    DirectoryCache::new(Arc::new(fetcher), 1000, times, limits)
 }
 
 /// The directory at `url`, waited for as long as `budget`.
@@ -1465,7 +1476,15 @@ fn a_refused_fetch_settles_where_the_logger_panics() {
     // Sets the recorder, which every thread logs to.
     logged(|| ());
     let client = Arc::new(Waiting::default());
-    let cache = cache_with(client.clone());
+    // No more start until the timer moves.
+    let running = Arc::new(AtomicU64::new(0));
+    let fetcher = Fetcher::new(client.clone(), 1024).with_timer(timer(&running));
+    let times = CacheTimes {
+        lifetime: TimeDelta::hours(24),
+        negative_lifetime: TimeDelta::minutes(5),
+        fetch_timeout: Duration::from_secs(60),
+    };
+    let cache = DirectoryCache::new(Arc::new(fetcher), 1000, times, DEFAULT_LIMITS);
     for i in 0..MAXIMUM_FETCHES_RUNNING {
         look_up(&cache, &format!("https://a{i}.test/"), Duration::ZERO);
     }
@@ -1473,6 +1492,7 @@ fn a_refused_fetch_settles_where_the_logger_panics() {
     let refused = catch_unwind(AssertUnwindSafe(|| look_up(&cache, &url, Duration::ZERO)));
     assert!(refused.is_err());
     client.released.store(true, Ordering::SeqCst);
+    running.store(1, Ordering::SeqCst);
     for i in 0..MAXIMUM_FETCHES_RUNNING {
         let url = format!("https://a{i}.test/");
         look_up(&cache, &url, Duration::from_secs(30));
@@ -1491,6 +1511,39 @@ fn a_refused_fetch_settles_where_the_logger_panics() {
         std::thread::sleep(Duration::from_millis(5));
     };
     assert!(matches!(settled, Lookup::Resolved(_)));
+}
+
+/// A fetch that another takes the place of settles at once, though its client
+/// has not returned, and isn't remembered.
+#[test]
+fn a_fetch_whose_place_is_taken_settles_and_is_tried_again() {
+    let client = Arc::new(Waiting::default());
+    let running = Arc::new(AtomicU64::new(0));
+    let fetcher = Fetcher::new(client.clone(), 1024).with_timer(timer(&running));
+    let times = CacheTimes {
+        lifetime: TimeDelta::hours(24),
+        negative_lifetime: TimeDelta::minutes(5),
+        fetch_timeout: Duration::from_secs(60),
+    };
+    let one = FetchLimits {
+        running: 1,
+        per_second: 1,
+    };
+    assert!(FAIR_FETCH_TIME <= Duration::from_secs(1));
+    let cache = DirectoryCache::new(Arc::new(fetcher), 10, times, one);
+    let look_up = |name: &str| look_up(&cache, &format!("https://{name}.test/"), Duration::ZERO);
+    let reason = |found: Lookup| match found {
+        Lookup::Resolved(entry) => entry.failure_reason.clone(),
+        Lookup::Pending => None,
+    };
+    assert_eq!(reason(look_up("first")), None);
+    let refused = Some("too many fetches have started".to_owned());
+    assert_eq!(reason(look_up("second")), refused);
+    running.store(1, Ordering::SeqCst);
+    assert_eq!(reason(look_up("second")), None);
+    // The first has settled, so it is tried again, and there is no place yet.
+    assert_eq!(reason(look_up("first")), refused);
+    client.released.store(true, Ordering::SeqCst);
 }
 
 /// A fetch whose line the logger panics for settles and gives its place back,
@@ -1532,7 +1585,7 @@ fn a_fetch_the_logger_panics_for_is_remembered_on_the_timer() {
         negative_lifetime: TimeDelta::minutes(5),
         fetch_timeout: Duration::from_secs(60),
     };
-    let cache = DirectoryCache::new(Arc::new(fetcher), 10, times);
+    let cache = DirectoryCache::new(Arc::new(fetcher), 10, times, DEFAULT_LIMITS);
     let url = format!("https://{LOGGER_PANICS}/dated");
     for (passed, calls) in [(0, 1), (299, 1), (300, 2)] {
         running.store(day + passed, Ordering::SeqCst);
@@ -1727,7 +1780,7 @@ fn an_address_is_escaped_in_a_debug_message() {
     assert!(times[0].1.contains(&expected), "{times:?}");
 
     let client = Arc::new(Waiting::default());
-    let fetcher = Fetcher::new(client.clone(), 1024);
+    let fetcher = Fetcher::new(client.clone(), 1024).with_timer(timer(&Arc::default()));
     let cache = DirectoryCache::new(
         Arc::new(fetcher),
         MAXIMUM_FETCHES_RUNNING + 1,
@@ -1735,6 +1788,10 @@ fn an_address_is_escaped_in_a_debug_message() {
             lifetime: TimeDelta::hours(1),
             negative_lifetime: TimeDelta::hours(1),
             fetch_timeout: Duration::from_secs(60),
+        },
+        FetchLimits {
+            per_second: 1,
+            ..DEFAULT_LIMITS
         },
     );
     let look_up = |url: String| {

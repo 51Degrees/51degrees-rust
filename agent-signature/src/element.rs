@@ -269,6 +269,16 @@ impl AgentSignatureElement {
         self.fetcher.max_response_bytes()
     }
 
+    /// The most key directory and agent card fetches that run at once.
+    pub fn maximum_fetches(&self) -> usize {
+        self.settings.fetch_limits.running
+    }
+
+    /// The most key directory and agent card fetches that start in a second.
+    pub fn maximum_fetches_per_second(&self) -> usize {
+        self.settings.fetch_limits.per_second
+    }
+
     pub(crate) fn new(
         settings: Settings,
         fetcher: Arc<Fetcher>,
@@ -286,7 +296,12 @@ impl AgentSignatureElement {
             negative_lifetime: to_time_delta(settings.negative_cache_lifetime),
             fetch_timeout: settings.fetch_timeout,
         };
-        let cache = DirectoryCache::new(Arc::clone(&fetcher), settings.cache_size, times);
+        let cache = DirectoryCache::new(
+            Arc::clone(&fetcher),
+            settings.cache_size,
+            times,
+            settings.fetch_limits,
+        );
         let properties = PROPERTY_NAMES
             .iter()
             .map(|name| {
