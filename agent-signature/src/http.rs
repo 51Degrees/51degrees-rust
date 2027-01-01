@@ -2170,11 +2170,8 @@ mod tests {
     #[test]
     fn a_fetch_that_is_ended_returns_and_closes_its_connection() {
         let (listener, port) = listener();
-        let (client, _) = client_of(&["127.0.0.1"], refused);
-        let (silent, _) = client_with(&["192.0.2.1", "127.0.0.1"], |_, _| {
-            Box::pin(std::future::pending())
-        });
-        for client in [client, silent] {
+        // Ends a fetch with `client` once `waiting` returns.
+        let end_once = |client: ReqwestClient, waiting: &mut dyn FnMut()| {
             let ended = Arc::new(Ended::new());
             let ends = Arc::clone(&ended);
             let fetch = std::thread::spawn(move || {
@@ -2189,16 +2186,40 @@ mod tests {
                     &ended,
                 )
             });
-            std::thread::sleep(Duration::from_millis(200));
+            waiting();
             assert!(!fetch.is_finished());
             ends.end();
             assert!(fetch.join().unwrap().is_err());
-        }
-        // The first client connected, and the second was still trying.
-        let mut stream = accept(&listener);
-        let mut request = Vec::new();
-        assert!(stream.read_to_end(&mut request).is_ok());
-        assert!(request.starts_with(b"GET /keys"));
+        };
+
+        // This one waits for an answer to its request.
+        let (client, _) = client_of(&["127.0.0.1"], refused);
+        let mut connection = None;
+        end_once(client, &mut || {
+            let mut stream = accept(&listener);
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.extend(byte);
+            }
+            assert!(request.starts_with(b"GET /keys"));
+            connection = Some(stream);
+        });
+        let mut rest = Vec::new();
+        assert_eq!(connection.unwrap().read_to_end(&mut rest).unwrap(), 0);
+
+        // This one is still trying its first address.
+        let (silent, made) = client_with(&["192.0.2.1", "127.0.0.1"], |_, _| {
+            Box::pin(std::future::pending())
+        });
+        end_once(silent, &mut || {
+            let limit = Instant::now() + Duration::from_secs(30);
+            while tried(&made).is_empty() {
+                assert!(Instant::now() < limit, "no address was tried");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
     }
 
     /// A lookup that panics gives its fetch an error at once, rather than
