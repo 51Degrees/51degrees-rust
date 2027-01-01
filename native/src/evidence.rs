@@ -213,6 +213,31 @@ impl Drop for EvidencePool {
     }
 }
 
+/// The fields holding User-Agent Client Hints, of which the C library uses the
+/// first value it can read, trying each `query` one before any `cookie` one.
+#[cfg(feature = "dd")]
+const HIGH_ENTROPY_FIELDS: [&str; 2] = ["51d_gethighentropyvalues", "51d_structureduseragent"];
+
+/// Leave out the `cookie` value of a field that also has a `query` value, as
+/// the [evidence specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/evidence.md)
+/// ranks them, whichever order they were added in.
+///
+/// High entropy values are kept under both, because the C library ranks those
+/// itself and goes on to the `cookie` one where it can't use the `query` one.
+#[cfg(feature = "dd")]
+fn leave_out_outranked_cookies(usable: &mut Vec<(NativeEvidencePrefix, &str, &str)>) {
+    let queries: Vec<&str> = usable
+        .iter()
+        .filter(|(prefix, field, _)| {
+            *prefix == NativeEvidencePrefix::Query && !HIGH_ENTROPY_FIELDS.contains(field)
+        })
+        .map(|(_, field, _)| *field)
+        .collect();
+    usable.retain(|(prefix, field, _)| {
+        *prefix != NativeEvidencePrefix::Cookie || !queries.contains(field)
+    });
+}
+
 /// Build the native evidence array for the engine from the pipeline evidence,
 /// then run `process` with a pointer to the populated array.
 ///
@@ -221,9 +246,11 @@ impl Drop for EvidencePool {
 /// which the native side reads them. The pool is reused on the next call, so no
 /// native allocation happens once it has grown large enough.
 ///
-/// Keys whose prefix the native engine does not recognize are skipped. When no
-/// usable evidence remains the array is still passed (empty), which the engine
-/// handles by producing a result with no matched values.
+/// Keys whose prefix the native engine does not recognize are skipped, and a
+/// field under both `query` and `cookie` is given as
+/// [`leave_out_outranked_cookies`] says. When no usable evidence remains the
+/// array is still passed (empty), which the engine handles by producing a
+/// result with no matched values.
 ///
 /// # Safety
 /// `process` receives a pointer to a populated native evidence array that is
@@ -242,12 +269,13 @@ pub(crate) unsafe fn with_native_evidence<R>(
         // `prefix.` separator), because the prefix travels separately as the enum
         // argument and the native matcher compares the key against header names.
         // Done first so the array can be sized exactly to the usable subset.
-        let usable: Vec<(NativeEvidencePrefix, &str, &str)> = evidence
+        let mut usable: Vec<(NativeEvidencePrefix, &str, &str)> = evidence
             .iter()
             .filter_map(|(key, value)| {
                 native_prefix_for(key).map(|(prefix, field)| (prefix, field, value))
             })
             .collect();
+        leave_out_outranked_cookies(&mut usable);
 
         pool.ensure_capacity(usable.len() as u32);
         if pool.array.is_null() {
@@ -427,8 +455,6 @@ mod tests {
     #[cfg(feature = "dd")]
     #[test]
     fn the_web_request_is_not_handed_to_the_c_library() {
-        use std::ffi::CStr;
-
         let request = Evidence::builder()
             .add("header.user-agent", "UA")
             .add("header.x-test", "only in the request")
@@ -438,9 +464,24 @@ mod tests {
             .add("header.user-agent", "UA")
             .http_request(request)
             .build();
+        assert_eq!(
+            handed(&evidence),
+            [(
+                NativeEvidencePrefix::HttpHeaderString,
+                "user-agent".to_owned(),
+                "UA".to_owned()
+            )]
+        );
+    }
+
+    /// The pairs the C library is given for `evidence`, in order.
+    #[cfg(feature = "dd")]
+    fn handed(evidence: &Evidence) -> Vec<(NativeEvidencePrefix, String, String)> {
+        use std::ffi::CStr;
+
         // Safety: the array and its strings are read only inside the call.
-        let handed = unsafe {
-            with_native_evidence(&evidence, |array| {
+        unsafe {
+            with_native_evidence(evidence, |array| {
                 assert!(!array.is_null(), "the native array is allocated");
                 let array = &*array;
                 (0..array.count as usize)
@@ -450,17 +491,66 @@ mod tests {
                             |pointer| CStr::from_ptr(pointer).to_str().expect("UTF-8").to_owned();
                         (pair.prefix, text(pair.item.key), text(pair.item.value))
                     })
-                    .collect::<Vec<_>>()
+                    .collect()
             })
-        };
-        assert_eq!(
-            handed,
-            [(
-                NativeEvidencePrefix::HttpHeaderString,
-                "user-agent".to_owned(),
-                "UA".to_owned()
-            )]
-        );
+        }
+    }
+
+    /// A field under both `query` and `cookie` is given to the C library
+    /// under `query` alone, whichever was added first. High entropy values
+    /// are given under both, because the C library goes on to the `cookie`
+    /// one where it can't use the `query` one.
+    #[cfg(feature = "dd")]
+    #[test]
+    fn a_query_value_is_given_in_place_of_the_cookie_of_the_same_name() {
+        use NativeEvidencePrefix::{Cookie, Query};
+
+        for (keys, expected) in [
+            (
+                &["query.51d_a", "cookie.51d_a"][..],
+                &[(Query, "51d_a")][..],
+            ),
+            (&["cookie.51d_a", "query.51d_a"], &[(Query, "51d_a")]),
+            (
+                &["cookie.51d_b", "query.51d_a", "cookie.51d_a", "query.x"],
+                &[(Cookie, "51d_b"), (Query, "51d_a"), (Query, "x")],
+            ),
+            (
+                &[
+                    "cookie.51d_gethighentropyvalues",
+                    "query.51d_a",
+                    "query.51d_gethighentropyvalues",
+                ],
+                &[
+                    (Cookie, "51d_gethighentropyvalues"),
+                    (Query, "51d_a"),
+                    (Query, "51d_gethighentropyvalues"),
+                ],
+            ),
+            (
+                &[
+                    "query.51d_structureduseragent",
+                    "cookie.51d_structureduseragent",
+                ],
+                &[
+                    (Query, "51d_structureduseragent"),
+                    (Cookie, "51d_structureduseragent"),
+                ],
+            ),
+        ] {
+            let evidence = keys
+                .iter()
+                .fold(Evidence::builder(), |builder, key| builder.add(*key, *key))
+                .build();
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|(prefix, field)| {
+                    let name = if *prefix == Query { "query" } else { "cookie" };
+                    (*prefix, (*field).to_owned(), format!("{name}.{field}"))
+                })
+                .collect();
+            assert_eq!(handed(&evidence), expected, "{keys:?}");
+        }
     }
 
     fn parsed(value: &str) -> Option<String> {

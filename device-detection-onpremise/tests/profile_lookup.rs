@@ -208,6 +208,56 @@ fn an_id_given_as_profile_ids_evidence_gives_the_value() {
     assert!(checked > 0, "no value is held by any profile");
 }
 
+/// Profile ids under both `query` and `cookie` are the `query` ones, whichever
+/// were added first.
+#[test]
+fn query_profile_ids_are_used_before_cookie_ones() {
+    let Some(path) = data_file() else {
+        return;
+    };
+    let engine = DeviceDetectionOnPremiseEngineBuilder::new(&path)
+        .indexed_property(BROWSER_NAME)
+        .build()
+        .expect("the data file loads");
+    let Some(values) = browser_names(&engine) else {
+        return;
+    };
+    let found = ids(&engine, &values);
+    let held: Vec<(&String, String)> = values
+        .iter()
+        .zip(&found)
+        .filter_map(|(value, ids)| Some((value, ids.first()?.to_string())))
+        .take(2)
+        .collect();
+    let [(query_name, query_id), (cookie_name, cookie_id)] = &held[..] else {
+        panic!("two values are held by profiles");
+    };
+    let element: Arc<dyn FlowElement> = engine.clone();
+    let pipeline = Pipeline::builder()
+        .add_element(element)
+        .build()
+        .expect("the pipeline builds");
+    let query = (PROFILE_IDS_KEY, query_id);
+    let cookie = ("cookie.51D_ProfileIds", cookie_id);
+    for (evidence, expected) in [
+        (&[query, cookie][..], query_name),
+        (&[cookie, query], query_name),
+        (&[cookie], cookie_name),
+    ] {
+        let evidence = evidence
+            .iter()
+            .fold(Evidence::builder(), |builder, (key, id)| {
+                builder.add(*key, (*id).clone())
+            })
+            .build();
+        let mut data = pipeline.create_flow_data_with(evidence);
+        data.process().expect("the profile ids process");
+        let device = data.get(DEVICE_DATA_KEY).expect("device data");
+        let name = device.get(BROWSER_NAME).expect("BrowserName has a value");
+        assert_eq!(name.as_str(), Some(expected.as_str()));
+    }
+}
+
 /// Each value's profiles are those its ids give, in the same order, each
 /// holding its id as text and the value. The first profile found gives every
 /// property the engine gives for its id as profile ids evidence, with the
