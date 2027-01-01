@@ -345,7 +345,7 @@ struct LoadedDataSet {
     manager: Arc<Manager>,
     readable: Arc<ReadableProperties>,
     /// Each data file property's place among the data file's properties and
-    /// its number of values, by name.
+    /// its number of values, by name in lower case.
     file_properties: HashMap<String, FilePropertyPlace>,
     /// Why a property is missing, from the metadata of this data set, added to
     /// every device data a detection writes.
@@ -359,6 +359,20 @@ struct LoadedDataSet {
     /// replaced and the last detection holding it, whose results are freed
     /// first, has been dropped.
     _copy: Option<OperationalCopy>,
+}
+
+impl LoadedDataSet {
+    /// The place of the data file property named `name`, ignoring case.
+    fn file_property(&self, name: &str) -> Option<&FilePropertyPlace> {
+        self.file_properties.get(&name.to_lowercase())
+    }
+
+    /// The metadata of the property named `name`, ignoring case.
+    fn listed_property(&self, name: &str) -> Option<&FiftyOneAspectPropertyMetaData> {
+        self.fiftyone_properties
+            .iter()
+            .find(|property| property.name().eq_ignore_ascii_case(name))
+    }
 }
 
 /// Where a data file property is among the data file's properties, and how
@@ -441,7 +455,7 @@ fn describe(
                 index: property.index,
                 value_count: property.value_count,
             };
-            (property.name.clone(), place)
+            (property.name.to_lowercase(), place)
         })
         .collect();
     let missing = Arc::new(
@@ -619,7 +633,7 @@ impl DeviceDetectionOnPremiseEngine {
         Arc::clone(&self.loaded.load().manager)
     }
 
-    /// The values the property named `property_name`, matched exactly, can
+    /// The values the property named `property_name`, ignoring case, can
     /// have, or [`None`] when the engine lists no such property. Fails when
     /// the data file's values cannot be read.
     ///
@@ -643,7 +657,7 @@ impl DeviceDetectionOnPremiseEngine {
         range: Range<usize>,
     ) -> Result<Option<Vec<ValueMetaData>>> {
         let loaded = self.loaded.load();
-        if let Some(place) = loaded.file_properties.get(property_name) {
+        if let Some(place) = loaded.file_property(property_name) {
             let start = u32::try_from(range.start).unwrap_or(u32::MAX);
             let end = u32::try_from(range.end).unwrap_or(u32::MAX);
             let values = loaded
@@ -651,15 +665,11 @@ impl DeviceDetectionOnPremiseEngine {
                 .data_file_property_value_range(place.index, start..end)?;
             return Ok(Some(values.iter().map(value_metadata).collect()));
         }
-        Ok(loaded
-            .fiftyone_properties
-            .iter()
-            .find(|property| property.name() == property_name)
-            .map(|property| {
-                let values = property.values();
-                let end = range.end.min(values.len());
-                values[range.start.min(end)..end].to_vec()
-            }))
+        Ok(loaded.listed_property(property_name).map(|property| {
+            let values = property.values();
+            let end = range.end.min(values.len());
+            values[range.start.min(end)..end].to_vec()
+        }))
     }
 
     /// The number of values [`Self::property_values`] gives for the property
@@ -667,13 +677,11 @@ impl DeviceDetectionOnPremiseEngine {
     /// property. No value is read to count them.
     pub fn property_value_count(&self, property_name: &str) -> Option<usize> {
         let loaded = self.loaded.load();
-        if let Some(place) = loaded.file_properties.get(property_name) {
+        if let Some(place) = loaded.file_property(property_name) {
             return Some(place.value_count as usize);
         }
         loaded
-            .fiftyone_properties
-            .iter()
-            .find(|property| property.name() == property_name)
+            .listed_property(property_name)
             .map(|property| property.values().len())
     }
 
@@ -688,32 +696,28 @@ impl DeviceDetectionOnPremiseEngine {
     /// the loaded data file without reading the property's other values, by
     /// the C library's binary search over values in order of their names, as
     /// .NET finds it. So a value the data file holds out of that order can be
-    /// missed. The property's name is matched exactly, and a data file
-    /// property's value by the text of `value_name` before any null, so
-    /// `True\0x` finds `True`.
+    /// missed. The property's name is matched ignoring case, the value's is
+    /// not, and a data file property's value is matched by the text of
+    /// `value_name` before any null, so `True\0x` finds `True`.
     pub fn property_value(
         &self,
         property_name: &str,
         value_name: &str,
     ) -> Result<Option<ValueMetaData>> {
         let loaded = self.loaded.load();
-        if let Some(place) = loaded.file_properties.get(property_name) {
+        if let Some(place) = loaded.file_property(property_name) {
             let value = loaded
                 .manager
                 .data_file_property_value(place.index, value_name)?;
             return Ok(value.as_ref().map(value_metadata));
         }
-        Ok(loaded
-            .fiftyone_properties
-            .iter()
-            .find(|property| property.name() == property_name)
-            .and_then(|property| {
-                property
-                    .values()
-                    .iter()
-                    .find(|value| value.name == value_name)
-                    .cloned()
-            }))
+        Ok(loaded.listed_property(property_name).and_then(|property| {
+            property
+                .values()
+                .iter()
+                .find(|value| value.name == value_name)
+                .cloned()
+        }))
     }
 
     /// Run a detection for `data` into new device data.
