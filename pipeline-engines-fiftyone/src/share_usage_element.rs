@@ -85,7 +85,7 @@
 //! [`Evidence::http_request`]), every value of that request. A key found in
 //! both is shared once, with the evidence's value. Which of the keys it finds
 //! are shared is decided by [`ShareUsageElement::shared_evidence_filter`], and
-//! the `Referer` header is shared up to its first `?`.
+//! the `Referer` header is shared as the address of a page alone.
 //! The ignore filter reads every key of the evidence. Of the web request it
 //! reads the keys that are shared and the ones that are never passed on.
 //!

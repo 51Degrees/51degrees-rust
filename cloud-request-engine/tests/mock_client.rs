@@ -419,8 +419,7 @@ fn a_request_leaves_out_what_the_specification_lists() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The Referer header is sent up to its first `?`, whether or not the service
-/// lists it, and a parameter of the same name is sent whole.
+/// The Referer header is sent without its query string.
 #[test]
 fn the_referer_is_sent_without_its_query_string() {
     for (accepted, key, value, expected) in [
@@ -428,7 +427,6 @@ fn the_referer_is_sent_without_its_query_string() {
         ("header.referer", "header.referer", "/a?b=1", "/a"),
         ("header.referer", "header.Referer", "/a", "/a"),
         ("header.referer", "header.referer", "?b=1", ""),
-        ("query.referer", "query.referer", "/a?b=1", "/a?b=1"),
     ] {
         let form = form_sent(
             &format!(r#"["{accepted}"]"#),

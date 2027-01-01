@@ -44,7 +44,7 @@
 //!    accepted, apart from the reserved names `resource`, `license`, `licence`
 //!    and `values`, the web request key `server.http-request`, and the keys the
 //!    [specification](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
-//!    lists as left out of the request. Those are the `Cookie`,
+//!    lists as left out of the request. Those include the `Cookie`,
 //!    `Authorization`, `Proxy-Authorization`, and `Request-Method` headers, a
 //!    cookie whose name does not start `51D_`, `request-path` and
 //!    `request-query`, the keys in
@@ -53,7 +53,7 @@
 //!    `id.salt` and a query value whose name does not start `51D_`. Where the
 //!    service does not list them, `server.request-scheme` and the `Forwarded`,
 //!    `X-Origin-Proto`, and `X-Forwarded-Proto` headers are left out too. The
-//!    `Referer` header is sent up to its first `?`, as
+//!    `Referer` header is sent as the address of a page alone, as
 //!    [`fiftyone_pipeline_core::passed_on_value`] gives it. It strips
 //!    each key's prefix following the evidence precedence rules, so
 //!    `query.user-agent` becomes `user-agent` and a query value beats a header
