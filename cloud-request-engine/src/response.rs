@@ -35,6 +35,9 @@
 //!   '[url]' returned status code '[code]' with content [body]`.
 //! - Any entries in a top-level `warnings` array are returned so the caller can
 //!   log them.
+//!
+//! The message for a 429 ends with the value of its `Retry-After` header, such
+//! as `(Retry-After: 60)`.
 
 use fiftyone_pipeline_core::Error;
 
@@ -115,6 +118,7 @@ pub(crate) fn validate_keeping_warnings(
     let clean = |text: &str| secrets.clean(text);
     let retry_after = parse_retry_after(response.retry_after.as_deref())
         .filter(|&seconds| !secrets.hides_number(seconds));
+    let retry_text = retry_after_text(response, secrets);
     let body = response.body.as_str();
     let mut messages: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -159,7 +163,7 @@ pub(crate) fn validate_keeping_warnings(
                 let error = cloud_error(
                     response.status,
                     retry_after,
-                    format!("failed to parse the cloud service response as JSON: {e}"),
+                    format!("failed to parse the cloud service response as JSON: {e}{retry_text}"),
                 );
                 return (Err(error), warnings);
             }
@@ -200,11 +204,25 @@ pub(crate) fn validate_keeping_warnings(
                  https://51degrees.com/configure?utm_source=code&utm_medium=comment&utm_campaign=51degrees-rust&utm_content=cloud-request-engine-src-response.rs&utm_term=resource-key-invalid",
             );
         }
+        message.push_str(&retry_text);
         (
             Err(cloud_error(response.status, retry_after, message)),
             warnings,
         )
     }
+}
+
+/// What the message for a 429 ends with, being its `Retry-After` header as the
+/// service wrote it, seconds or a date, without the values `secrets` leaves
+/// out. Empty for any other status, and where the header is missing or blank.
+fn retry_after_text(response: &CloudHttpResponse, secrets: &Secrets) -> String {
+    let value = response.retry_after.as_deref().unwrap_or_default().trim();
+    let hidden =
+        parse_retry_after(Some(value)).is_some_and(|seconds| secrets.hides_number(seconds));
+    if response.status != 429 || value.is_empty() || hidden {
+        return String::new();
+    }
+    format!(" (Retry-After: {})", truncate(&secrets.clean(value), 100))
 }
 
 /// Build an [`Error::CloudRequest`] from the status, retry hint and message.
@@ -349,6 +367,50 @@ mod tests {
         };
         assert_eq!(status_code, 429);
         assert_eq!(retry_after_seconds, Some(30));
+    }
+
+    /// The message of a 429 ends with the value of its `Retry-After` header,
+    /// whatever the body holds. Another status, or a 429 without the header,
+    /// gives none.
+    #[test]
+    fn the_message_of_a_429_gives_its_retry_after() {
+        const DATE: &str = "Fri, 01 Jan 2027 00:00:00 GMT";
+        let errors = r#"{"errors":["slow down"]}"#;
+        for (status, body, header, expected, seconds) in [
+            (429, errors, Some("42"), Some("42"), Some(42)),
+            (429, errors, Some(DATE), Some(DATE), None),
+            (429, "", Some(" 42 "), Some("42"), Some(42)),
+            (429, "{}", Some("42"), Some("42"), Some(42)),
+            (429, "<html>", Some("42"), Some("42"), Some(42)),
+            (429, r#"{"a":1}"#, Some("42"), Some("42"), Some(42)),
+            (429, errors, None, None, None),
+            (429, errors, Some(" "), None, None),
+            (503, errors, Some("42"), None, Some(42)),
+        ] {
+            let resp = CloudHttpResponse {
+                status,
+                body: body.to_owned(),
+                retry_after: header.map(str::to_owned),
+            };
+            let case = format!("{status} {body:?} {header:?}");
+            let err = validate_response(&resp, "https://x/json", true).unwrap_err();
+            let Error::CloudRequest {
+                retry_after_seconds,
+                message,
+                ..
+            } = err
+            else {
+                panic!("expected cloud error");
+            };
+            assert_eq!(retry_after_seconds, seconds, "{case}");
+            match expected {
+                Some(value) => assert!(
+                    message.ends_with(&format!(" (Retry-After: {value})")),
+                    "{case}: {message}"
+                ),
+                None => assert!(!message.contains("Retry-After"), "{case}: {message}"),
+            }
+        }
     }
 
     #[test]

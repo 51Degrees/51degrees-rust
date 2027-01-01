@@ -66,7 +66,8 @@ pub struct CloudHttpResponse {
     /// for transport-level failures surfaced by the service, plain text.
     pub body: String,
     /// The value of the `Retry-After` header, if the service supplied one. This
-    /// is parsed by the engine into a retry hint, chiefly for `429` responses.
+    /// is parsed by the engine into a retry hint, chiefly for `429` responses,
+    /// whose error message ends with the value.
     pub retry_after: Option<String>,
 }
 
