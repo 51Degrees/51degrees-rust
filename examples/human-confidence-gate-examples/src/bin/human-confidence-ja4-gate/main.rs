@@ -116,6 +116,7 @@ const DROPPED: [&str; 13] = [
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .timeout(TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("the HTTP client starts")
 });

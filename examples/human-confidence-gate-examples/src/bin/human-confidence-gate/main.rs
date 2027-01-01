@@ -101,6 +101,7 @@ static GA4_ENDPOINT: LazyLock<String> = LazyLock::new(|| {
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .timeout(TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("the HTTP client starts")
 });
