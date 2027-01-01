@@ -37,8 +37,9 @@ use url::Url;
 
 use crate::constants::{
     ALLOW_VALUES, CRAWLER_NAME, CRAWLER_PRODUCT_TOKENS, CRAWLER_URL, CRAWLER_USAGE,
-    DISALLOW_VALUES, ELEMENT_DATA_KEY, PROPERTY_ANNOTATED_TEXT, PROPERTY_CATEGORY,
-    PROPERTY_PLAIN_TEXT, TDL_EVIDENCE_KEY, USAGE_EVIDENCE_KEY_PREFIX,
+    DESCRIPTION_ANNOTATED_TEXT, DESCRIPTION_PLAIN_TEXT, DISALLOW_VALUES, ELEMENT_DATA_KEY,
+    PROPERTY_ANNOTATED_TEXT, PROPERTY_CATEGORY, PROPERTY_PLAIN_TEXT, TDL_EVIDENCE_KEY,
+    USAGE_EVIDENCE_KEY_PREFIX,
 };
 use crate::data::{RobotsTxtData, ROBOTS_TXT_DATA_KEY};
 use crate::model::{CrawlerModel, RobotsTxtModel, UsageModel};
@@ -209,11 +210,7 @@ impl State {
                 .filter(|name| {
                     wanted.is_empty() || wanted.iter().any(|want| want.eq_ignore_ascii_case(name))
                 })
-                .map(|name| {
-                    AspectPropertyMetaData::new(name, ELEMENT_DATA_KEY, PropertyValueType::String)
-                        .with_data_tiers([tier.as_str()])
-                        .map_core(|core| core.with_category(PROPERTY_CATEGORY))
-                })
+                .map(|name| text_property(name, &tier))
                 .collect();
         let properties = aspect_properties
             .iter()
@@ -235,6 +232,18 @@ impl State {
             .iter()
             .any(|property| property.name.eq_ignore_ascii_case(name))
     }
+}
+
+/// The metadata of one of the engine's two texts.
+fn text_property(name: &str, tier: &str) -> AspectPropertyMetaData {
+    let description = match name {
+        PROPERTY_ANNOTATED_TEXT => DESCRIPTION_ANNOTATED_TEXT,
+        _ => DESCRIPTION_PLAIN_TEXT,
+    };
+    AspectPropertyMetaData::new(name, ELEMENT_DATA_KEY, PropertyValueType::String)
+        .with_description(description)
+        .with_data_tiers([tier])
+        .map_core(|core| core.with_category(PROPERTY_CATEGORY))
 }
 
 /// The data file indexes of the crawler properties, or [`None`] for one the
@@ -619,6 +628,28 @@ impl RobotsTxtEngineBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_text_has_its_own_description_and_the_tier() {
+        for (name, description) in [
+            (
+                PROPERTY_ANNOTATED_TEXT,
+                "A version of the robots.txt not intended for production use that contains \
+                 comments explaining how each crawler is being treated and URLs to find out more \
+                 information.",
+            ),
+            (
+                PROPERTY_PLAIN_TEXT,
+                "A simple version of the robots.txt lines with minimal comments.",
+            ),
+        ] {
+            let property = text_property(name, "Enterprise");
+            assert_eq!(property.name(), name);
+            assert_eq!(property.description(), description);
+            assert_eq!(property.data_tiers_where_present(), ["Enterprise"]);
+            assert_eq!(property.core().category, PROPERTY_CATEGORY);
+        }
+    }
 
     #[test]
     fn usages_keep_empty_values_and_product_tokens_do_not() {

@@ -237,12 +237,7 @@ impl State {
                     }),
             );
         }
-        let profiles = AspectPropertyMetaData::new(
-            PROFILES_PROPERTY_NAME,
-            data_key,
-            PropertyValueType::ElementDataList,
-        )
-        .map_core(|core| core.with_item_properties(items));
+        let profiles = profiles_property(data_key, &tier, items);
         let filter = EvidenceKeyFilterWhitelist::new(
             lookup.iter().map(|lookup| lookup.evidence_key.as_str()),
         );
@@ -255,6 +250,22 @@ impl State {
             aspect_properties: vec![profiles],
         }
     }
+}
+
+/// The metadata of the list of profiles, each holding `items`.
+fn profiles_property(
+    data_key: &str,
+    tier: &str,
+    items: Vec<PropertyMetaData>,
+) -> AspectPropertyMetaData {
+    AspectPropertyMetaData::new(
+        PROFILES_PROPERTY_NAME,
+        data_key,
+        PropertyValueType::ElementDataList,
+    )
+    .with_description("The device profiles that hold the value given in the Evidence.")
+    .with_data_tiers([tier])
+    .map_core(|core| core.with_item_properties(items))
 }
 
 /// The [`DeviceDetectionOnPremiseEngine`] among the pipeline's elements.
@@ -668,6 +679,19 @@ mod tests {
             .set_element_data_key("")
             .build()
             .is_err());
+    }
+
+    #[test]
+    fn the_profiles_have_a_description_and_the_tier() {
+        let item = PropertyMetaData::new("ProfileId", "hardware", PropertyValueType::String);
+        let profiles = profiles_property("hardware", "Enterprise", vec![item.clone()]);
+        assert_eq!(profiles.name(), "Profiles");
+        assert_eq!(
+            profiles.description(),
+            "The device profiles that hold the value given in the Evidence."
+        );
+        assert_eq!(profiles.data_tiers_where_present(), ["Enterprise"]);
+        assert_eq!(profiles.core().item_properties, [item]);
     }
 
     #[test]
