@@ -33,7 +33,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use human_confidence_examples::{
-    app, has_human_confidence, is_level, Settings, CONTACT_URL, DEFAULT_PORT, FIND_OUT_MORE,
+    app, has_human_confidence, is_level, no_value_message, Settings, CONTACT_URL, DEFAULT_PORT,
+    FIND_OUT_MORE,
 };
 
 const RESOURCE_KEY: &str = "resource-key-placeholder";
@@ -60,6 +61,8 @@ struct Cloud {
     has_property: bool,
     /// Answer the passive call as for a key without the properties.
     no_source: bool,
+    /// Answer the passive call without the properties.
+    left_out: bool,
     /// Answer the passive call with a sealed result and no source, as the
     /// cloud answers a call that presents a Resource Key.
     passive_sealed: bool,
@@ -157,6 +160,9 @@ async fn json(
         }))
         .into_response();
     }
+    if cloud.left_out {
+        return Json(serde_json::json!({ "device": { "ismobile": false } })).into_response();
+    }
     if cloud.no_source {
         return Json(serde_json::json!({
             "derived": {
@@ -220,6 +226,11 @@ async fn demo(cloud: Cloud) -> (Arc<Cloud>, String) {
 async fn demo_with(cloud: Cloud, license_key: Option<&str>) -> (Arc<Cloud>, String) {
     let (cloud, api) = fake_cloud(cloud).await;
     let human_confidence = has_human_confidence(&api, RESOURCE_KEY).await.unwrap();
+    let no_value = if human_confidence {
+        None
+    } else {
+        no_value_message(&api, RESOURCE_KEY).await.unwrap()
+    };
     let log = Arc::new(Mutex::new(Vec::new()));
     let lines = log.clone();
     let address = serve(app(Settings {
@@ -227,6 +238,7 @@ async fn demo_with(cloud: Cloud, license_key: Option<&str>) -> (Arc<Cloud>, Stri
         license_key: license_key.map(str::to_owned),
         api,
         human_confidence,
+        no_value,
         log: Some(Arc::new(move |line: &str| {
             lines.lock().unwrap().push(line.to_owned())
         })),
@@ -435,6 +447,23 @@ async fn passive_without_the_source_reports_none() {
         answer["humanConfidence"].is_null(),
         "no level is made up: {answer}"
     );
+    // The cloud's reason for each goes to the page, which shows it.
+    assert_eq!(answer["sourceMessage"], "Not in this key.");
+    assert_eq!(answer["humanConfidenceMessage"], "Not in this key.");
+}
+
+#[tokio::test]
+async fn the_page_shows_why_a_property_has_no_value() {
+    let (_, base) = demo(with_property()).await;
+    let page = reqwest::get(&base).await.unwrap().text().await.unwrap();
+    for message in [
+        "answer.sourceMessage",
+        "answer.humanConfidenceMessage",
+        "derived.humanconfidencesourcenullreason",
+        "derived.humanconfidencenullreason",
+    ] {
+        assert!(page.contains(message), "the page never shows {message}");
+    }
 }
 
 /// A sealed result, as the cloud gives one to a Resource Key call.
@@ -742,8 +771,9 @@ async fn active_without_a_sealed_value_says_so() {
 }
 #[tokio::test]
 async fn a_key_without_the_property_links_to_contact_us() {
-    let (_, base) = demo(Cloud {
+    let (cloud, base) = demo(Cloud {
         has_property: false,
+        left_out: true,
         ..with_property()
     })
     .await;
@@ -753,6 +783,31 @@ async fn a_key_without_the_property_links_to_contact_us() {
         CONTACT_URL.replace('&', "&amp;")
     )));
     assert!(page.contains("HumanConfidence"));
+    // The server read the property once. The page and the passive answer show
+    // the package's message that says why it has no value.
+    assert_eq!(*cloud.unredeemed.lock().unwrap(), 1);
+    let answer: serde_json::Value = reqwest::get(format!("{base}passive"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(answer["humanConfidence"].is_null(), "{answer}");
+    assert!(answer["sourceMessage"].is_null(), "{answer}");
+    let message = answer["humanConfidenceMessage"]
+        .as_str()
+        .expect("a message");
+    assert!(
+        message.to_lowercase().contains("humanconfidence"),
+        "{message}"
+    );
+    assert!(
+        page.contains(&format!(
+            "HumanConfidence has no value. {}</p>",
+            message.replace('&', "&amp;").replace('"', "&quot;")
+        )),
+        "the page shows no message: {message}"
+    );
     assert_eq!(
         CONTACT_URL,
         format!("https://51degrees.com/contact-us?{TAGS}src-lib.rs&utm_term=human-confidence")

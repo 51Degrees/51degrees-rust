@@ -32,7 +32,8 @@
 //!    a level from the page, because a level a browser sends can be forged.
 //!    The call presents the Resource Key, so the cloud answers it as it
 //!    answers a browser, with a sealed result. The page is
-//!    told the result is sealed, and is never shown it as a level.
+//!    told the result is sealed, and is never shown it as a level. Where a
+//!    Property has no value, the page shows the message that says why.
 //! 2. Active. The page loads the 51Degrees client script. When it completes,
 //!    `HumanConfidenceSource` is `Active` and `HumanConfidence` holds a
 //!    sealed value the browser can't read or change.
@@ -67,8 +68,8 @@ use axum::Router;
 use examples_web_shared::serve_css;
 use fiftyone_cloud_request_engine::{
     human_confidence, AsyncCloudHttpClient, CloudHttpRequest, CloudHttpResponse,
-    CloudRequestEngine, HttpMethod, HumanConfidenceTransactions, LocalBoxFuture, PAGE_EVIDENCE,
-    SEALED_RESULT_EVIDENCE,
+    CloudRequestEngine, DerivedCloudEngine, HttpMethod, HumanConfidenceTransactions,
+    LocalBoxFuture, DERIVED_DATA_KEY, PAGE_EVIDENCE, SEALED_RESULT_EVIDENCE,
 };
 use fiftyone_pipeline_core::{Evidence, Pipeline};
 use serde_json::{json, Value};
@@ -114,6 +115,10 @@ pub struct Settings {
     /// Whether the Resource Key includes HumanConfidence. When it doesn't,
     /// the page says so and links to [`CONTACT_URL`].
     pub human_confidence: bool,
+    /// The package's message for why HumanConfidence has no value, from
+    /// [`no_value_message`]. The page shows it where the Resource Key lacks
+    /// the property.
+    pub no_value: Option<String>,
     /// Where the server writes the two Properties it read for each sealed
     /// value. The console when `None`.
     pub log: Option<Arc<dyn Fn(&str) + Send + Sync>>,
@@ -205,6 +210,38 @@ pub async fn has_human_confidence(api: &str, resource_key: &str) -> anyhow::Resu
     Ok(names_property(&answer))
 }
 
+/// Why HumanConfidence has no value for this Resource Key, in the package's
+/// own words, or `None` where it has one or no answer came. It reads the
+/// property once through a Pipeline, which is one request to the cloud after
+/// the engine's two for what the key allows.
+pub async fn no_value_message(api: &str, resource_key: &str) -> anyhow::Result<Option<String>> {
+    let engine = Arc::new(
+        CloudRequestEngine::builder()
+            .endpoint(api)
+            .resource_key(resource_key)
+            .timeout(TIMEOUT)
+            .async_http_client(Arc::new(Transport(client())))
+            .build_async()
+            .await?,
+    );
+    let derived = DerivedCloudEngine::builder()
+        .cloud_request_engine(engine.clone())
+        .build()?;
+    let pipeline = Pipeline::builder()
+        .add_element(engine.clone())
+        .add_element(Arc::new(derived))
+        .build()?;
+    let mut data = pipeline.create_flow_data();
+    engine.fetch(&mut data).await;
+    data.process()?;
+    // A property with no value has a message that says why. An application
+    // shows or logs it rather than treating the property as an error.
+    let message = data
+        .get(DERIVED_DATA_KEY)
+        .and_then(|derived| derived.human_confidence().value().err().map(|e| e.message));
+    Ok(message)
+}
+
 /// True when any object in the answer has a `Name` of [`PROPERTY`].
 fn names_property(value: &Value) -> bool {
     match value {
@@ -257,11 +294,18 @@ async fn home(State(demo): State<Arc<Demo>>) -> Response {
         .replace("__SCRIPT__", &script)
         .replace("__PAGE__", &page_id);
     if !settings.human_confidence {
+        let message = match &settings.no_value {
+            Some(message) => format!(
+                "<p class=\"c-eg-page__lead\">{PROPERTY} has no value. {}</p>\n  ",
+                escaped(message)
+            ),
+            None => String::new(),
+        };
         let notice = format!(
             "<p class=\"c-eg-page__lead\"><strong>This Resource Key doesn't \
              include the {PROPERTY} property.</strong> \
              <a href=\"{}\">Contact us</a> to add it.</p>\n  \
-             <table class=\"c-eg-table\">",
+             {message}<table class=\"c-eg-table\">",
             CONTACT_URL.replace('&', "&amp;")
         );
         page = page.replacen("<table class=\"c-eg-table\">", &notice, 1);
@@ -274,6 +318,14 @@ async fn home(State(demo): State<Arc<Demo>>) -> Response {
         page,
     )
         .into_response()
+}
+
+/// `text` with the characters HTML gives a meaning to escaped.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// [`PAGE`] with a "Find out more" section, set apart by a rule, before its
@@ -395,9 +447,17 @@ async fn ask_passive(
     // A call that presents the Resource Key gets a sealed result, which is
     // not a level, so it is reported as sealed and its text stays here.
     let sealed = value.is_some_and(|value| !value.trim().is_empty() && !is_level(value));
+    // A property with no value comes with the cloud's reason, which the page
+    // shows. Where the cloud leaves HumanConfidence out, the page shows the
+    // message the package gave at start-up, if there is one.
+    let message = derived["humanconfidencenullreason"]
+        .as_str()
+        .or(demo.settings.no_value.as_deref());
     Ok(json!({
         "source": derived["humanconfidencesource"].as_str(),
+        "sourceMessage": derived["humanconfidencesourcenullreason"].as_str(),
         "humanConfidence": value.filter(|value| is_level(value)),
+        "humanConfidenceMessage": message,
         "sealed": sealed,
     }))
 }
