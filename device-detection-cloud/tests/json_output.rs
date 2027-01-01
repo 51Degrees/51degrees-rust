@@ -72,17 +72,45 @@ const DEVICE_RESPONSE: &str = r#"{
     }
 }"#;
 
-/// Answers each cloud endpoint from the fixtures above.
-struct FakeCloud;
+/// A JavaScript Property that the page runs only when asked, and a Property
+/// it helps.
+const DELAYED_PROPERTIES: &str = r#"{
+    "Products": {
+        "device": {
+            "DataTier": "CloudV4",
+            "Properties": [
+                { "Name": "HardwareName", "Type": "Array", "Category": "Hardware",
+                  "EvidenceProperties": ["JavascriptHardwareProfile"] },
+                { "Name": "JavascriptHardwareProfile", "Type": "JavaScript",
+                  "Category": "Javascript", "DelayExecution": true }
+            ]
+        }
+    }
+}"#;
+
+/// The answer with a value for each of [`DELAYED_PROPERTIES`].
+const DELAYED_RESPONSE: &str = r#"{
+    "device": {
+        "hardwarename": ["A"],
+        "javascripthardwareprofile": "window.a=1;"
+    }
+}"#;
+
+/// Answers the properties endpoint and the data endpoint with the text
+/// given.
+struct FakeCloud {
+    properties: &'static str,
+    data: &'static str,
+}
 
 impl CloudHttpClient for FakeCloud {
     fn send(&self, request: &CloudHttpRequest) -> Result<CloudHttpResponse, String> {
         let body = if request.url.contains("accessibleproperties") {
-            ACCESSIBLE_PROPERTIES
+            self.properties
         } else if request.url.contains("evidencekeys") {
             EVIDENCE_KEYS
         } else {
-            DEVICE_RESPONSE
+            self.data
         };
         Ok(CloudHttpResponse {
             status: 200,
@@ -94,11 +122,11 @@ impl CloudHttpClient for FakeCloud {
 
 /// Run one request through the Sequence element, the cloud engines and the
 /// JSON builder, and return the JSON builder's output.
-fn json_output() -> Value {
+fn json_output(cloud: FakeCloud) -> Value {
     let request_engine = Arc::new(
         CloudRequestEngine::builder()
             .resource_key("test-resource-key")
-            .http_client(Arc::new(FakeCloud))
+            .http_client(Arc::new(cloud))
             .build()
             .expect("request engine builds"),
     );
@@ -130,9 +158,31 @@ fn json_output() -> Value {
     serde_json::from_str(&text).expect("the output is JSON")
 }
 
+/// The page is told which JavaScript Property it runs only when asked, and
+/// which Property that one helps, from the service's property list.
+#[test]
+fn a_delayed_property_and_the_one_it_helps_are_marked() {
+    let json = json_output(FakeCloud {
+        properties: DELAYED_PROPERTIES,
+        data: DELAYED_RESPONSE,
+    });
+    assert_eq!(
+        json["device"],
+        json!({
+            "hardwarename": ["A"],
+            "hardwarenameevidenceproperties": ["device.javascripthardwareprofile"],
+            "javascripthardwareprofile": "window.a=1;",
+            "javascripthardwareprofiledelayexecution": true
+        })
+    );
+}
+
 #[test]
 fn a_null_property_is_written_as_null_with_its_reason() {
-    let json = json_output();
+    let json = json_output(FakeCloud {
+        properties: ACCESSIBLE_PROPERTIES,
+        data: DEVICE_RESPONSE,
+    });
     assert_eq!(
         json["device"],
         json!({
