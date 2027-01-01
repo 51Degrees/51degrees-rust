@@ -36,6 +36,9 @@
 //                                  settings
 //   _51DEGREES_CLOUD_ENDPOINT      the API base, ending /api/v4/
 //   _51DEGREES_EXAMPLE_HTTP_PORTS  the port, 5151 unless set
+//
+// Command line option, used in place of its variable:
+//   --license-key <key>            the License Key
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::net::{IpAddr, SocketAddr};
@@ -57,6 +60,36 @@ fn setting(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+/// A key from its command line option, as `--name value` or `--name=value`,
+/// or from its environment variable when the option is missing or empty. An
+/// option with no value ends the example, and no message shows a key.
+fn key(option: &str, variable: &str) -> String {
+    let mut given = String::new();
+    let mut arguments = env::args_os().skip(1);
+    while let Some(argument) = arguments.next() {
+        let argument = argument.to_string_lossy();
+        let Some(rest) = argument.strip_prefix(option) else {
+            continue;
+        };
+        if let Some(value) = rest.strip_prefix('=') {
+            given = value.to_owned();
+        } else if rest.is_empty() {
+            let value = arguments.next().unwrap_or_else(|| "--".into());
+            let value = value.to_string_lossy();
+            if value.starts_with("--") {
+                eprintln!("{option} needs a value");
+                std::process::exit(2);
+            }
+            given = value.into_owned();
+        }
+    }
+    if given.is_empty() {
+        setting(variable, "")
+    } else {
+        given
+    }
+}
+
 static CLOUD: LazyLock<String> = LazyLock::new(|| {
     let base = setting(
         "_51DEGREES_CLOUD_ENDPOINT",
@@ -65,7 +98,7 @@ static CLOUD: LazyLock<String> = LazyLock::new(|| {
     format!("{}/", base.trim_end_matches('/'))
 });
 // Stays on the server.
-static LICENSE: LazyLock<String> = LazyLock::new(|| setting("_51DEGREES_LICENSE_KEY", ""));
+static LICENSE: LazyLock<String> = LazyLock::new(|| key("--license-key", "_51DEGREES_LICENSE_KEY"));
 // The request headers your TLS terminator or load balancer puts the
 // visitor's JA4 and HTTP/2 settings in. Without them the answer has no
 // value.
@@ -408,6 +441,8 @@ async fn main() {
     let app = Router::new()
         .fallback(handle)
         .into_make_service_with_connect_info::<SocketAddr>();
+    // Read the key now, so an option with no value ends the example here.
+    LazyLock::force(&LICENSE);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", *PORT))
         .await
         .expect("the port is free");

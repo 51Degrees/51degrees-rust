@@ -159,17 +159,46 @@ async fn record(
 struct Example {
     url: String,
     child: Child,
+    out: Option<JoinHandle<String>>,
     err: Option<JoinHandle<String>>,
 }
 
 impl Example {
     fn start(file: &str, base: &str, env: &[(&str, &str)]) -> Example {
+        Example::start_with(file, base, env, &[])
+    }
+
+    /// Starts the example with these command line arguments too. Another
+    /// program can take the port before the example does, so that is tried
+    /// again with another port.
+    fn start_with(file: &str, base: &str, env: &[(&str, &str)], arguments: &[&str]) -> Example {
+        let mut printed = String::new();
+        for _ in 0..5 {
+            match Example::try_start(file, base, env, arguments) {
+                Ok(example) => return example,
+                Err(text) => printed = text,
+            }
+            if !printed.contains("the port is free") {
+                break;
+            }
+        }
+        panic!("the example ended before it started serving: {printed}");
+    }
+
+    /// Starts the example, or gives what it printed when it ends first.
+    fn try_start(
+        file: &str,
+        base: &str,
+        env: &[(&str, &str)],
+        arguments: &[&str],
+    ) -> Result<Example, String> {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap()
             .port();
         let mut command = Command::new(file);
+        command.args(arguments);
         // The test's own environment, as the other example tests pass it, so
         // Windows keeps what its networking needs, less any 51Degrees name.
         for (name, _) in std::env::vars_os() {
@@ -195,28 +224,40 @@ impl Example {
             text
         });
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut line = String::new();
+        let mut printed_so_far = String::new();
         let mut err = Some(err);
         loop {
-            line.clear();
+            let mut line = String::new();
             let read = stdout.read_line(&mut line).unwrap();
+            printed_so_far.push_str(&line);
             if read == 0 {
-                let printed = err.take().unwrap().join().unwrap_or_default();
-                panic!("the example ended before it started serving: {printed}");
+                let _ = child.wait();
+                return Err(err.take().unwrap().join().unwrap_or_default());
             }
             if line.contains("Open http://localhost:") {
                 break;
             }
         }
         // Keep reading, so the example never blocks on a full pipe.
-        std::thread::spawn(move || {
-            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+        let out = std::thread::spawn(move || {
+            let _ = stdout.read_to_string(&mut printed_so_far);
+            printed_so_far
         });
-        Example {
+        Ok(Example {
             url: format!("http://127.0.0.1:{port}"),
             child,
+            out: Some(out),
             err,
-        }
+        })
+    }
+
+    /// Stops the example, and gives all it printed.
+    fn stop(mut self) -> String {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let out = self.out.take().unwrap().join().unwrap();
+        let err = self.err.take().unwrap().join().unwrap();
+        out + &err
     }
 }
 
@@ -754,4 +795,147 @@ async fn ja4_never_sends_an_oversized_body() {
     let page = browser.visit("/products/1").await;
     assert_eq!(location(&page).as_deref(), Some("/challenge"));
     assert_eq!(cloud.calls_to("/json").len(), 0);
+}
+
+// The keys as options, for both gates.
+
+const OPTION_LICENSE: &str = "AQOptionLicenseKey";
+const OPTION_RESOURCE: &str = "AQOptionResourceKey";
+
+/// The options that give both keys, as `--name value` and as `--name=value`.
+fn key_options() -> [Vec<String>; 2] {
+    let named = [
+        ("--resource-key", OPTION_RESOURCE),
+        ("--license-key", OPTION_LICENSE),
+    ];
+    [
+        named
+            .iter()
+            .flat_map(|(name, value)| [name.to_string(), value.to_string()])
+            .collect(),
+        named
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect(),
+    ]
+}
+
+/// The environment with the variables of both keys, and with none of them.
+/// An empty variable is the same as one that isn't set.
+const KEY_ENVS: [&[(&str, &str)]; 2] = [
+    &[],
+    &[
+        ("_51DEGREES_RESOURCE_KEY", ""),
+        ("_51DEGREES_LICENSE_KEY", ""),
+    ],
+];
+
+/// The output of an example names none of the keys.
+fn assert_no_key(printed: &str) {
+    for key in [LICENSE, RESOURCE, OPTION_LICENSE, OPTION_RESOURCE] {
+        assert!(!printed.contains(key), "{key} was printed: {printed}");
+    }
+}
+
+#[tokio::test]
+async fn step1_takes_its_keys_as_options_before_the_variables() {
+    for arguments in key_options() {
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        for env in KEY_ENVS {
+            let cloud = StandIn::start(|_| redeemed("success", "High")).await;
+            let example = Example::start_with(STEP1, &cloud.base, env, &arguments);
+            let browser = Browser::new(&example, &[]);
+            let html = browser.visit("/products/1").await.text().await.unwrap();
+            assert!(html.contains(&format!("/api/v4/{OPTION_RESOURCE}.js")));
+            assert!(!html.contains(OPTION_LICENSE));
+            browser.post(SEALED).await;
+            let call = cloud.calls_to("/hc/redeem").remove(0);
+            assert_eq!(call.headers["x-51d-license-key"], OPTION_LICENSE);
+            assert_no_key(&example.stop());
+        }
+    }
+}
+
+#[tokio::test]
+async fn ja4_takes_its_license_key_as_an_option_before_the_variable() {
+    for arguments in key_options() {
+        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        for env in KEY_ENVS {
+            let env = [env, &JA4_ENV].concat();
+            let cloud = StandIn::start(|call| ja4_answer(call, r#""High""#)).await;
+            let example = Example::start_with(JA4, &cloud.base, &env, &arguments);
+            let browser = Browser::new(&example, &MEASURED);
+            assert_eq!(browser.visit("/products/1").await.status(), 200);
+            let call = cloud.calls_to("/json").remove(0);
+            assert_eq!(call.all("license"), [OPTION_LICENSE]);
+            assert_no_key(&example.stop());
+        }
+    }
+}
+
+/// An argument that isn't one of the options changes nothing, and nor does an
+/// option with an empty value.
+#[tokio::test]
+async fn other_arguments_leave_the_keys_of_the_variables() {
+    let arguments = ["a-word", "--other", "--license-keys=x", "--license-key="];
+    let cloud = StandIn::start(|_| redeemed("success", "High")).await;
+    let example = Example::start_with(STEP1, &cloud.base, &[], &arguments);
+    let browser = Browser::new(&example, &[]);
+    let html = browser.visit("/products/1").await.text().await.unwrap();
+    assert!(html.contains(&format!("/api/v4/{RESOURCE}.js")));
+    browser.post(SEALED).await;
+    let call = cloud.calls_to("/hc/redeem").remove(0);
+    assert_eq!(call.headers["x-51d-license-key"], LICENSE);
+    drop(example);
+
+    let cloud = StandIn::start(|call| ja4_answer(call, r#""High""#)).await;
+    let example = Example::start_with(JA4, &cloud.base, &JA4_ENV, &arguments);
+    let browser = Browser::new(&example, &MEASURED);
+    browser.visit("/products/1").await;
+    let call = cloud.calls_to("/json").remove(0);
+    assert_eq!(call.all("license"), [LICENSE]);
+}
+
+/// An option with no value ends the example before it serves, with a message
+/// that names the option and no key.
+#[test]
+fn an_option_with_no_value_ends_the_example() {
+    let resource = format!("--resource-key={OPTION_RESOURCE}");
+    for (file, arguments, named) in [
+        (
+            STEP1,
+            vec![resource.as_str(), "--license-key"],
+            "--license-key",
+        ),
+        (
+            STEP1,
+            vec!["--license-key", resource.as_str()],
+            "--license-key",
+        ),
+        (STEP1, vec!["--resource-key"], "--resource-key"),
+        (
+            JA4,
+            vec![resource.as_str(), "--license-key"],
+            "--license-key",
+        ),
+    ] {
+        // The port is taken, so an example that goes on to serve ends too.
+        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = taken.local_addr().unwrap().port().to_string();
+        let output = Command::new(file)
+            .args(&arguments)
+            .env("_51DEGREES_LICENSE_KEY", LICENSE)
+            .env("_51DEGREES_RESOURCE_KEY", RESOURCE)
+            .env("_51DEGREES_EXAMPLE_HTTP_PORTS", port)
+            .output()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{printed}");
+        assert!(
+            printed.contains(&format!("{named} needs a value")),
+            "{printed}"
+        );
+        assert_no_key(&printed);
+    }
 }
