@@ -18,8 +18,10 @@ created on. The page runs the full flow the way production does:
    asks for every kind of identifier at once and the page shows all six.
 2. **Verify** it with `verify-full`, again from the browser, so the cloud
    observes the browser's live connection. The answer is only an encrypted
-   `result` that the browser can neither read nor forge, with the signature
-   outcome and the creator context verdict sealed inside it.
+   `sealedResult` that the browser can neither read nor forge, with the
+   signature outcome and the creator context verdict sealed inside it. The
+   page reads `result` where the answer has no `sealedResult`, and sends its
+   challenge as both `challenge` and `transaction`.
 3. **Redeem** the encrypted result on the demo's own server, which parses
    the 51Did, checks its signature offline against the cloud's public key
    for its date, then calls `redeem` with the 51Did, the encrypted result

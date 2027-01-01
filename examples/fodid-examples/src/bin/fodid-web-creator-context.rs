@@ -32,9 +32,10 @@
 //! 1. Create. The browser calls the cloud `json` endpoint, which issues a
 //!    51Did for the calling connection.
 //! 2. Verify. The browser calls `verify-full`, so the cloud observes the
-//!    browser's live connection. The answer is only an encrypted `result`
-//!    that the browser can neither read nor forge, with the signature
-//!    outcome and the creator context verdict sealed inside it.
+//!    browser's live connection. The answer is only an encrypted
+//!    `sealedResult` that the browser can neither read nor forge, with the
+//!    signature outcome and the creator context verdict sealed inside it. The
+//!    page reads `result` where the answer has no `sealedResult`.
 //! 3. Redeem. The page hands the encrypted result to this server, which
 //!    parses the 51Did, checks its signature offline against the cloud's
 //!    public key for its date, then calls `redeem` with the 51Did, the
@@ -889,6 +890,20 @@ mod tests {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         let second = challenge_of(&body_string(get(&app, "/").await).await);
         assert_ne!(first, second);
+    }
+
+    /// The page and its shell commands take the sealed result from
+    /// `sealedResult`, or from `result` where the answer has no
+    /// `sealedResult`, and send the page's challenge to `verify-full` under
+    /// both of its names.
+    #[test]
+    fn the_page_uses_both_names_of_the_sealed_result_and_the_transaction() {
+        assert!(PAGE.contains("verified.sealedResult || verified.result"));
+        assert!(PAGE.contains("\\\"(sealedResult|result)\\\":"));
+        assert!(PAGE.contains("if ($V.sealedResult) { $V.sealedResult } else { $V.result }"));
+        let both = "\"?challenge=\" + CHALLENGE + \"&transaction=\" + CHALLENGE";
+        assert_eq!(PAGE.matches(both).count(), 2);
+        assert_eq!(PAGE.matches("\"?challenge=\"").count(), 2);
     }
 
     /// The route through this server is optional. When it cannot be built the
