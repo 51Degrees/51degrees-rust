@@ -29,7 +29,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use fiftyone_cloud_request_engine::{
-    CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine, LruCache,
+    BrowserDerivedCloudEngine, CloudHttpClient, CloudHttpRequest, CloudHttpResponse,
+    CloudRequestEngine, DerivedCloudEngine, LruCache,
 };
 use fiftyone_pipeline_core::{Evidence, Pipeline, Result};
 
@@ -615,6 +616,87 @@ fn a_request_with_a_license_key_in_its_evidence_is_cached() {
         }
         assert_eq!(requests.load(Ordering::Relaxed), 1, "{key}");
     }
+}
+
+const NO_DERIVED_PRODUCT: &str = "WARN Aspect properties could not be loaded for \
+     DerivedCloudEngine - 'derived'. The resource key does not include access to any \
+     properties under 'derived'.";
+
+/// A Resource Key with no `derived` Properties is logged once for each derived
+/// cloud engine, and not again for each request.
+#[test]
+fn a_missing_derived_product_is_logged_once_for_each_engine() {
+    let _serial = start();
+    for (products, expected) in [
+        (r#"{"Products":{}}"#, vec![NO_DERIVED_PRODUCT]),
+        (
+            r#"{"Products":{"derived":{"Properties":[]}}}"#,
+            vec![NO_DERIVED_PRODUCT],
+        ),
+        (
+            r#"{"Products":{"Derived":{"Properties":[{"Name":"HumanConfidence","Type":"String"}]}}}"#,
+            vec![],
+        ),
+    ] {
+        let request_engine = Arc::new(
+            build(FakeCloud {
+                properties: (200, products),
+                ..FakeCloud::default()
+            })
+            .unwrap(),
+        );
+        let derived = DerivedCloudEngine::builder()
+            .cloud_request_engine(Arc::clone(&request_engine))
+            .build()
+            .unwrap();
+        let pipeline = Pipeline::builder()
+            .add_element(request_engine)
+            .add_element(Arc::new(derived))
+            .build()
+            .unwrap();
+        for _ in 0..2 {
+            process(&pipeline, &[]);
+        }
+        assert_eq!(take_logged(), expected, "{products}");
+    }
+}
+
+/// With a License Key alone, or no request engine, nothing is logged.
+#[test]
+fn a_missing_derived_product_is_logged_only_with_a_resource_key() {
+    let _serial = start();
+    let request_engine = CloudRequestEngine::builder()
+        .license_key("test-license-key")
+        .values(["derived.HumanConfidence"])
+        .endpoint(ENDPOINT)
+        .http_client(Arc::new(FakeCloud::default()))
+        .build()
+        .unwrap();
+    DerivedCloudEngine::builder()
+        .cloud_request_engine(Arc::new(request_engine))
+        .build()
+        .unwrap();
+    DerivedCloudEngine::builder().build().unwrap();
+    assert_eq!(take_logged(), Vec::<String>::new());
+}
+
+/// The Device Detection pipeline builder adds the `browserderived` engine for
+/// every Resource Key, so one without its Properties logs nothing.
+#[test]
+fn a_missing_browserderived_product_is_not_logged() {
+    let _serial = start();
+    let request_engine = Arc::new(build(FakeCloud::default()).unwrap());
+    let browser_derived = BrowserDerivedCloudEngine::builder()
+        .cloud_request_engine(Arc::clone(&request_engine))
+        .build()
+        .unwrap();
+    let pipeline = Pipeline::builder()
+        .add_element(request_engine)
+        .add_element(Arc::new(browser_derived))
+        .build()
+        .unwrap();
+    process(&pipeline, &[]);
+    assert_eq!(take_logged(), Vec::<String>::new());
 }
 
 /// A cached answer's warning is logged as a live one's is, without the

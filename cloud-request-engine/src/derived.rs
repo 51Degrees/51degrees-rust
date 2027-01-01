@@ -304,7 +304,9 @@ impl DerivedCloudEngine {
     }
 
     /// Read the `derived` product's metadata from the request engine, once
-    /// its discovery has completed. Makes no cloud request.
+    /// its discovery has completed. Makes no cloud request. Where a Resource
+    /// Key includes no such product, the call that finds that logs a warning,
+    /// so the missing product is logged once for the life of the engine.
     fn ensure_metadata(&self) {
         if self.metadata.get().is_some() {
             return;
@@ -350,11 +352,19 @@ impl DerivedCloudEngine {
                 aspect_properties.clone(),
             ))
         });
-        let _ = self.metadata.set(Metadata {
+        let product_missing = product.is_none() && missing.is_some();
+        let metadata = Metadata {
             properties,
             aspect_properties,
             missing,
-        });
+        };
+        if self.metadata.set(metadata).is_ok() && product_missing {
+            log::warn!(
+                "Aspect properties could not be loaded for {ENGINE_NAME} - \
+                 '{DERIVED_ELEMENT_DATA_KEY}'. The resource key does not include access to any \
+                 properties under '{DERIVED_ELEMENT_DATA_KEY}'."
+            );
+        }
     }
 
     /// The derived data for a request: the response's `derived` member, and
