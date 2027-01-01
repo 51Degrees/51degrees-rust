@@ -342,6 +342,38 @@ fn two_elements_writing_one_derived_property_are_refused() {
         .expect("a property of the same name under another key");
 }
 
+/// An element that writes HumanConfidence lists HumanConfidenceSource as not
+/// available, because it gives that one no value. A script of another
+/// element may still write it, and none can read it from the first.
+#[test]
+fn an_element_writing_human_confidence_leaves_the_source_to_another() {
+    let human_confidence = || derived(&[("HumanConfidence", "")]);
+    Pipeline::builder()
+        .add_element(human_confidence())
+        .add_element(derived(&[("HumanConfidenceSource", "")]))
+        .build()
+        .expect("one element writes each of the two");
+
+    let result = Pipeline::builder()
+        .add_element(human_confidence())
+        .add_element(derived(&[("Demo", "derived.HumanConfidenceSource")]))
+        .build();
+    assert_eq!(
+        message(result),
+        refused(&[needs("Demo", "derived.HumanConfidenceSource")])
+    );
+
+    let both = || derived(&[("HumanConfidence", ""), ("HumanConfidenceSource", "")]);
+    let result = Pipeline::builder()
+        .add_element(both())
+        .add_element(derived(&[("HumanConfidenceSource", "")]))
+        .build();
+    assert_eq!(
+        message(result),
+        refused(&[writes("HumanConfidenceSource", "HumanConfidenceSource")])
+    );
+}
+
 #[test]
 fn a_script_may_read_what_an_earlier_script_of_its_element_writes() {
     Pipeline::builder()

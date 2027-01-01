@@ -3065,7 +3065,7 @@ pub(crate) fn url_without_query(url: &str) -> &str {
 }
 
 /// Build the static property metadata the engine always exposes: the raw JSON
-/// under both field names, and the process-started flag.
+/// under both field names, the process-started flag, and the warnings.
 fn build_property_metadata() -> (Vec<PropertyMetaData>, Vec<AspectPropertyMetaData>) {
     let core = vec![
         PropertyMetaData::new(
@@ -3083,6 +3083,11 @@ fn build_property_metadata() -> (Vec<PropertyMetaData>, Vec<AspectPropertyMetaDa
             constants::ELEMENT_DATA_KEY,
             PropertyValueType::Bool,
         ),
+        PropertyMetaData::new(
+            constants::WARNINGS_KEY,
+            constants::ELEMENT_DATA_KEY,
+            PropertyValueType::StringList,
+        ),
     ];
     let aspect = core
         .iter()
@@ -3096,6 +3101,28 @@ fn build_property_metadata() -> (Vec<PropertyMetaData>, Vec<AspectPropertyMetaDa
 mod tests {
     use super::*;
     use fiftyone_pipeline_core::Evidence;
+
+    /// The metadata lists every field the element data can carry.
+    #[test]
+    fn the_metadata_lists_every_field_of_the_element_data() {
+        let (core, aspect) = build_property_metadata();
+        let listed: Vec<(&str, PropertyValueType)> = core
+            .iter()
+            .map(|property| (property.name.as_str(), property.value_type))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("cloud-response", PropertyValueType::String),
+                ("json-response", PropertyValueType::String),
+                ("process-started", PropertyValueType::Bool),
+                ("warnings", PropertyValueType::StringList),
+            ]
+        );
+        let aspect: Vec<&str> = aspect.iter().map(|property| property.name()).collect();
+        let core: Vec<&str> = core.iter().map(|property| property.name.as_str()).collect();
+        assert_eq!(aspect, core);
+    }
 
     /// An empty Resource Key changes nothing about how a text is cleaned.
     #[test]

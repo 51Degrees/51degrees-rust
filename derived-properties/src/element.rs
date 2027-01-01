@@ -30,7 +30,9 @@
 //! The one evidence it reads is `query.humanconfidence`. On a request that
 //! carries a sealed Human Confidence result, an element that writes
 //! HumanConfidence gives `Medium`, with HumanConfidenceSource no value and a
-//! message that says why, because it can't redeem the sealed result.
+//! message that says why, because it can't redeem the sealed result. Such an
+//! element lists HumanConfidenceSource as a Property that is not available,
+//! unless one of its scripts writes it.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -335,12 +337,14 @@ fn is_white_space(c: char) -> bool {
     )
 }
 
-/// Whether an element's metadata lists a property, ignoring case.
+/// Whether an element's metadata lists a property it can give a value,
+/// ignoring case. A HumanConfidenceSource that is not available is one a
+/// [`DerivedPropertyElement`] only ever gives no value.
 fn lists(element: &dyn FlowElement, name: &str) -> bool {
-    element
-        .properties()
-        .iter()
-        .any(|property| property.name.eq_ignore_ascii_case(name))
+    element.properties().iter().any(|property| {
+        property.name.eq_ignore_ascii_case(name)
+            && (property.available || !name.eq_ignore_ascii_case(HUMAN_CONFIDENCE_SOURCE))
+    })
 }
 
 impl FlowElement for DerivedPropertyElement {
@@ -651,7 +655,7 @@ impl DerivedPropertyElementBuilder {
             .iter()
             .map(|_| AtomicBool::new(false))
             .collect();
-        let properties = self
+        let mut properties: Vec<PropertyMetaData> = self
             .scripts
             .iter()
             .map(|script| {
@@ -664,6 +668,20 @@ impl DerivedPropertyElementBuilder {
                 .with_category(output.category.clone().unwrap_or_default())
             })
             .collect();
+        // Beside HumanConfidence the element gives HumanConfidenceSource,
+        // with no value, so it is listed as not available unless a script
+        // writes it.
+        let writes = |name: &str| seen.contains(&name.to_lowercase());
+        if writes(HUMAN_CONFIDENCE) && !writes(HUMAN_CONFIDENCE_SOURCE) {
+            properties.push(
+                PropertyMetaData::new(
+                    HUMAN_CONFIDENCE_SOURCE,
+                    DERIVED_DEFAULT_ELEMENT_DATA_KEY,
+                    PropertyValueType::String,
+                )
+                .with_available(false),
+            );
+        }
         Ok(DerivedPropertyElement {
             scripts: self.scripts,
             reported,

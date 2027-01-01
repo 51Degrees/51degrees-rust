@@ -543,7 +543,7 @@ fn the_element_publishes_metadata_for_every_script() {
         .unwrap();
     assert_eq!(element.data_key(), DERIVED_DEFAULT_ELEMENT_DATA_KEY);
     let properties = element.properties();
-    assert_eq!(properties.len(), 1);
+    assert_eq!(properties.len(), 2);
     assert_eq!(properties[0].name, "HumanConfidence");
     assert_eq!(properties[0].element_data_key, "derived");
     assert_eq!(properties[0].value_type, PropertyValueType::String);
@@ -760,6 +760,53 @@ fn with_a_cloud_request_engine_a_sealed_result_gives_medium_and_nothing_redeems(
         read(&data, "HumanConfidenceSource"),
         Err(NOTHING_REDEEMS.to_owned())
     );
+}
+
+/// The name of each Property `element` lists, and whether it is available.
+fn listed(element: &DerivedPropertyElement) -> Vec<(&str, bool)> {
+    element
+        .properties()
+        .iter()
+        .map(|property| (property.name.as_str(), property.available))
+        .collect()
+}
+
+#[test]
+fn an_element_that_writes_human_confidence_lists_its_source() {
+    let derived = DerivedPropertyElement::builder()
+        .add_built_in(BuiltInScript::HumanConfidence)
+        .build()
+        .expect("the shipped script is sound");
+    assert_eq!(
+        listed(&derived),
+        [("HumanConfidence", true), ("HumanConfidenceSource", false)]
+    );
+    let source = &derived.properties()[1];
+    assert_eq!(source.element_data_key, DERIVED_DEFAULT_ELEMENT_DATA_KEY);
+    assert_eq!(source.value_type, PropertyValueType::String);
+
+    // An element whose script writes the source lists it once.
+    let script = |name: &str| {
+        format!(
+            "Format: 1\nName: {name}\nVersion: 1.0.0\nOutput:\n  Name: {name}\n  Description: \
+             A demonstration.\n  ValueType: string\n  IsList: false\nRules:\n  - Else: \"no\"\n"
+        )
+    };
+    let both = DerivedPropertyElement::builder()
+        .add_script("HumanConfidence", &script("HumanConfidence"))
+        .add_script("HumanConfidenceSource", &script("HumanConfidenceSource"))
+        .build()
+        .expect("the scripts are sound");
+    assert_eq!(
+        listed(&both),
+        [("HumanConfidence", true), ("HumanConfidenceSource", true)]
+    );
+
+    let other = DerivedPropertyElement::builder()
+        .add_script("Demo", &script("Demo"))
+        .build()
+        .expect("the script is sound");
+    assert_eq!(listed(&other), [("Demo", true)]);
 }
 
 #[test]
