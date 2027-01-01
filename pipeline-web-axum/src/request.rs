@@ -322,14 +322,11 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
             return Some(path.to_owned());
         }
         // The http crate keeps the path and query bytes as sent. The
-        // authority form of CONNECT has neither, so it gives no request line,
-        // and RFC 9112 section 3.3 gives the asterisk form an empty path and
-        // query.
-        let target = self.uri.path_and_query()?.as_str();
-        Some(if target == ASTERISK_FORM {
-            String::new()
-        } else {
-            target.to_owned()
+        // authority form of CONNECT has neither, and RFC 9112 section 3.3
+        // gives both that form and the asterisk form an empty path and query.
+        Some(match self.uri.path_and_query() {
+            Some(target) if target.as_str() != ASTERISK_FORM => target.as_str().to_owned(),
+            _ => String::new(),
         })
     }
 }
@@ -601,7 +598,7 @@ mod tests {
             ("https://example.com/page?a=1", Some("/page?a=1")),
             ("https://example.com", Some("/")),
             ("*", Some("")),
-            ("example.com:443", None),
+            ("example.com:443", Some("")),
         ] {
             let uri: Uri = uri.parse().unwrap();
             assert_eq!(
@@ -624,9 +621,9 @@ mod tests {
             ("http:a", Some(Method::GET), Some("a")),
             ("HTTPS:A", Some(Method::HEAD), Some("A")),
             ("http:80", Some(Method::POST), Some("80")),
-            ("http:80", Some(Method::CONNECT), None),
-            ("http:80", None, None),
-            ("example.com:80", Some(Method::GET), None),
+            ("http:80", Some(Method::CONNECT), Some("")),
+            ("http:80", None, Some("")),
+            ("example.com:80", Some(Method::GET), Some("")),
         ] {
             let uri: Uri = target.parse().unwrap();
             let mut request = AxumRequestData::new(&headers, &uri);

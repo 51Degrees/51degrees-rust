@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use axum::extract::Request;
 use axum::http::uri::Scheme;
-use axum::http::{Uri, Version};
+use axum::http::{HeaderMap, Method, Uri, Version};
 use axum::routing::get;
 use axum::{Router, ServiceExt};
 use base64::engine::general_purpose::STANDARD;
@@ -51,7 +51,7 @@ use fiftyone_agent_signature::{
 };
 use fiftyone_pipeline_core::FlowElement;
 use fiftyone_pipeline_web::{build_evidence, RequestData, WebIntegrationOptions, WebPipeline};
-use fiftyone_pipeline_web_axum::{register, FiftyOneResult, FiftyOneState};
+use fiftyone_pipeline_web_axum::{register, AxumRequestData, FiftyOneResult, FiftyOneState};
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -388,6 +388,22 @@ async fn send_http2(address: SocketAddr, target: &str, signed: &[(&str, String)]
 async fn body_text(response: hyper::Response<hyper::body::Incoming>) -> String {
     let body = response.into_body().collect().await.unwrap().to_bytes();
     String::from_utf8(body.to_vec()).unwrap()
+}
+
+/// A CONNECT request, whose target is an authority alone, gives all three
+/// parts of the request line, with an empty path and an empty query.
+#[test]
+fn a_connect_request_gives_the_whole_request_line() {
+    let web = web_pipeline();
+    let headers = HeaderMap::new();
+    let uri: Uri = "example.com:443".parse().unwrap();
+    let request = AxumRequestData::new(&headers, &uri).with_method(Method::CONNECT);
+
+    let evidence = build_evidence(&request, web.pipeline().evidence_key_filter());
+
+    assert_eq!(evidence.get("server.request-method"), Some("CONNECT"));
+    assert_eq!(evidence.get("server.request-path"), Some(""));
+    assert_eq!(evidence.get("server.request-query"), Some(""));
 }
 
 #[tokio::test(flavor = "multi_thread")]
