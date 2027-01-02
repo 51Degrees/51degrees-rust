@@ -558,7 +558,6 @@ impl CloudRequestEngine {
         form: &mut Vec<(String, String)>,
         sealed: bool,
     ) -> SealedCall {
-        leave_out_page_id(form);
         if !sealed {
             leave_out_stray_sealed_result(data, form);
             return SealedCall::None;
@@ -922,17 +921,17 @@ fn leave_out_transactions(form: &mut Vec<(String, String)>) {
     });
 }
 
-/// Leave out the page id, which is only for the engine.
-fn leave_out_page_id(form: &mut Vec<(String, String)>) {
-    let page_field = strip_prefix(transaction::PAGE_EVIDENCE);
-    form.retain(|(name, _)| !name.eq_ignore_ascii_case(&page_field));
-}
-
 /// Whether an evidence key is the sealed Human Confidence result or its page
 /// id, in any letter case, which the engine reads itself.
 fn is_redeem_key(key: &str) -> bool {
     key.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_EVIDENCE)
         || key.eq_ignore_ascii_case(transaction::PAGE_EVIDENCE)
+}
+
+/// Whether `key` is a Human Confidence field other than the engine's own.
+fn is_other_result(key: &str) -> bool {
+    key != human_confidence::SEALED_RESULT_EVIDENCE
+        && is_named(key, &[human_confidence::SEALED_RESULT_FIELD])
 }
 
 /// Only a `query.humanconfidence` that is not blank, as
@@ -944,10 +943,10 @@ fn is_redeem_key(key: &str) -> bool {
 /// whether or not the call carries the evidence the value is under. A blank
 /// one is left out too, and changes nothing else.
 fn leave_out_stray_sealed_result(data: &FlowData, form: &mut Vec<(String, String)>) {
-    let stray = data.evidence().entries().any(|entry| {
-        strip_prefix(entry.key()).eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD)
-            && !human_confidence::is_blank(entry.value())
-    });
+    let stray = data
+        .evidence()
+        .entries()
+        .any(|entry| is_other_result(entry.key()) && !human_confidence::is_blank(entry.value()));
     form.retain(|(name, _)| !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD));
     if stray {
         leave_out_transactions(form);
@@ -1116,7 +1115,12 @@ fn is_web_request_key(key: &str) -> bool {
 
 /// The evidence a request leaves out, matched as the whole key or after a
 /// `.`.
-const NEVER_SENT: [&str; 3] = ["header.cookie", "request-query", "request-path"];
+const NEVER_SENT: [&str; 4] = [
+    "header.cookie",
+    "request-query",
+    "request-path",
+    "humanconfidencepage",
+];
 
 /// A header a request leaves out, matched as the whole key. The
 /// `request-method` sent is `server.request-method`.
@@ -1150,17 +1154,12 @@ fn is_named(key: &str, names: &[&str]) -> bool {
 /// elements accept the keys `used` includes, by the
 /// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
 ///
-/// They leave out the web request, the keys in [`NEVER_SENT`] and
-/// [`EVIDENCE_NEVER_PASSED_ON`], [`REQUEST_METHOD_HEADER`], the headers
-/// [`passed_on_value`] gives no value for, the keys in
-/// [`SENT_IF_ACCEPTED`] that no element accepts, the cookies whose names do
-/// not start `51D_`, and the parameters whose names do not start `51D_` and
-/// that no element accepts, apart from the sealed Human Confidence result and
-/// its page id, which [`CloudRequestEngine::human_confidence_fields`] settles.
-/// Every other key is sent, whether or not the service lists it. They are the rules usage sharing applies whatever its
-/// configuration, apart from the keys sent where accepted. Keys are compared
-/// without regard to case. The evidence gives them in lowercase, and a key in
-/// another case is lowered first.
+/// The keys those rules leave out are in [`NEVER_SENT`],
+/// [`EVIDENCE_NEVER_PASSED_ON`] and [`SENT_IF_ACCEPTED`], and
+/// [`passed_on_value`] gives no value for them.
+/// [`CloudRequestEngine::human_confidence_fields`] settles the sealed Human
+/// Confidence result. Usage sharing applies the same rules, apart from the
+/// keys sent where accepted. Keys are compared without regard to case.
 fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
     let key = key.to_lowercase();
     if is_web_request_key(&key)
@@ -1168,6 +1167,7 @@ fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
         || EVIDENCE_NEVER_PASSED_ON.contains(&key.as_str())
         || passed_on_value(&key, "").is_none()
         || is_named(&key, &NEVER_SENT)
+        || is_other_result(&key)
     {
         return false;
     }
@@ -1247,9 +1247,12 @@ fn made_for_one_visitor(json: &str, accessible: Option<&LicensedProducts>) -> bo
     };
     let browser_tests = section(BROWSER_TESTS_SECTION)
         .is_some_and(|tests| carries_browser_tests(&root, tests, accessible));
-    let sealed = section(HUMAN_CONFIDENCE_SECTION)
-        .and_then(|s| member(s, HUMAN_CONFIDENCE_PROPERTY))
-        .is_some_and(|v| v.as_str().is_some_and(is_sealed_human_confidence));
+    let sealed = root
+        .values()
+        .filter_map(serde_json::Value::as_object)
+        .flatten()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(HUMAN_CONFIDENCE_PROPERTY))
+        .any(|(_, value)| value.as_str().is_some_and(is_sealed_human_confidence));
     browser_tests || sealed
 }
 
@@ -1344,9 +1347,8 @@ const BROWSER_TESTS_SECTION: &str = "browserderived";
 /// entry is the element and the Property name joined by a dot.
 const JAVASCRIPT_PROPERTIES_MEMBER: &str = "javascriptProperties";
 
-/// The response member that carries Human Confidence, and the property in it
-/// that holds the Value, or the sealed result where the service sealed it.
-const HUMAN_CONFIDENCE_SECTION: &str = "derived";
+/// The response's Human Confidence property, which holds the Value, or the
+/// sealed result where the service sealed it.
 const HUMAN_CONFIDENCE_PROPERTY: &str = "humanconfidence";
 
 /// The base endpoint from `_51DEGREES_CLOUD_ENDPOINT`, whatever it is set
@@ -1716,7 +1718,6 @@ impl CloudRequestEngine {
                 // are not part of the request a stored response is found by
                 // either.
                 let mut accepted = self.build_content(data, FormEvidence::Accepted);
-                leave_out_page_id(&mut accepted);
                 leave_out_stray_sealed_result(data, &mut accepted);
                 cache_key(&accepted)
             });

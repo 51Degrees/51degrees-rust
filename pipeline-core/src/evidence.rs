@@ -156,11 +156,11 @@ pub fn compare_keys(left: &str, right: &str) -> Ordering {
     lp.cmp(&rp).then_with(|| lk.cmp(rk))
 }
 
-/// The headers that hold the credentials of the request.
-const CREDENTIAL_HEADERS: [&str; 2] = ["header.authorization", "header.proxy-authorization"];
+/// The names of the credentials of the request.
+const CREDENTIAL_NAMES: [&str; 2] = ["authorization", "proxy-authorization"];
 
-/// The header that holds the address of the page before.
-const REFERER_HEADER: &str = "header.referer";
+/// The name of the address of the page before.
+const REFERER_NAME: &str = "referer";
 
 /// Whether `key` is `name`, as the whole key or after a `.`, without regard to
 /// case.
@@ -176,11 +176,9 @@ fn is_key_or_ends_with(key: &str, name: &str) -> bool {
 /// What the cloud request engine and usage sharing pass on of `value`, the
 /// value of the evidence `key`, or `None` where they leave it out.
 ///
-/// The Authorization and Proxy-Authorization headers are left out. The Referer
-/// header is passed on up to its first `?`, because the rest is the query
-/// string of another page. Every other value is given back as it is. Each
-/// header is matched as the whole key or after a `.`, without regard to case.
-/// See
+/// The credentials of the request are left out. The address of the page before
+/// is passed on as the address of a page alone. Every other value is given
+/// back as it is. Keys are compared without regard to case. See
 /// [What is never shared](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared).
 ///
 /// ```
@@ -193,14 +191,14 @@ fn is_key_or_ends_with(key: &str, name: &str) -> bool {
 /// );
 /// ```
 pub fn passed_on_value<'a>(key: &str, value: &'a str) -> Option<&'a str> {
-    if CREDENTIAL_HEADERS
+    if CREDENTIAL_NAMES
         .iter()
         .any(|name| is_key_or_ends_with(key, name))
     {
         return None;
     }
-    if is_key_or_ends_with(key, REFERER_HEADER) {
-        return value.split('?').next();
+    if is_key_or_ends_with(key, REFERER_NAME) {
+        return value.split(['?', '#']).next();
     }
     Some(value)
 }
@@ -642,8 +640,8 @@ impl EvidenceKeyFilter for EvidenceKeyFilterAggregator {
 mod tests {
     use super::*;
 
-    /// The headers that hold credentials are left out, the Referer header is
-    /// passed on up to its first `?`, and every other value is unchanged.
+    /// The credentials are left out, the address of the page before is passed
+    /// on as the address of a page alone, and every other value is unchanged.
     #[test]
     fn the_value_passed_on_for_a_key() {
         const PAGE: &str = "https://example.com/a";
@@ -656,15 +654,7 @@ mod tests {
         ] {
             assert_eq!(passed_on_value(key, "Basic YQ=="), None, "{key}");
         }
-        for key in [
-            "header.x-authorization",
-            "header.authorization-x",
-            "authorization",
-            "query.authorization",
-            "myheader.authorization",
-            "\u{e9}eader.authorization",
-            "",
-        ] {
+        for key in ["header.x-authorization", "header.authorization-x", ""] {
             assert_eq!(passed_on_value(key, "a?b"), Some("a?b"), "{key}");
         }
         for key in ["header.referer", "HEADER.Referer", "server.header.referer"] {
@@ -672,7 +662,6 @@ mod tests {
                 ("", PAGE.to_owned()),
                 ("?", PAGE.to_owned()),
                 ("?q=1?r=2", PAGE.to_owned()),
-                ("#b?q=1", format!("{PAGE}#b")),
             ] {
                 assert_eq!(
                     passed_on_value(key, &format!("{PAGE}{rest}")),
@@ -683,9 +672,7 @@ mod tests {
             assert_eq!(passed_on_value(key, "?q=1"), Some(""), "{key}");
             assert_eq!(passed_on_value(key, ""), Some(""), "{key}");
         }
-        for key in ["header.x-referer", "query.referer", "myheader.referer"] {
-            assert_eq!(passed_on_value(key, "a?b"), Some("a?b"), "{key}");
-        }
+        assert_eq!(passed_on_value("header.x-referer", "a?b"), Some("a?b"));
     }
 
     /// The web request is read through its own accessor, never as one of the
