@@ -121,11 +121,14 @@ one script gives one answer in every language, and a value outside that range
 cannot be read.
 
 **Values are never coerced loosely.** The strings `N/A`, `Unknown` and the
-empty string never become `false` or `0`, they make the property absent. That
-is why `HumanConfidence` reads `device.IsVisible` and `device.HasWebDriver` as
-text rather than as booleans, because the data carries the string `Unknown` for
-both until the client side JavaScript has run and the script has to be able to
-see that value.
+empty string never become `false` or `0`, they make the property absent. On-premise
+data stores the string `Unknown` for `device.IsVisible` and
+`device.HasWebDriver` until the client side JavaScript has run, so until then
+`HumanConfidence` has no value, and the message names those properties.
+
+The same goes for your own scripts. A script that reads a Boolean property has
+no value where the data stores `Unknown` for it. Data that holds a Boolean and
+no text, as a cloud engine's does, is read as `true` or `false`.
 
 ## Where the shared files are
 

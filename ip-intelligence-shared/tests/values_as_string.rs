@@ -25,6 +25,7 @@
 use fiftyone_ip_intelligence_shared::{
     IpIntelligenceDataBase, IpIntelligencePropertyReader, IP_DATA_KEY_NAME,
 };
+use fiftyone_pipeline_core::ElementData;
 use fiftyone_pipeline_engines::ProvidesValuesAsString;
 
 /// The stored string of the property, or [`None`] when it has none.
@@ -107,6 +108,9 @@ fn a_property_gives_the_string_it_was_parsed_from() {
     // The typed accessors still give the parsed values.
     assert_eq!(data.float("Latitude").value().ok().copied(), Some(51.45));
     assert_eq!(data.boolean("IsProxy").value().ok().copied(), Some(true));
+    // Any reader of the element data can ask for the string by name.
+    assert_eq!(data.stored_string("IsProxy").as_deref(), Some("True"));
+    assert_eq!(data.stored_string("CountryCode"), None);
 }
 
 #[test]

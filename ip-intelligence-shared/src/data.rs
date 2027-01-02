@@ -1279,6 +1279,14 @@ impl ElementData for IpIntelligenceDataBase {
     fn source_properties(&self) -> Option<&[PropertyMetaData]> {
         self.base.source_properties()
     }
+
+    fn stored_string(&self, name: &str) -> Option<String> {
+        self.values_as_string()?
+            .value_as_string(name)
+            .value()
+            .ok()
+            .cloned()
+    }
 }
 
 impl AspectData for IpIntelligenceDataBase {

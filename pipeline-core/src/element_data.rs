@@ -206,6 +206,22 @@ pub trait ElementData: Any + Send {
     fn source_properties(&self) -> Option<&[PropertyMetaData]> {
         None
     }
+
+    /// The string the data stores for a property, for data that holds its
+    /// values as strings and parses each into the property's type, as the
+    /// [values stored as strings](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/value-types.md#values-stored-as-strings)
+    /// section of the specification describes. `None` when the property has
+    /// no value or is not one the data holds, when a value that is not a
+    /// string was set directly, and for data that stores no strings, which
+    /// is the default. The `values_as_string` method of an engine's data
+    /// gives the reason a property has no value as well.
+    ///
+    /// A Boolean property that stores `Unknown` reads as `false` through
+    /// [`ElementData::get`], and as `Unknown` here. Data that forwards
+    /// [`ElementData::get`] to other data should forward this too.
+    fn stored_string(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A reusable, case-insensitive property bag that concrete element data can

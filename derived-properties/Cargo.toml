@@ -44,6 +44,11 @@ serde_norway.workspace = true
 # application installs a logger.
 log = "0.4"
 
+[dev-dependencies]
+# The data the Device Detection engines write, to show what a script reads
+# from it.
+fiftyone-device-detection-shared = { path = "../device-detection-shared" }
+
 [package.metadata.docs.rs]
 all-features = true
 
