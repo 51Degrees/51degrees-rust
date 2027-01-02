@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -21,7 +21,8 @@
  * ********************************************************************* */
 
 //! A result worked out on a thread of its own, which any number of requests
-//! can wait on for a limited time, and the count that bounds such threads.
+//! can wait on for a limited time, the count that bounds such threads, and what
+//! ends such work early.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -44,14 +45,16 @@ impl<T: Clone> Default for Pending<T> {
 
 impl<T: Clone> Pending<T> {
     /// Record the result and wake every waiter. Only the first result is
-    /// kept.
-    pub(crate) fn complete(&self, value: T) {
+    /// kept, and this says whether it was this one.
+    pub(crate) fn complete(&self, value: T) -> bool {
         let mut result = lock(&self.result);
-        if result.is_none() {
+        let first = result.is_none();
+        if first {
             *result = Some(value);
         }
         drop(result);
         self.finished.notify_all();
+        first
     }
 
     /// The result, where it has been worked out.
@@ -112,6 +115,51 @@ impl Place {
 impl Drop for Place {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Tells a fetch that is running to end early.
+pub struct Ended(Mutex<EndedState>);
+
+#[derive(Default)]
+struct EndedState {
+    ended: bool,
+    /// Stops what the fetch is waiting on now.
+    stop: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Ended {
+    pub(crate) fn new() -> Self {
+        Ended(Mutex::default())
+    }
+
+    /// End the fetch.
+    pub(crate) fn end(&self) {
+        let stop = {
+            let mut state = lock(&self.0);
+            state.ended = true;
+            state.stop.take()
+        };
+        if let Some(stop) = stop {
+            stop();
+        }
+    }
+
+    pub(crate) fn is_ended(&self) -> bool {
+        lock(&self.0).ended
+    }
+
+    /// Call `stop` when the fetch is ended, or now where it has been, in place
+    /// of what was given before.
+    #[cfg_attr(not(feature = "reqwest-client"), allow(dead_code))]
+    pub(crate) fn when_ended(&self, stop: impl FnOnce() + Send + 'static) {
+        let mut state = lock(&self.0);
+        if state.ended {
+            drop(state);
+            stop();
+        } else {
+            state.stop = Some(Box::new(stop));
+        }
     }
 }
 

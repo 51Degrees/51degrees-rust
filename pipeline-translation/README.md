@@ -22,7 +22,8 @@ matched ignoring case, and a translation left blank counts as none.
 
 ## The language
 
-The engine translates to its fixed language when it has one. Otherwise it
+The engine translates to its fixed language when it has one, which is a locale
+such as `fr_FR` or just the language, `fr`. Otherwise it
 reads the first of these evidence values that is not blank, and tries only
 that one.
 

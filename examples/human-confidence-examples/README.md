@@ -16,14 +16,17 @@ The page shows three rows, one for each step.
 1. **Passive.** The server asks the cloud itself, sending the visitor's
    request headers and IP address. It passes on only the headers the cloud
    lists in its `evidencekeys`, so headers such as `Authorization` stay on
-   the server. It never passes on `ja4`, `h2`, or `client-ip` headers,
-   because a visitor can send those with any value. The IP address is the
-   address of the connection. The call presents the Resource Key, so the
-   cloud answers it as it answers a browser. `HumanConfidence` is a sealed
-   result, not a level, and any source the cloud gives comes beside it.
-   The server tells the page the result is sealed and never shows it as a
-   level. The server asks rather than reading a level from the page,
-   because a level sent by a browser can be forged.
+   the server. It never passes on `ja4`, `h2`, or `client-ip` headers, or
+   any header the cloud also lists as a value the server measures, because
+   Human Confidence judges those only as a server measures them. This
+   example sends no JA4 or HTTP/2 settings at all, and the IP address it
+   sends is the one the visitor connected from. The call presents the
+   Resource Key, so the cloud answers it as it answers a browser.
+   `HumanConfidence` is a sealed result, not a level, and any source the
+   cloud gives comes beside it. The server tells the page the result is
+   sealed and never shows it as a level. The server asks rather than
+   reading a level from the page, because a level sent by a browser can be
+   forged.
 2. **Active.** The page loads the 51Degrees client script, which runs the
    browser tests. They take a few seconds. When the script completes,
    `HumanConfidenceSource` is `Active` where the browser ran the tests and
@@ -48,8 +51,10 @@ The page shows three rows, one for each step.
    as a decision or an analytics value, is done on the server.
 
 At startup the server checks the cloud's `accessibleproperties` for the
-Resource Key. If the key doesn't include `HumanConfidence`, the console and
-the page say so and link to
+Resource Key. If the key doesn't include `HumanConfidence`, the server reads
+the property once through a Pipeline, and the console and the page show the
+package's message that says why it has no value. They also say the key doesn't
+include it and link to
 [contact us](https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-human-confidence-examples-readme.md&utm_term=human-confidence).
 
 ## On your own page
@@ -153,7 +158,9 @@ tests don't check it.
 ## What you should see
 
 1. The first row shows the source the cloud gave, if any, and `sealed value`
-   in place of a level.
+   in place of a level. Where the cloud gives no value, the row shows the
+   cloud's reason, and where it leaves the property out, the package's
+   message.
 2. After a few seconds, the second row shows `Active`, or `Passive` where
    the tests couldn't run, and a sealed value.
 3. The third row says the sealed value was read on the server. The
@@ -169,7 +176,10 @@ them. The sealed value is sent to the server and read all the same.
 
 Every call to the cloud is one use against the subscription behind the
 keys. A page load makes several, the server's passive call, the client
-script's calls, and the call that redeems the sealed value.
+script's calls, and the call that redeems the sealed value. With a Resource
+Key that doesn't include `HumanConfidence`, the server also asks for the
+property when it starts, after the Cloud Request Engine's two requests for
+what the key allows.
 
 ## Find out more
 

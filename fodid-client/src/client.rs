@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -26,6 +26,7 @@
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
@@ -33,6 +34,7 @@ use fodid::FodId;
 
 use crate::error::{Error, Result};
 use crate::http::{DidHttpClient, DidHttpRequest, DidHttpResponse, HttpMethod};
+use crate::json::{leave_out_of_json, leave_out_of_members, with_own_digits};
 use crate::key::{candidates_for_date, covers, in_force_at, merge_keys, parse_keys, DidPublicKey};
 use crate::outcome::SignatureCheck;
 use crate::redeem::RedeemResult;
@@ -157,11 +159,9 @@ pub struct DidClient {
     http: Arc<dyn DidHttpClient>,
     resource_key: String,
     license_key: Option<String>,
-    /// The resource key, and the license key where one was given, kept so an
-    /// error on the way out can have them masked by value. Matching
-    /// the value itself catches a credential the shape rules in
-    /// [`crate::redact`] would not recognise.
-    secrets: Vec<String>,
+    /// The license key where one was given, and each part of it that `,` or
+    /// `|` separates, left out of every answer and error by value.
+    license_keys: Vec<String>,
     endpoint: String,
     clock: Clock,
     cache: Mutex<KeyCache>,
@@ -263,15 +263,16 @@ impl DidClientBuilder {
         };
         let clock: Clock = self.clock.unwrap_or_else(|| Arc::new(Utc::now));
         let fetched_at = clock();
-        let mut secrets = vec![self.resource_key.clone()];
-        if let Some(license_key) = &self.license_key {
-            secrets.push(license_key.clone());
-        }
+        let license_keys = self
+            .license_key
+            .as_deref()
+            .map(crate::redact::license_keys)
+            .unwrap_or_default();
         Ok(DidClient {
             http,
             resource_key: self.resource_key,
             license_key: self.license_key,
-            secrets,
+            license_keys,
             endpoint,
             clock,
             cache: Mutex::new(KeyCache {
@@ -451,7 +452,10 @@ impl DidClient {
         if response.status != 200 {
             return Err(self.unexpected("key", &response, &[]));
         }
-        parse_keys(&response.body)
+        parse_keys(&self.without_license_key(&response)).map_err(|error| match error {
+            Error::Protocol(message) => Error::Protocol(self.redacted(&message, &[])),
+            other => other,
+        })
     }
 
     /// The key in force when the identifier was created, being the entry
@@ -619,7 +623,8 @@ impl DidClient {
             .send(HttpMethod::Get, url, headers, Vec::new(), &[])
             .await?;
         if response.status == 200 || response.status == 400 {
-            if let Some(answer) = VerifyAnswer::from_response(response.status, &response.body) {
+            let body = self.without_license_key(&response);
+            if let Some(answer) = VerifyAnswer::from_response(response.status, &body) {
                 return Ok(answer);
             }
             if response.status == 400 {
@@ -722,7 +727,10 @@ impl DidClient {
             .send(HttpMethod::Post, url, Vec::new(), form, &hidden)
             .await?;
         match response.status {
-            200 | 503 => Ok(RedeemResult::from_response(response.status, &response.body)),
+            200 | 503 => Ok(RedeemResult::from_response(
+                response.status,
+                &redeemed_body(&self.license_keys, &response.body, &hidden),
+            )),
             400 => Err(Error::InvalidArgument(self.redacted(
                 &read_errors(&response.body).unwrap_or_else(|| response.body.clone()),
                 &hidden,
@@ -867,20 +875,33 @@ impl DidClient {
     ) -> Result<DidHttpResponse> {
         send_request(
             self.http.as_ref(),
-            &self.secrets,
+            &self.license_keys,
             method,
             url,
             headers,
             form,
-            hidden,
+            &self.with_resource_key(hidden),
         )
         .await
+    }
+
+    /// `hidden` and the resource key.
+    fn with_resource_key<'a>(&'a self, hidden: &[&'a str]) -> Vec<&'a str> {
+        let mut hidden = hidden.to_vec();
+        hidden.push(&self.resource_key);
+        hidden
+    }
+
+    /// The body of an answer with the license key left out. An error is made
+    /// from the body as it arrived, with [`redacted`].
+    fn without_license_key<'a>(&self, response: &'a DidHttpResponse) -> Cow<'a, str> {
+        leave_out_of_json(&response.body, &self.license_keys)
     }
 
     /// Masks this client's own credentials in text on its way into an
     /// error, as [`redacted`] does.
     fn redacted(&self, text: &str, hidden: &[&str]) -> String {
-        redacted(&self.secrets, text, hidden)
+        redacted(&self.license_keys, text, &self.with_resource_key(hidden))
     }
 
     /// The error for a status this client did not expect from `endpoint`,
@@ -891,20 +912,19 @@ impl DidClient {
         response: &DidHttpResponse,
         hidden: &[&str],
     ) -> Error {
-        unexpected(&self.secrets, endpoint, response, hidden)
+        let hidden = self.with_resource_key(hidden);
+        unexpected(&self.license_keys, endpoint, response, &hidden)
     }
 }
 
 /// Sends one request through `http`, the way every client in this crate
 /// sends, naming this crate in the `User-Agent`.
 ///
-/// Every request in this crate goes through here, so a transport that
-/// quotes the address it was given is cleaned in one place rather than each
-/// caller having to remember. `secrets` are the client's own credentials and
-/// `hidden` the values of this one request, as [`redacted`] takes them.
+/// Every request in this crate goes through here. `license_keys` and `hidden`
+/// are as [`redacted`] takes them.
 pub(crate) async fn send_request(
     http: &dyn DidHttpClient,
-    secrets: &[String],
+    license_keys: &[String],
     method: HttpMethod,
     url: String,
     headers: Vec<(String, String)>,
@@ -920,29 +940,35 @@ pub(crate) async fn send_request(
     };
     http.send(&request)
         .await
-        .map_err(|message| Error::Transport(redacted(secrets, &message, hidden)))
+        .map_err(|message| Error::Transport(redacted(license_keys, &message, hidden)))
+}
+
+/// The body of a redeem answer with the license keys left out, and with the
+/// values the call sent, being `sent`, left out of its null reasons too.
+pub(crate) fn redeemed_body(license_keys: &[String], body: &str, sent: &[&str]) -> String {
+    let mut values = license_keys.to_vec();
+    values.extend(sent.iter().map(|value| value.to_string()));
+    let reasons = leave_out_of_members(body, &values, |name, _| {
+        name.to_ascii_lowercase().ends_with("nullreason")
+    });
+    leave_out_of_json(&reasons, license_keys).into_owned()
 }
 
 /// Masks a client's own credentials in text on its way into an error, on
-/// top of the shape-based masking [`Error`] does whenever it is printed. A
-/// resource key that does not start `AQ`, or a license key of any shape, is
-/// invisible to the shape rules, so the exact values are masked here where
-/// they are known. `hidden` adds the values of this one request that no part
-/// of may reach a message, being a sealed result and its transaction.
-pub(crate) fn redacted(secrets: &[String], text: &str, hidden: &[&str]) -> String {
-    let secrets: Vec<&str> = secrets
-        .iter()
-        .map(String::as_str)
-        .chain(hidden.iter().copied())
-        .collect();
-    crate::redact::hide_with(text, &secrets).into_owned()
+/// top of the shape-based masking [`Error`] does whenever it is printed. The
+/// exact values are looked for here, whatever their shape. `hidden` adds the
+/// resource key and the values of this one request, being a sealed result and
+/// its transaction.
+pub(crate) fn redacted(license_keys: &[String], text: &str, hidden: &[&str]) -> String {
+    crate::redact::hide_apart(text, license_keys, hidden).into_owned()
 }
 
 /// The error for a status a client did not expect from `endpoint`, carrying
-/// the status and the start of the body with `secrets` and `hidden` masked.
+/// the status and the start of the body with `license_keys` and `hidden` left
+/// out.
 /// A redirect is one of these, because no client in this crate follows one.
 pub(crate) fn unexpected(
-    secrets: &[String],
+    license_keys: &[String],
     endpoint: &'static str,
     response: &DidHttpResponse,
     hidden: &[&str],
@@ -950,7 +976,7 @@ pub(crate) fn unexpected(
     Error::UnexpectedStatus {
         endpoint,
         status: response.status,
-        body: Error::truncate(&redacted(secrets, &response.body, hidden)),
+        body: Error::truncate(&redacted(license_keys, &response.body, hidden)),
     }
 }
 
@@ -1059,10 +1085,11 @@ fn escape_data_string(value: &str) -> String {
     out
 }
 
-/// The cloud's `errors` array joined into one message, or `None` when the
-/// body carries none.
+/// The cloud's `errors` array joined into one message, a number in it with
+/// its own digits, or `None` when the body carries none.
 pub(crate) fn read_errors(body: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&with_own_digits(body)).ok()?;
     let errors = value.as_object()?.get("errors")?.as_array()?;
     if errors.is_empty() {
         return None;
@@ -2607,6 +2634,34 @@ mod tests {
         assert_eq!(result.context(), ContextOutcome::Unconfirmed);
         assert_eq!(result.outcome(), RedemptionOutcome::Unconfirmed);
         assert_eq!(result.status(), 503);
+    }
+
+    /// The null reason and the body leave out what the call sent, and every
+    /// other value stays as it came.
+    #[tokio::test]
+    async fn a_redeem_null_reason_leaves_out_what_the_call_sent() {
+        let answer = |shown: &str, key: &str| {
+            format!(
+                r#"{{"context":"match","other":"sealed-1234","humanConfidenceNullReason":"Not with {shown}, or {key}."}}"#
+            )
+        };
+        let http = FakeHttp::answering(vec![(
+            200,
+            answer("sealed-1234, transaction-1234", "license-value").leak(),
+        )]);
+        let result = new_client_with_license(http)
+            .redeem(
+                &Fixture::new().fod_id,
+                "sealed-1234",
+                Some("transaction-1234"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.human_confidence_null_reason(),
+            Some("Not with (hidden), (hidden), or (hidden).")
+        );
+        assert_eq!(result.body(), answer("(hidden), (hidden)", "(hidden)"));
     }
 
     #[tokio::test]

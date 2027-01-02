@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -137,9 +137,8 @@ pub struct DataFileConfiguration {
     pub data_update_url: Option<String>,
     /// Whether the service should periodically poll [`Self::data_update_url`].
     /// This is the master switch for polling. The file-system watcher has its
-    /// own setting, [`Self::file_system_watcher_enabled`]. With it off, a
-    /// programmatic check sends no request, and refreshes a data file on disk
-    /// from that file when the file is newer.
+    /// own setting, [`Self::file_system_watcher_enabled`]. A programmatic
+    /// check requests the URL whether this is on or off.
     pub automatic_updates_enabled: bool,
     /// Whether a file-system watcher should refresh the engine when the file at
     /// [`Self::data_file_path`] changes on disk. The watcher runs whether
@@ -314,7 +313,7 @@ impl DataFileConfigurationBuilder {
     }
 
     /// Set the remote update URL, which is polled while automatic updates are
-    /// on.
+    /// on, and requested by a programmatic check whether they are on or off.
     pub fn data_update_url(mut self, url: impl Into<String>) -> Self {
         self.config.data_update_url = Some(url.into());
         self
@@ -533,9 +532,8 @@ impl AspectEngineDataFile {
         }
     }
 
-    /// Clear the publish time, for data that holds none. This does not count
-    /// as setting one, so after a download the data update service still
-    /// records the time of the download.
+    /// Clear the publish time, for data that holds none. The next request for
+    /// an update then has no `If-Modified-Since` header.
     pub fn clear_data_published(&self) {
         self.lock().data_published = None;
     }

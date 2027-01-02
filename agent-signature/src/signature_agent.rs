@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -24,6 +24,7 @@
 //! keys are.
 
 use std::net::Ipv6Addr;
+use std::rc::Rc;
 
 use url::Url;
 
@@ -32,7 +33,7 @@ use crate::constants::{
     AGENT_TYPE_CIMD, AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, DIRECTORY_MEDIA_TYPE,
     DIRECTORY_PATH,
 };
-use crate::structured_field::{parse_dictionary, parse_item, Item, Member};
+use crate::structured_field::{parse_item, Dictionary, Item, Member};
 
 /// The text before the media type of a `data:` URI.
 const DATA_SCHEME_PREFIX: &str = "data:";
@@ -56,10 +57,12 @@ pub(crate) struct SignatureAgentEntry {
 }
 
 /// Read the header. Returns `None` where the header, or any member of it,
-/// cannot be read, which reports `Malformed`.
+/// cannot be read, which reports `Malformed`. `read` reads the header as a
+/// dictionary.
 pub(crate) fn parse_signature_agents(
     header: &str,
     allow_legacy_form: bool,
+    read: impl FnOnce() -> Option<Rc<Dictionary>>,
 ) -> Option<Vec<SignatureAgentEntry>> {
     let trimmed = header.trim();
     if trimmed.starts_with('"') {
@@ -70,7 +73,7 @@ pub(crate) fn parse_signature_agents(
         let item = parse_item(trimmed)?;
         return Some(vec![create(String::new(), &item)?]);
     }
-    parse_dictionary(header)?
+    read()?
         .members()
         .iter()
         .map(|(label, member)| match member {
@@ -287,10 +290,17 @@ fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::structured_field::parse_dictionary;
+
+    fn parse(header: &str, allow_legacy_form: bool) -> Option<Vec<SignatureAgentEntry>> {
+        parse_signature_agents(header, allow_legacy_form, || {
+            parse_dictionary(header).map(Rc::new)
+        })
+    }
 
     #[test]
     fn a_directory_member_resolves_to_the_well_known_path() {
-        let agents = parse_signature_agents("agent1=\"https://Signer.Example.com\"", true).unwrap();
+        let agents = parse("agent1=\"https://Signer.Example.com\"", true).unwrap();
         assert_eq!(agents[0].label, "agent1");
         assert_eq!(agents[0].value, "https://Signer.Example.com");
         assert_eq!(
@@ -310,15 +320,13 @@ mod tests {
             "a=\"https://signer.example\";type=other",
             "a=(\"https://signer.example\")",
         ] {
-            assert!(parse_signature_agents(header, true).is_none(), "{header}");
+            assert!(parse(header, true).is_none(), "{header}");
         }
     }
 
     #[test]
     fn a_jwks_uri_member_is_fetched_as_given() {
-        let agents =
-            parse_signature_agents("a=\"https://signer.example/k?x=1\";type=jwks_uri", true)
-                .unwrap();
+        let agents = parse("a=\"https://signer.example/k?x=1\";type=jwks_uri", true).unwrap();
         assert_eq!(agents[0].agent_type, AGENT_TYPE_JWKS_URI);
         assert_eq!(
             agents[0].key_url.as_deref(),
@@ -328,18 +336,18 @@ mod tests {
 
     #[test]
     fn the_older_bare_string_form_is_read_only_where_allowed() {
-        let agents = parse_signature_agents(" \"https://signer.example\"", true).unwrap();
+        let agents = parse(" \"https://signer.example\"", true).unwrap();
         assert_eq!(agents[0].label, "");
-        assert!(parse_signature_agents("\"https://signer.example\"", false).is_none());
+        assert!(parse("\"https://signer.example\"", false).is_none());
     }
 
     #[test]
     fn an_inline_directory_needs_the_directory_media_type() {
         let header = "a=\"data:application/http-message-signatures-directory+json;base64,e30=\"";
-        let agents = parse_signature_agents(header, true).unwrap();
+        let agents = parse(header, true).unwrap();
         assert_eq!(agents[0].inline_directory.as_deref(), Some(&b"{}"[..]));
         assert!(agents[0].key_url.is_none());
-        assert!(parse_signature_agents("a=\"data:,%7B%7D\"", true).is_none());
+        assert!(parse("a=\"data:,%7B%7D\"", true).is_none());
     }
 
     /// An address is read as it is written, so one a URL parser would first
@@ -361,7 +369,7 @@ mod tests {
             ("https://[2606:4700::1111]", "https://[2606:4700::1111]"),
             ("https://[2606:4700::1111]:1", "https://[2606:4700::1111]:1"),
         ] {
-            let agents = parse_signature_agents(&format!("a=\"{address}\""), true)
+            let agents = parse(&format!("a=\"{address}\""), true)
                 .unwrap_or_else(|| panic!("{address} was not read"));
             assert_eq!(
                 agents[0].key_url.as_deref(),
@@ -416,7 +424,7 @@ mod tests {
             "https://a.test:+1",
         ] {
             assert!(
-                parse_signature_agents(&format!("a=\"{address}\""), true).is_none(),
+                parse(&format!("a=\"{address}\""), true).is_none(),
                 "{address}"
             );
         }
@@ -429,7 +437,7 @@ mod tests {
         for agent_type in [AGENT_TYPE_DIRECTORY, AGENT_TYPE_JWKS_URI, AGENT_TYPE_CIMD] {
             let read = |host: &str| {
                 let header = format!("a=\"https://{host}\";type={agent_type}");
-                parse_signature_agents(&header, true).is_some()
+                parse(&header, true).is_some()
             };
             let longest = "a".repeat(63);
             assert!(read(&longest), "{agent_type}");
@@ -445,9 +453,7 @@ mod tests {
     #[test]
     fn an_address_of_keys_or_a_card_holds_only_what_a_uri_holds() {
         for agent_type in [AGENT_TYPE_JWKS_URI, AGENT_TYPE_CIMD] {
-            let read = |address: &str| {
-                parse_signature_agents(&format!("a=\"{address}\";type={agent_type}"), true)
-            };
+            let read = |address: &str| parse(&format!("a=\"{address}\";type={agent_type}"), true);
             for address in [
                 "https://a.test/k",
                 "https://a.test/k/../%7C?b=%2f&c=:@/?!$'()*+,;=-._~#d/?",
@@ -487,7 +493,7 @@ mod tests {
             ("/x", false),
         ] {
             let header = format!("a=\"data:{DIRECTORY_MEDIA_TYPE}{after},%7B%7D\"");
-            let agents = parse_signature_agents(&header, true);
+            let agents = parse(&header, true);
             assert_eq!(agents.is_some(), read, "{header}");
         }
     }

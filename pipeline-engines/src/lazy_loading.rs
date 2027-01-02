@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -20,33 +20,33 @@
  * such notice(s) shall fulfill the requirements of that article.
  * ********************************************************************* */
 
-//! Lazy-loading configuration.
+//! Lazy-loading configuration, which is deprecated and has no effect.
 //!
-//! When lazy loading is enabled, an engine starts processing on a background
-//! thread and returns control to the caller immediately. The first property
-//! access then blocks until processing completes or the configured timeout
-//! expires. This follows the
-//! [lazy-loading specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/advanced-features/lazy-loading.md).
+//! Every engine processes on the thread that processes the flow data, whether
+//! lazy loading is set or not. The option and its timeout are still taken, so
+//! code that sets them builds and runs, as the
+//! [lazy-loading specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/advanced-features/lazy-loading.md)
+//! says.
 //!
-//! This crate carries the configuration and the wiring point on the engine
-//! ([`crate::AspectEngine::lazy_loading`]). The default synchronous baseline in
-//! [`crate::AspectEngineBase`] runs the engine inline; a concrete engine that
-//! wants true background processing reads this configuration to decide whether
-//! to spawn a worker and how long to wait on it.
+//! For long-running work, use a
+//! [lazy property](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#lazy-properties),
+//! whose task a flow element starts while it processes.
 
 use std::time::Duration;
 
-/// The default lazy-loading property timeout, one second.
+/// The default lazy-loading property timeout, one second. Deprecated, and has
+/// no effect.
 pub const LAZY_LOADING_DEFAULT_TIMEOUT_MS: u64 = 1000;
 
-/// Configuration for lazy loading of an engine's results.
+/// Configuration for lazy loading of an engine's results. Deprecated, and has
+/// no effect. Use a
+/// [lazy property](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#lazy-properties)
+/// for long-running work.
 ///
-/// The single tunable is the per-property timeout, which is how long a property
-/// access will wait for background processing to complete before giving up.
+/// It holds a per-property timeout, which no engine reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LazyLoadingConfiguration {
-    /// The timeout to wait for processing to complete when a property is
-    /// accessed. If exceeded, the access fails rather than blocking forever.
+    /// The timeout given, which no engine reads.
     property_timeout: Duration,
 }
 

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -62,6 +62,8 @@
 //!   [UA-CH high-entropy decoder specification](https://github.com/51Degrees/specifications/blob/main/device-detection-specification/pipeline-elements/uach-high-entropy-decoder.md).
 //!   No engine reads its data, as the on-premise Hash engine passes the high
 //!   entropy values to the C library, which converts them itself.
+//!   [`configuration::add_builders`] adds its builder to a registry, so a
+//!   configuration file can name it.
 //!
 //! ## The dynamic property bag is always available
 //!
@@ -76,6 +78,7 @@
 #![doc(test(attr(deny(warnings))))]
 #![warn(missing_docs)]
 
+pub mod configuration;
 mod data;
 mod device_data;
 mod multi_device;

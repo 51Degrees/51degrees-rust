@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -27,7 +27,8 @@ use std::sync::Arc;
 
 use axum::http::{HeaderMap, Method, Uri};
 use fiftyone_pipeline_core::{
-    EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, PropertyMetaData, Result,
+    Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, PropertyMetaData,
+    Result,
 };
 use fiftyone_pipeline_web::{WebIntegrationOptions, WebPipeline};
 use fiftyone_pipeline_web_axum::{
@@ -107,4 +108,44 @@ async fn a_request_processed_without_its_method_has_no_request_line() {
     ] {
         assert_eq!(evidence.get(key), None, "{key}");
     }
+}
+
+/// An element that fails, and panics when it is asked for the text of an
+/// entry.
+struct Panicking(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for Panicking {
+    fn process(&self, _data: &mut FlowData) -> Result<()> {
+        Err(Error::configuration("deliberate failure"))
+    }
+    fn data_key(&self) -> &str {
+        "panicking"
+    }
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+    fn error_log_text(&self, _text: String, _data: &FlowData) -> String {
+        panic!("no text")
+    }
+}
+
+/// A panic in an element that is asked for the text of an entry does not
+/// reach the request.
+#[tokio::test]
+async fn an_element_that_panics_when_asked_for_a_text_fails_no_request() {
+    // An element is asked only where the entry is written.
+    log::set_max_level(log::LevelFilter::Trace);
+    let web = WebPipeline::build(
+        vec![Arc::new(Panicking(EvidenceKeyFilterWhitelist::default())) as Arc<dyn FlowElement>],
+        WebIntegrationOptions::default(),
+    )
+    .expect("web pipeline builds");
+    let state = FiftyOneState::from_web_pipeline(&web);
+    let data = process_request(&state, captured())
+        .await
+        .expect("the blocking task completes");
+    assert_eq!(data.errors().len(), 1);
 }

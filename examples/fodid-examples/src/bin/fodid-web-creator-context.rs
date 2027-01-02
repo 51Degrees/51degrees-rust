@@ -32,9 +32,10 @@
 //! 1. Create. The browser calls the cloud `json` endpoint, which issues a
 //!    51Did for the calling connection.
 //! 2. Verify. The browser calls `verify-full`, so the cloud observes the
-//!    browser's live connection. The answer is only an encrypted `result`
-//!    that the browser can neither read nor forge, with the signature
-//!    outcome and the creator context verdict sealed inside it.
+//!    browser's live connection. The answer is only an encrypted
+//!    `sealedResult` that the browser can neither read nor forge, with the
+//!    signature outcome and the creator context verdict sealed inside it. The
+//!    page reads `result` where the answer has no `sealedResult`.
 //! 3. Redeem. The page hands the encrypted result to this server, which
 //!    parses the 51Did, checks its signature offline against the cloud's
 //!    public key for its date, then calls `redeem` with the 51Did, the
@@ -51,6 +52,9 @@
 //! both verification steps by the cloud. A production server would also
 //! remember the value it issued and reject a redemption carrying any other,
 //! which this demo keeps out of scope.
+//!
+//! The server's own use of the pipeline's answer is shown at `/identifiers`,
+//! which reads the 51Dids of the request and decodes them on another thread.
 //!
 //! What a run costs. Every call the page or this server makes to the cloud is
 //! one use against the subscription behind the resource key. A browser
@@ -73,19 +77,22 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Context;
-use axum::body::Body;
-use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::body::{to_bytes, Body};
+use axum::extract::{OriginalUri, Query, Request, State};
+use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
+use axum::middleware::{from_fn, from_fn_with_state, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use examples_web_shared::serve_css;
 use fiftyone_cloud_request_engine::{BrowserDerivedCloudEngine, CloudRequestEngine};
-use fiftyone_fodid_cloud::FodIdCloudEngine;
+use fiftyone_fodid_cloud::{FodIdCloudEngine, FodIdData, FODID_DATA_KEY};
 use fiftyone_pipeline_core::FlowElement;
 use fiftyone_pipeline_engines_fiftyone::ShareUsageElement;
 use fiftyone_pipeline_web::{WebIntegrationOptions, WebPipeline};
-use fiftyone_pipeline_web_axum::{javascript_handler, json_handler, FiftyOneState};
+use fiftyone_pipeline_web_axum::{
+    fiftyone_middleware, javascript_handler, json_handler, FiftyOneResult, FiftyOneState,
+};
 use fodid::FodId;
 use fodid_client::{DidClient, Error as ClientError, RedeemResult, SignatureOutcome};
 use serde::Deserialize;
@@ -105,11 +112,118 @@ const FIND_OUT_MORE: &[(&str, &str)] = &[
 /// The route the demo page's relative stylesheet URL resolves to.
 const PAGE_CSS_ROUTE: &str = "/examples-main.min.css";
 
-/// The request headers something terminating the connection in front of this
-/// server uses to pass on the TLS and HTTP/2 fingerprints it worked out. These
-/// are the names the service accepts as evidence, so a header that arrives is
-/// forwarded to it unchanged and the page says nothing is missing.
-const FINGERPRINT_HEADERS: [&str; 2] = ["ja4", "h2"];
+/// The largest form body the route through this server reads, the same limit
+/// the web crate's JSON endpoint applies.
+const MAX_FORM_BYTES: usize = 64 * 1024;
+
+/// Whether a request header, URL parameter or form field of this name carries
+/// a value the service would take as the visitor's JA4, HTTP/2 settings or IP
+/// address. The browser can set any of these, so for Human Confidence they
+/// must come from this server and never from the visitor. X-Forwarded-For is
+/// one too, because the web crate takes the client IP from it before the
+/// connection's own address.
+fn is_visitor_transport(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "ja4" || name == "h2" || name == "x-forwarded-for" || name.contains("client-ip")
+}
+
+/// A form or query string without the parameters
+/// [`is_visitor_transport`] names. The other parameters are kept as sent.
+fn without_visitor_parameters(encoded: &str) -> String {
+    encoded
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or_default();
+            !is_visitor_transport(&decode_parameter_name(name))
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// A parameter name with its URL encoding undone, so an encoded name such as
+/// `%6Aa4` is recognised too.
+fn decode_parameter_name(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => decoded.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or_default();
+                match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => {
+                        decoded.push(byte);
+                        i += 2;
+                    }
+                    Err(_) => decoded.push(b'%'),
+                }
+            }
+            other => decoded.push(other),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// A URI with the parameters [`is_visitor_transport`] names taken out of its
+/// query string.
+fn without_visitor_query(uri: &Uri) -> Uri {
+    let Some(query) = uri.query() else {
+        return uri.clone();
+    };
+    let kept = without_visitor_parameters(query);
+    let path_and_query = if kept.is_empty() {
+        uri.path().to_owned()
+    } else {
+        format!("{}?{kept}", uri.path())
+    };
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = path_and_query.parse().ok();
+    Uri::from_parts(parts).unwrap_or_else(|_| uri.clone())
+}
+
+/// Takes the visitor's JA4, HTTP/2 and IP address values out of a request to
+/// the route through this server, from its headers, its query string and its
+/// form body, before the web crate turns them into evidence. Without this a
+/// visitor could choose the values the service judges for Human Confidence.
+/// The web crate then takes the client IP from this connection, which is the
+/// address this server measured.
+async fn strip_visitor_transport(request: Request, next: Next) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let names: Vec<_> = parts
+        .headers
+        .keys()
+        .filter(|name| is_visitor_transport(name.as_str()))
+        .cloned()
+        .collect();
+    for name in names {
+        parts.headers.remove(name);
+    }
+    parts.uri = without_visitor_query(&parts.uri);
+    if let Some(OriginalUri(original)) = parts.extensions.get::<OriginalUri>().cloned() {
+        parts
+            .extensions
+            .insert(OriginalUri(without_visitor_query(&original)));
+    }
+    let body = if parts.method == Method::POST {
+        let Ok(bytes) = to_bytes(body, MAX_FORM_BYTES).await else {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        };
+        let Ok(form) = std::str::from_utf8(&bytes) else {
+            return StatusCode::BAD_REQUEST.into_response();
+        };
+        let kept = without_visitor_parameters(form);
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(kept.len()));
+        Body::from(kept)
+    } else {
+        body
+    };
+    next.run(Request::from_parts(parts, body)).await
+}
 
 /// Where the page sends a visitor whose account holds no licence keys, so the
 /// licence-scoped identifiers the demo shows cannot be created.
@@ -175,8 +289,8 @@ pub fn app_with_proxy(client: DidClient, proxy: anyhow::Result<Router>) -> Route
 /// server rather than calling it directly: the client script, and the callback
 /// the script sends its evidence to.
 ///
-/// Only the two endpoint handlers are mounted, not the per-request middleware
-/// the web integration usually adds, because the demo's own page, stylesheet
+/// The per-request middleware the web integration usually adds to every route
+/// is on [`IDENTIFIERS_ROUTE`] only, because the demo's own page, stylesheet
 /// and redeem routes have no use for a result and running the pipeline for
 /// each of them would call the service on every request.
 fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
@@ -209,11 +323,7 @@ fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
         Arc::new(browser_tests),
         Arc::new(identifiers),
     ];
-    // A flow data is not safe to use from two threads at once. The two
-    // handlers create one flow data for each request and use it on a single
-    // task only. A handler that hands work to another thread or task reads
-    // the values it needs from the flow data first and passes those, never
-    // the flow data.
+    // Each request has one flow data of its own.
     let options = WebIntegrationOptions::default();
     let javascript_route = options.javascript_endpoint.clone();
     let json_route = options.json_endpoint.clone();
@@ -222,10 +332,65 @@ fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
     Ok(Router::new()
         .route(&javascript_route, get(javascript_handler))
         .route(&json_route, post(json_handler))
-        .with_state(state))
+        .route(
+            IDENTIFIERS_ROUTE,
+            get(show_identifiers).layer(from_fn_with_state(state.clone(), fiftyone_middleware)),
+        )
+        .with_state(state)
+        .layer(from_fn(strip_visitor_transport)))
 }
 
+/// The route that answers with what this server read from the 51Dids of the
+/// request.
+const IDENTIFIERS_ROUTE: &str = "/identifiers";
+
 // [example]
+/// Answers with the type, domain and date of each 51Did the pipeline gave for
+/// this request, or the message that says why there is none.
+///
+/// The 51Dids are decoded on another thread. A flow data is not safe to use
+/// from two threads at once, so their values are copied out of it first.
+async fn show_identifiers(result: FiftyOneResult) -> Response {
+    let values = result.get(FODID_DATA_KEY, |ids| {
+        [
+            ("IdProbGlobal", ids.id_prob_global()),
+            ("IdProbLic", ids.id_prob_lic()),
+            ("IdRandGlobal", ids.id_rand_global()),
+            ("IdRandLic", ids.id_rand_lic()),
+        ]
+    });
+    let Some(values) = values else {
+        return gateway_error("the service gave no 51Did data for this request");
+    };
+    let decoded = tokio::task::spawn_blocking(move || {
+        let mut body = serde_json::Map::new();
+        for (name, value) in &values {
+            let entry = match value.value() {
+                Ok(base64) => match FodId::from_base64(base64) {
+                    Ok(fod_id) => serde_json::json!({
+                        // The variant's name, for display only.
+                        "type": format!("{:?}", fod_id.id_type()),
+                        "domain": fod_id.domain(),
+                        "date": fod_id.date().to_rfc3339(),
+                    }),
+                    Err(error) => serde_json::json!({ "error": error.to_string() }),
+                },
+                Err(no_value) => serde_json::json!({ "noValue": no_value.message }),
+            };
+            body.insert((*name).to_owned(), entry);
+        }
+        serde_json::Value::Object(body)
+    })
+    .await;
+    match decoded {
+        Ok(body) => json_response(StatusCode::OK, body),
+        Err(error) => errors_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("decoding the 51Dids did not complete: {error}"),
+        ),
+    }
+}
+
 /// Serve the demo over TCP until interrupted.
 pub async fn run(options: Options) -> anyhow::Result<()> {
     // The second route the page offers. Building it stands up and tears down a
@@ -245,16 +410,21 @@ pub async fn run(options: Options) -> anyhow::Result<()> {
         "51Did creator context demo listening on http://localhost:{}/",
         bound.port()
     );
-    axum::serve(listener, app)
-        .await
-        .context("serving the application")
+    // With the connection's address, which the web crate gives the service as
+    // the client IP on the route through this server.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .context("serving the application")
 }
 // [example]
 
 /// The page, with a fresh single-use challenge per load. The challenge is bound
 /// through both verification steps by the cloud, so a result verified under one
 /// page load cannot be redeemed under another.
-async fn home(State(demo): State<Demo>, headers: HeaderMap) -> Response {
+async fn home(State(demo): State<Demo>) -> Response {
     let mut random = [0u8; 16];
     if let Err(error) = getrandom::fill(&mut random) {
         return (
@@ -264,14 +434,6 @@ async fn home(State(demo): State<Demo>, headers: HeaderMap) -> Response {
             .into_response();
     }
     let challenge: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let fingerprints = if FINGERPRINT_HEADERS
-        .iter()
-        .any(|name| headers.contains_key(*name))
-    {
-        "present"
-    } else {
-        "absent"
-    };
     Html(
         page_with_find_out_more()
             .replace("__RESOURCE__", demo.client.resource_key())
@@ -281,7 +443,6 @@ async fn home(State(demo): State<Demo>, headers: HeaderMap) -> Response {
                 "__PROXY_SCRIPT__",
                 &WebIntegrationOptions::default().javascript_endpoint,
             )
-            .replace("__FINGERPRINTS__", fingerprints)
             .replace("__PROXY__", if demo.proxy { "on" } else { "off" })
             .replace("__CONTACT__", &CONTACT_URL.replace('&', "&amp;")),
     )
@@ -540,6 +701,10 @@ mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
     use axum::http::{HeaderValue, Request};
+    use fiftyone_fodid_cloud::{FodIdDataBase, FODID_ELEMENT_DATA_KEY};
+    use fiftyone_pipeline_core::{
+        EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, Pipeline, PropertyMetaData,
+    };
     use fodid::{Creator, Crypto};
     use fodid_client::{DidHttpClient, DidHttpRequest, DidHttpResponse, LocalBoxFuture};
     use tower::ServiceExt;
@@ -658,35 +823,78 @@ mod tests {
         )
     }
 
-    /// The page warns that the transport factors are missing only when no
-    /// fingerprint reached this server. Something terminating the connection
-    /// in front of it passes one on under the name the service accepts, and
-    /// the warning then has nothing to say.
+    /// The route through this server takes every JA4, HTTP/2 and client IP
+    /// value the browser sends out of the request before the web crate
+    /// turns it into evidence, from the headers, the query string and the
+    /// form body alike, and keeps everything else as sent.
     #[tokio::test]
-    async fn the_page_reports_a_fingerprint_only_when_a_header_carries_one() {
-        let app = app_over(FakeCloud {
-            public_key_pem: String::new(),
-            redeem_status: 500,
-            redeem_body: "",
-        });
-
-        let page = body_string(get(&app, "/").await).await;
-        assert!(page.contains("var FINGERPRINTS = \"absent\""));
-
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("GET")
-                    .uri("/")
-                    .header("ja4", "t13d1516h2_8daaf6152771_b186095e22b6")
-                    .body(Body::empty())
-                    .unwrap(),
+    async fn the_route_through_this_server_drops_the_visitors_transport_values() {
+        // Answers with what reached the handler, as the web crate sees it.
+        async fn echo(request: Request<Body>) -> String {
+            let (parts, body) = request.into_parts();
+            let mut headers: Vec<String> =
+                parts.headers.keys().map(|name| name.to_string()).collect();
+            headers.sort();
+            let original = parts
+                .extensions
+                .get::<OriginalUri>()
+                .map(|OriginalUri(uri)| uri.to_string())
+                .unwrap_or_default();
+            let body = to_bytes(body, MAX_FORM_BYTES).await.unwrap();
+            format!(
+                "headers={}\nuri={}\noriginal={original}\nbody={}",
+                headers.join(","),
+                parts.uri,
+                String::from_utf8_lossy(&body)
             )
-            .await
-            .unwrap();
-        let page = body_string(response).await;
-        assert!(page.contains("var FINGERPRINTS = \"present\""));
+        }
+        let app = Router::new()
+            .route("/script.js", axum::routing::get(echo))
+            .route("/json", axum::routing::post(echo))
+            .layer(from_fn(strip_visitor_transport));
+        let visitor = "ja4=t13d&h2=1:65536&client-ip=203.0.113.7\
+            &true-client-ip-51d=203.0.113.8&Client-IP-51d=203.0.113.9&%6Aa4=x";
+        for (method, path, body) in [
+            (
+                "GET",
+                format!("/script.js?id.usage=non-marketing&{visitor}"),
+                String::new(),
+            ),
+            (
+                "POST",
+                "/json".to_owned(),
+                format!("sequence=2&51D_BT7=a&{visitor}"),
+            ),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(&path)
+                .header("ja4", "t13d")
+                .header("h2", "1:65536")
+                .header("client-ip", "203.0.113.7")
+                .header("true-client-ip-51d", "203.0.113.8")
+                .header("x-forwarded-for", "203.0.113.10")
+                .header("user-agent", "Mozilla/5.0")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap();
+            let seen = body_string(app.clone().oneshot(request).await.unwrap()).await;
+            for name in ["ja4", "h2", "client-ip", "203.0.113", "x-forwarded-for"] {
+                assert!(
+                    !seen.to_ascii_lowercase().contains(name),
+                    "{name} reached the handler in {seen}"
+                );
+            }
+            assert!(seen.contains("user-agent"), "{seen}");
+            if method == "GET" {
+                assert!(
+                    seen.contains("uri=/script.js?id.usage=non-marketing\n"),
+                    "{seen}"
+                );
+            } else {
+                assert!(seen.contains("body=sequence=2&51D_BT7=a"), "{seen}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -716,7 +924,6 @@ mod tests {
             "__RESOURCE__",
             "__CHALLENGE__",
             "__PROXY_SCRIPT__",
-            "__FINGERPRINTS__",
             "__PROXY__",
             "__CONTACT__",
         ] {
@@ -742,6 +949,82 @@ mod tests {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         let second = challenge_of(&body_string(get(&app, "/").await).await);
         assert_ne!(first, second);
+    }
+
+    /// Puts 51Did data in the flow data as the cloud engine does, or nothing
+    /// when it has no 51Did.
+    struct FixedIdentifiers {
+        filter: EvidenceKeyFilterWhitelist,
+        id_prob_global: Option<String>,
+    }
+
+    impl FlowElement for FixedIdentifiers {
+        fn process(&self, data: &mut FlowData) -> Result<(), fiftyone_pipeline_core::Error> {
+            if let Some(id) = &self.id_prob_global {
+                data.get_or_add(FODID_DATA_KEY, || {
+                    FodIdDataBase::new().set("IdProbGlobal", id.clone())
+                })?;
+            }
+            Ok(())
+        }
+        fn data_key(&self) -> &str {
+            FODID_ELEMENT_DATA_KEY
+        }
+        fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+            &self.filter
+        }
+        fn properties(&self) -> &[PropertyMetaData] {
+            &[]
+        }
+    }
+
+    /// The result of a request whose pipeline gives this 51Did, if any.
+    fn result_with(id_prob_global: Option<String>) -> FiftyOneResult {
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(FixedIdentifiers {
+                filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+                id_prob_global,
+            }))
+            .build()
+            .unwrap();
+        let mut data = pipeline.create_flow_data();
+        data.process().unwrap();
+        FiftyOneResult::new(data)
+    }
+
+    /// The handler reads the 51Dids from the flow data and answers with what
+    /// the other thread decoded, and with the message of one with no value.
+    #[tokio::test]
+    async fn identifiers_are_decoded_on_another_thread() {
+        let (fod_id, _) = signed_51did();
+        let result = result_with(Some(fod_id.as_base64().unwrap()));
+        let response = show_identifiers(result).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["IdProbGlobal"]["type"], "Probabilistic");
+        assert_eq!(body["IdProbGlobal"]["domain"], "51degrees.com");
+        assert!(body["IdRandGlobal"]["noValue"].is_string(), "{body}");
+    }
+
+    /// A request the service gave no 51Did data for is an error that says so.
+    #[tokio::test]
+    async fn identifiers_without_51did_data_answer_502() {
+        let response = show_identifiers(result_with(None)).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    /// The page and its shell commands take the sealed result from
+    /// `sealedResult`, or from `result` where the answer has no
+    /// `sealedResult`, and send the page's challenge to `verify-full` under
+    /// both of its names.
+    #[test]
+    fn the_page_uses_both_names_of_the_sealed_result_and_the_transaction() {
+        assert!(PAGE.contains("verified.sealedResult || verified.result"));
+        assert!(PAGE.contains("\\\"(sealedResult|result)\\\":"));
+        assert!(PAGE.contains("if ($V.sealedResult) { $V.sealedResult } else { $V.result }"));
+        let both = "\"?challenge=\" + CHALLENGE + \"&transaction=\" + CHALLENGE";
+        assert_eq!(PAGE.matches(both).count(), 2);
+        assert_eq!(PAGE.matches("\"?challenge=\"").count(), 2);
     }
 
     /// The route through this server is optional. When it cannot be built the

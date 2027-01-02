@@ -44,3 +44,7 @@ the options rsapss_minimum.json names. Each entry gives the length of the
 modulus as `bits` and the exponent as `exponent`, and keeps only the public
 key, as the modulus `n` and the exponent `e` in base64url, with the
 signature in base64. The private keys were not kept.
+
+scheme_cases.tsv holds the 73 rows of the scheme cases in the element's
+specification, one row to a line. `<none>` is a missing key, `<empty>` an empty
+value, and `-` a column the row does not use.

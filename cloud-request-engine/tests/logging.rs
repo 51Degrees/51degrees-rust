@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -29,7 +29,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use fiftyone_cloud_request_engine::{
-    CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine, LruCache,
+    BrowserDerivedCloudEngine, CloudHttpClient, CloudHttpRequest, CloudHttpResponse,
+    CloudRequestEngine, DerivedCloudEngine, LruCache,
 };
 use fiftyone_pipeline_core::{Evidence, Pipeline, Result};
 
@@ -264,11 +265,11 @@ fn header_evidence_replacing_cookie_evidence_logs_a_warning() {
     let pipeline = pipeline(FakeCloud::default(), false);
     process(
         &pipeline,
-        &[("header.user-agent", "A"), ("cookie.user-agent", "B")],
+        &[("header.51d_mark", "A"), ("cookie.51d_mark", "B")],
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'header.user-agent=A' evidence conflicts with 'cookie.user-agent=B'"]
+        vec!["WARN 'header.51d_mark' evidence conflicts with 'cookie.51d_mark'"]
     );
 }
 
@@ -280,11 +281,11 @@ fn a_conflict_warning_names_each_key_as_first_spelled() {
     let pipeline = pipeline(FakeCloud::default(), false);
     process(
         &pipeline,
-        &[("Header.User-Agent", "A"), ("Cookie.USER-AGENT", "B")],
+        &[("Header.51D_Mark", "A"), ("Cookie.51D_MARK", "B")],
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'Header.User-Agent=A' evidence conflicts with 'Cookie.USER-AGENT=B'"]
+        vec!["WARN 'Header.51D_Mark' evidence conflicts with 'Cookie.51D_MARK'"]
     );
 }
 
@@ -318,7 +319,7 @@ fn evidence_with_no_prefix_logs_as_a_key_whose_prefix_is_the_whole_key() {
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'header.x-thing=header' evidence conflicts with 'x-thing=bare'"]
+        vec!["WARN 'header.x-thing' evidence conflicts with 'x-thing'"]
     );
 }
 
@@ -348,7 +349,7 @@ fn two_other_prefixes_sharing_a_name_log_a_warning() {
     );
     assert_eq!(
         take_logged(),
-        vec!["WARN 'server.client-ip=1.1.1.1' evidence conflicts with 'custom.client-ip=2.2.2.2'"]
+        vec!["WARN 'server.client-ip' evidence conflicts with 'custom.client-ip'"]
     );
 }
 
@@ -543,4 +544,198 @@ fn a_process_call_the_recovery_gate_stops_logs_no_discovery_error() {
     assert_eq!(take_logged(), Vec::<String>::new());
     assert_eq!(evidence_key_requests.load(Ordering::Relaxed), 2);
     assert_eq!(data_requests.load(Ordering::Relaxed), 0);
+}
+
+/// A License Key given as evidence is left out of an error and a warning of
+/// the service, whichever prefix it has.
+#[test]
+fn a_license_key_in_evidence_is_left_out_of_errors_and_warnings() {
+    const EVIDENCE_KEY: &str = "EVIDENCEKEY-0001";
+    for key in [
+        "fiftyone.license-key",
+        "server.License-Key",
+        "header.license-key",
+        "query.license-key",
+    ] {
+        for data in [
+            (
+                400,
+                r#"{"errors":["the value 'EVIDENCEKEY-0001' is not valid"]}"#,
+            ),
+            (
+                200,
+                r#"{"warnings":["the value 'EVIDENCEKEY-0001' is not valid"],"device":{}}"#,
+            ),
+        ] {
+            let _serial = start();
+            let pipeline = pipeline(
+                FakeCloud {
+                    data,
+                    ..FakeCloud::default()
+                },
+                false,
+            );
+            let evidence = Evidence::builder().add(key, EVIDENCE_KEY).build();
+            let result = pipeline.create_flow_data_with(evidence).process();
+            let text = match &result {
+                Ok(_) => take_logged().join("\n"),
+                Err(error) => error.to_string(),
+            };
+            assert!(
+                text.contains("the value '(hidden)' is not valid"),
+                "{key}: {text}"
+            );
+            assert!(!text.contains(EVIDENCE_KEY), "{key}: {text}");
+        }
+    }
+}
+
+/// A request with a License Key in its evidence is cached as any other is.
+#[test]
+fn a_request_with_a_license_key_in_its_evidence_is_cached() {
+    for key in ["fiftyone.license-key", "header.license-key"] {
+        let _serial = start();
+        let cloud = FakeCloud::default();
+        let requests = Arc::clone(&cloud.data_requests);
+        let engine = CloudRequestEngine::builder()
+            .resource_key("test-resource-key")
+            .endpoint(ENDPOINT)
+            .http_client(Arc::new(cloud))
+            .cache(Arc::new(LruCache::new(16, 1)))
+            .build()
+            .unwrap();
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(engine))
+            .build()
+            .unwrap();
+        for _ in 0..3 {
+            process(
+                &pipeline,
+                &[("header.user-agent", "A"), (key, "EVIDENCEKEY-0001")],
+            );
+        }
+        assert_eq!(requests.load(Ordering::Relaxed), 1, "{key}");
+    }
+}
+
+const NO_DERIVED_PRODUCT: &str = "WARN Aspect properties could not be loaded for \
+     DerivedCloudEngine - 'derived'. The resource key does not include access to any \
+     properties under 'derived'.";
+
+/// A Resource Key with no `derived` Properties is logged once for each derived
+/// cloud engine, and not again for each request.
+#[test]
+fn a_missing_derived_product_is_logged_once_for_each_engine() {
+    let _serial = start();
+    for (products, expected) in [
+        (r#"{"Products":{}}"#, vec![NO_DERIVED_PRODUCT]),
+        (
+            r#"{"Products":{"derived":{"Properties":[]}}}"#,
+            vec![NO_DERIVED_PRODUCT],
+        ),
+        (
+            r#"{"Products":{"Derived":{"Properties":[{"Name":"HumanConfidence","Type":"String"}]}}}"#,
+            vec![],
+        ),
+    ] {
+        let request_engine = Arc::new(
+            build(FakeCloud {
+                properties: (200, products),
+                ..FakeCloud::default()
+            })
+            .unwrap(),
+        );
+        let derived = DerivedCloudEngine::builder()
+            .cloud_request_engine(Arc::clone(&request_engine))
+            .build()
+            .unwrap();
+        let pipeline = Pipeline::builder()
+            .add_element(request_engine)
+            .add_element(Arc::new(derived))
+            .build()
+            .unwrap();
+        for _ in 0..2 {
+            process(&pipeline, &[]);
+        }
+        assert_eq!(take_logged(), expected, "{products}");
+    }
+}
+
+/// With a License Key alone, or no request engine, nothing is logged.
+#[test]
+fn a_missing_derived_product_is_logged_only_with_a_resource_key() {
+    let _serial = start();
+    let request_engine = CloudRequestEngine::builder()
+        .license_key("test-license-key")
+        .values(["derived.HumanConfidence"])
+        .endpoint(ENDPOINT)
+        .http_client(Arc::new(FakeCloud::default()))
+        .build()
+        .unwrap();
+    DerivedCloudEngine::builder()
+        .cloud_request_engine(Arc::new(request_engine))
+        .build()
+        .unwrap();
+    DerivedCloudEngine::builder().build().unwrap();
+    assert_eq!(take_logged(), Vec::<String>::new());
+}
+
+/// The Device Detection pipeline builder adds the `browserderived` engine for
+/// every Resource Key, so one without its Properties logs nothing.
+#[test]
+fn a_missing_browserderived_product_is_not_logged() {
+    let _serial = start();
+    let request_engine = Arc::new(build(FakeCloud::default()).unwrap());
+    let browser_derived = BrowserDerivedCloudEngine::builder()
+        .cloud_request_engine(Arc::clone(&request_engine))
+        .build()
+        .unwrap();
+    let pipeline = Pipeline::builder()
+        .add_element(request_engine)
+        .add_element(Arc::new(browser_derived))
+        .build()
+        .unwrap();
+    process(&pipeline, &[]);
+    assert_eq!(take_logged(), Vec::<String>::new());
+}
+
+/// A cached answer's warning is logged as a live one's is, without the
+/// License Key in the evidence.
+#[test]
+fn a_cached_warning_leaves_out_the_license_key_in_evidence() {
+    let _serial = start();
+    let cloud = FakeCloud {
+        data: (
+            200,
+            r#"{"warnings":["the value 'EVIDENCEKEY-0001' is not valid"],"device":{"a":1}}"#,
+        ),
+        ..FakeCloud::default()
+    };
+    let requests = Arc::clone(&cloud.data_requests);
+    let engine = CloudRequestEngine::builder()
+        .resource_key("test-resource-key")
+        .endpoint(ENDPOINT)
+        .http_client(Arc::new(cloud))
+        .cache(Arc::new(LruCache::new(16, 1)))
+        .build()
+        .unwrap();
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::new(engine))
+        .build()
+        .unwrap();
+    for request in 1..=2 {
+        process(&pipeline, &[("fiftyone.license-key", "EVIDENCEKEY-0001")]);
+        assert_eq!(
+            take_logged(),
+            vec!["WARN the value '(hidden)' is not valid"],
+            "request {request}"
+        );
+    }
+    // The key can be left out of the evidence of a later request.
+    process(&pipeline, &[]);
+    assert_eq!(
+        take_logged(),
+        vec!["WARN the value '(hidden)' is not valid"]
+    );
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
 }

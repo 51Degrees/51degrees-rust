@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -143,6 +143,26 @@ fn a_license_key_the_response_repeats_is_hidden() {
                 "b": null, "nullValueReasons": {"b": "Not with (hidden)."},
                 "name": "Is (hidden)", "profiles": [{"c": ["(hidden)"]}]}),
             "{data}"
+        );
+    }
+}
+
+/// Each part of the License Key setting that `,` or `|` separates is hidden.
+#[test]
+fn each_part_of_a_license_key_setting_is_hidden() {
+    for setting in ["FIRSTKEY1,SECONDKEY2", "FIRSTKEY1 | SECONDKEY2"] {
+        let builder = CloudRequestEngine::builder()
+            .license_key(setting)
+            .values(["device.a"]);
+        let response = r#"{"device":{"a":null,"anullreason":"Not with secondkey2.",
+            "name":"Is FIRSTKEY1"}}"#;
+        let flow_data = processed_with(builder, 200, response);
+
+        let device = portion(aspect_response(&flow_data, "device", "TestEngine").unwrap());
+        assert_eq!(
+            Value::Object(device),
+            json!({"a": null, "anullreason": "Not with (hidden).", "name": "Is (hidden)"}),
+            "{setting}"
         );
     }
 }

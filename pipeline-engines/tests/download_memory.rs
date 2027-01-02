@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -151,8 +151,7 @@ fn memory_added_by_update(body: Vec<u8>, gzip: bool, test: &str) -> usize {
     let (url, server) = serve_once(body, gzip);
     let config = DataFileConfiguration::builder(&path)
         .data_update_url(url)
-        // On, so the programmatic check polls the URL. Nothing registers the
-        // engine, so nothing polls in the background.
+        // Nothing registers the engine, so nothing polls in the background.
         .automatic_updates_enabled(true)
         .file_system_watcher_enabled(false)
         .decompress_content(gzip)

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -30,13 +30,16 @@ use std::sync::Arc;
 
 use fiftyone_device_detection::configuration::{self, ElementOptions, PipelineOptions};
 use fiftyone_device_detection::{Error, Pipeline, PipelineBuilder, Result};
+use fiftyone_pipeline_core::configuration::{BuildContext, BuilderDefinition};
+use fiftyone_pipeline_core::FlowElement;
+use fiftyone_pipeline_engines_fiftyone::SequenceElement;
 
 const NO_INNER: &str = "No Inner Exception.";
 
 /// The builders that make an element, in the order this crate adds them.
 /// .NET's package at its rc has all of these except
-/// `BrowserDerivedCloudEngineBuilder`. Its cloud request engine package adds
-/// `DerivedCloudEngineBuilder`. .NET's also gives
+/// `BrowserDerivedCloudEngineBuilder` and `UachJsConversionElementBuilder`. Its
+/// cloud request engine package adds `DerivedCloudEngineBuilder`. .NET's also gives
 /// `AppleProfileEngineBuilder`, whose engine the crates do not have, and its
 /// abstract builder classes, which make nothing.
 fn expected_builders() -> Vec<&'static str> {
@@ -57,6 +60,7 @@ fn expected_builders() -> Vec<&'static str> {
     if cfg!(feature = "on-premise") {
         names.push("DeviceDetectionHashEngineBuilder");
     }
+    names.push("UachJsConversionElementBuilder");
     names
 }
 
@@ -105,14 +109,52 @@ fn not_found(name: &str) -> String {
 
 #[test]
 fn a_builder_dotnets_package_lacks_is_not_found() {
-    // .NET's sample configuration names the first, which no .NET 4.5
-    // package has, and the JSON builder is in another package.
-    for name in [
-        "UachJsConversionElementBuilder",
-        "JsonBuilderElementBuilder",
-    ] {
-        let options = PipelineOptions::new().element(ElementOptions::new(name));
-        assert_eq!(message(build(&options)), not_found(name));
+    // The JSON builder is in another package.
+    let name = "JsonBuilderElementBuilder";
+    let options = PipelineOptions::new().element(ElementOptions::new(name));
+    assert_eq!(message(build(&options)), not_found(name));
+}
+
+/// A configuration file can name the high entropy decoder, as .NET's sample
+/// configuration does, under its builder's name or the element's own.
+#[test]
+fn a_configuration_file_makes_the_high_entropy_decoder() {
+    for name in ["UachJsConversionElementBuilder", "UachJsConversionElement"] {
+        let options = PipelineOptions::from_json(&format!(
+            r#"{{
+                "PipelineOptions": {{
+                    "Elements": [ {{ "BuilderName": "{name}" }} ],
+                    "BuildParameters": {{ "SetShareUsage": false }}
+                }}
+            }}"#
+        ))
+        .unwrap();
+        let pipeline = build(&options).expect(name);
+        assert_eq!(data_keys(&pipeline), ["sequence", "uach"], "{name}");
+    }
+}
+
+/// A builder of your own is used in place of the high entropy decoder's,
+/// whether it has the same name or has it as an alternate name.
+#[test]
+fn a_builder_of_your_own_is_used_for_the_high_entropy_decoder() {
+    struct Own;
+    for own in ["UachJsConversionElementBuilder", "OwnBuilder"] {
+        let mut registry = configuration::registry();
+        registry.add(
+            BuilderDefinition::new(own, |_: Own, _: &mut BuildContext| {
+                Ok(Arc::new(SequenceElement::new()) as Arc<dyn FlowElement>)
+            })
+            .alternate_name("UachJsConversionElementBuilder")
+            .build_method(Vec::new(), |_, _| Ok(Own)),
+        );
+        let options = PipelineOptions::new()
+            .element(ElementOptions::new("UachJsConversionElementBuilder"))
+            .parameter("SetShareUsage", "false");
+        let pipeline = PipelineBuilder::new()
+            .build_from_configuration(&registry, &options)
+            .expect(own);
+        assert!(!data_keys(&pipeline).contains(&"uach"), "{own}");
     }
 }
 

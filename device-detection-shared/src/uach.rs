@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -49,9 +49,8 @@ pub const UACH_HIGH_ENTROPY_EVIDENCE_SUFFIX: &str = "51d_gethighentropyvalues";
 
 /// The query-prefixed evidence key, `query.51d_gethighentropyvalues`. The
 /// specification gives it precedence over the cookie key when both are
-/// present. The on-premise engine uses whichever of the two it can read comes
-/// first in the evidence, and neither when a `51d_structureduseragent` value
-/// it can read comes before them.
+/// present, and so does the on-premise engine when it can read both. The engine
+/// uses neither when it uses a `51d_structureduseragent` value.
 pub const UACH_EVIDENCE_QUERY_KEY: &str = "query.51d_gethighentropyvalues";
 
 /// The cookie-prefixed evidence key, `cookie.51d_gethighentropyvalues`.

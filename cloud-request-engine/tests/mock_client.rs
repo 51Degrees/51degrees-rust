@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -31,7 +31,10 @@ use fiftyone_cloud_request_engine::{
     Cache, CloudEngineState, CloudHttpClient, CloudHttpRequest, CloudHttpResponse,
     CloudRequestEngine, EvidenceKeyEntry, HttpMethod, LicensedProducts, PutCache,
 };
-use fiftyone_pipeline_core::{Error, Evidence, FlowElement, Pipeline};
+use fiftyone_pipeline_core::{
+    Error, Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
+    Pipeline, PropertyMetaData,
+};
 use fiftyone_pipeline_engines::AspectData;
 
 /// A scripted fake transport. Each endpoint is matched by a substring of the
@@ -186,24 +189,504 @@ fn sorted(expected: &[(&str, &str)]) -> Vec<(String, String)> {
     pairs
 }
 
-/// Every evidence value is sent with its prefix removed, whether or not the
-/// service lists its key, apart from the reserved names `resource`,
-/// `license`, `licence` and `values` under any prefix. The evidence matches
-/// keys in lowercase, so the letter case of a reserved name is tested on the
-/// compare itself, in `engine.rs`.
+/// The evidence a request leaves out, whether or not the service lists the
+/// key, and the evidence beside it that is sent. The evidence matches keys in
+/// lowercase, so their letter case is tested on the compare itself, in
+/// `engine.rs`.
 #[test]
-fn every_evidence_value_but_the_reserved_names_is_sent() {
+fn a_request_leaves_out_what_the_specification_lists() {
+    // Every row is checked before the test fails, so it names each one.
+    let mut wrong = Vec::new();
+    for (accepted, key, field, sent) in [
+        // The Cookie header.
+        ("header.user-agent", "header.cookie", "cookie", false),
+        ("header.cookie", "header.cookie", "cookie", false),
+        (
+            "header.user-agent",
+            "server.header.cookie",
+            "header.cookie",
+            false,
+        ),
+        ("header.user-agent", "session.visits", "visits", true),
+        // A cookie, unless its name starts 51D_.
+        ("header.user-agent", "cookie.session", "session", false),
+        ("cookie.session", "cookie.session", "session", false),
+        (
+            "header.user-agent",
+            "cookie.51D_ProfileIds",
+            "51D_ProfileIds",
+            true,
+        ),
+        // The path and the query string, as the whole key or after a dot.
+        (
+            "server.request-path",
+            "server.request-path",
+            "request-path",
+            false,
+        ),
+        (
+            "query.request-path",
+            "query.request-path",
+            "request-path",
+            false,
+        ),
+        ("header.user-agent", "request-path", "request-path", false),
+        (
+            "server.request-query",
+            "server.request-query",
+            "request-query",
+            false,
+        ),
+        ("header.user-agent", "request-query", "request-query", false),
+        (
+            "header.user-agent",
+            "header.my-request-path",
+            "my-request-path",
+            true,
+        ),
+        (
+            "header.user-agent",
+            "server.request-method",
+            "request-method",
+            true,
+        ),
+        // The Request-Method header, though the service lists it.
+        (
+            "header.request-method",
+            "header.request-method",
+            "request-method",
+            false,
+        ),
+        (
+            "header.user-agent",
+            "server.header.request-method",
+            "header.request-method",
+            true,
+        ),
+        // The headers that hold credentials, though the service lists them.
+        (
+            "header.user-agent",
+            "header.authorization",
+            "authorization",
+            false,
+        ),
+        (
+            "header.authorization",
+            "header.authorization",
+            "authorization",
+            false,
+        ),
+        (
+            "header.user-agent",
+            "header.proxy-authorization",
+            "proxy-authorization",
+            false,
+        ),
+        (
+            "header.proxy-authorization",
+            "header.proxy-authorization",
+            "proxy-authorization",
+            false,
+        ),
+        (
+            "header.user-agent",
+            "server.header.authorization",
+            "header.authorization",
+            false,
+        ),
+        (
+            "header.user-agent",
+            "header.x-authorization",
+            "x-authorization",
+            true,
+        ),
+        // The keys never passed on, as whole keys.
+        ("query.signature", "query.signature", "signature", false),
+        (
+            "query.signature-input",
+            "query.signature-input",
+            "signature-input",
+            false,
+        ),
+        (
+            "query.signature-agent",
+            "query.signature-agent",
+            "signature-agent",
+            false,
+        ),
+        ("query.host", "query.host", "host", false),
+        ("query.protocol", "query.protocol", "protocol", false),
+        (
+            "query.request-method",
+            "query.request-method",
+            "request-method",
+            false,
+        ),
+        (
+            "query.request-query",
+            "query.request-query",
+            "request-query",
+            false,
+        ),
+        ("query.a.host", "query.a.host", "a.host", true),
+        ("query.hosts", "query.hosts", "hosts", true),
+        ("header.user-agent", "header.host", "host", true),
+        ("header.user-agent", "header.signature", "signature", true),
+        // How the request reached this server, unless the service lists it.
+        (
+            "header.user-agent",
+            "server.request-scheme",
+            "request-scheme",
+            false,
+        ),
+        (
+            "server.request-scheme",
+            "server.request-scheme",
+            "request-scheme",
+            true,
+        ),
+        ("header.user-agent", "header.forwarded", "forwarded", false),
+        ("header.forwarded", "header.forwarded", "forwarded", true),
+        (
+            "header.user-agent",
+            "header.x-origin-proto",
+            "x-origin-proto",
+            false,
+        ),
+        (
+            "header.x-origin-proto",
+            "header.x-origin-proto",
+            "x-origin-proto",
+            true,
+        ),
+        (
+            "header.user-agent",
+            "header.x-forwarded-proto",
+            "x-forwarded-proto",
+            false,
+        ),
+        (
+            "header.x-forwarded-proto",
+            "header.x-forwarded-proto",
+            "x-forwarded-proto",
+            true,
+        ),
+        ("header.user-agent", "header.protocol", "protocol", true),
+        // The email and its salt, unless that exact key is accepted.
+        ("header.user-agent", "query.id.email", "id.email", false),
+        ("query.id.email", "query.id.email", "id.email", true),
+        ("query.id.email", "header.id.email", "id.email", false),
+        ("query.id.email", "id.email", "email", false),
+        ("query.id.email", "query.x.id.email", "x.id.email", false),
+        ("query.id.email", "header.x.id.email", "x.id.email", false),
+        ("header.user-agent", "header.id.salt", "id.salt", false),
+        ("header.id.salt", "header.id.salt", "id.salt", true),
+        // The prefix is what comes before the first dot, here too.
+        ("id.salt", "id.salt", "salt", true),
+        ("header.user-agent", "header.id.usage", "id.usage", true),
+        // A parameter, unless it is accepted or its name starts 51D_.
+        ("header.user-agent", "query.password", "password", false),
+        ("header.user-agent", "query.client-ip", "client-ip", false),
+        ("header.user-agent", "query.ja4", "ja4", false),
+        ("header.user-agent", "query.h2", "h2", false),
+        ("header.user-agent", "query.session-id", "session-id", false),
+        ("header.user-agent", "query.sequence", "sequence", false),
+        ("header.user-agent", "query.tac", "tac", false),
+        (
+            "header.user-agent",
+            "query.transaction",
+            "transaction",
+            false,
+        ),
+        ("query.tac", "query.tac", "tac", true),
+        ("header.user-agent", "query.51D_BT7", "51D_BT7", true),
+    ] {
+        let form = form_sent(
+            &format!(r#"["{accepted}"]"#),
+            Evidence::builder()
+                .add("header.x-test", "other")
+                .add(key, "value")
+                .build(),
+        );
+        let mut expected = vec![("resource", "test-resource-key"), ("x-test", "other")];
+        if sent {
+            expected.push((field, "value"));
+        }
+        if form != sorted(&expected) {
+            wrong.push(format!("{key} where {accepted} is listed: {form:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The Referer header is sent without its query string.
+#[test]
+fn the_referer_is_sent_without_its_query_string() {
+    for (accepted, key, value, expected) in [
+        ("header.user-agent", "header.referer", "/a?b=1?c", "/a"),
+        ("header.referer", "header.referer", "/a?b=1", "/a"),
+        ("header.referer", "header.Referer", "/a", "/a"),
+        ("header.referer", "header.referer", "?b=1", ""),
+    ] {
+        let form = form_sent(
+            &format!(r#"["{accepted}"]"#),
+            Evidence::builder().add(key, value).build(),
+        );
+        let field = key.split_once('.').unwrap().1;
+        assert_eq!(
+            form,
+            sorted(&[("resource", "test-resource-key"), (field, expected)]),
+            "{key} {value:?} where {accepted} is listed"
+        );
+    }
+}
+
+/// An element's or the application's own value under a query key that is
+/// never passed on does not take the place of the header or the method of the
+/// same name. The element still gets it.
+#[test]
+fn the_headers_and_the_method_are_sent_in_place_of_the_keys_left_out() {
+    for accepted_by in ["the service", "an element", "nothing"] {
+        let keys = [
+            "query.host",
+            "query.request-method",
+            "header.request-method",
+        ];
+        let client = Arc::new(FakeClient::default());
+        if accepted_by == "the service" {
+            client.set_evidence_keys(FakeClient::ok(
+                r#"["query.host","query.request-method","header.request-method"]"#,
+            ));
+        }
+        client.set_data(FakeClient::ok(r#"{"device":{}}"#));
+        let mut builder = Pipeline::builder().add_element(Arc::new(engine_with(client.clone())));
+        if accepted_by == "an element" {
+            builder =
+                builder.add_element(Arc::new(Accepting(EvidenceKeyFilterWhitelist::new(keys))));
+        }
+        let pipeline = builder.build().unwrap();
+        let mut data = pipeline.create_flow_data_with(
+            Evidence::builder()
+                .add("query.host", "other.example")
+                .add("query.request-method", "GET")
+                .add("header.request-method", "PUT")
+                .add("header.host", "example.com")
+                .add("server.request-method", "POST")
+                .build(),
+        );
+        data.process().unwrap();
+        assert_eq!(data.evidence().get("query.host"), Some("other.example"));
+        let mut form = client.requests.lock().unwrap().last().unwrap().form.clone();
+        form.sort();
+        assert_eq!(
+            form,
+            sorted(&[
+                ("resource", "test-resource-key"),
+                ("host", "example.com"),
+                ("request-method", "POST"),
+            ]),
+            "accepted by {accepted_by}"
+        );
+    }
+}
+
+/// An element that accepts the keys it is given, and does nothing.
+struct Accepting(EvidenceKeyFilterWhitelist);
+
+impl FlowElement for Accepting {
+    fn process(&self, _: &mut FlowData) -> fiftyone_pipeline_core::Result<()> {
+        Ok(())
+    }
+
+    fn data_key(&self) -> &str {
+        "accepting"
+    }
+
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+}
+
+/// A key any element in the pipeline accepts counts as accepted.
+#[test]
+fn a_request_carries_a_parameter_any_element_accepts() {
+    // Wherever that element is.
+    for place in ["before the engine", "after the engine", "in a group"] {
+        let client = Arc::new(FakeClient::default());
+        client.set_data(FakeClient::ok(r#"{"device":{}}"#));
+        let accepting: Arc<dyn FlowElement> =
+            Arc::new(Accepting(EvidenceKeyFilterWhitelist::new([
+                "query.page",
+                "query.id.email",
+            ])));
+        let engine: Arc<dyn FlowElement> = Arc::new(engine_with(client.clone()));
+        let builder = Pipeline::builder();
+        let pipeline = match place {
+            "before the engine" => builder.add_element(accepting).add_element(engine),
+            "after the engine" => builder.add_element(engine).add_element(accepting),
+            _ => builder.add_parallel_elements([engine, accepting]),
+        }
+        .build()
+        .unwrap();
+        let mut data = pipeline.create_flow_data_with(
+            Evidence::builder()
+                .add("query.page", "1")
+                .add("query.id.email", "e")
+                .add("query.other", "o")
+                .build(),
+        );
+        data.process().unwrap();
+        let requests = client.requests.lock().unwrap();
+        let mut form = requests.last().unwrap().form.clone();
+        form.sort();
+        assert_eq!(
+            form,
+            sorted(&[
+                ("resource", "test-resource-key"),
+                ("page", "1"),
+                ("id.email", "e"),
+            ]),
+            "{place}"
+        );
+    }
+}
+
+/// The name goes to the key that is sent, so a key that is left out does not
+/// take the place of another of the same name.
+#[test]
+fn a_key_left_out_takes_no_precedence() {
+    let form = form_sent(
+        r#"["header.user-agent"]"#,
+        Evidence::builder()
+            .add("query.x-test", "parameter")
+            .add("header.x-test", "header")
+            .add("cookie.other", "cookie")
+            .add("server.other", "server")
+            .build(),
+    );
+    assert_eq!(
+        form,
+        sorted(&[
+            ("resource", "test-resource-key"),
+            ("x-test", "header"),
+            ("other", "server"),
+        ])
+    );
+}
+
+/// What a request leaves out is not part of what a stored response is found
+/// by, so two requests that send the same share one entry, even where the
+/// service lists the key.
+#[test]
+fn a_key_left_out_does_not_change_the_cache_key() {
+    let client = Arc::new(FakeClient::default());
+    client.set_evidence_keys(FakeClient::ok(
+        r#"["header.user-agent","server.request-path","cookie.51D_ProfileIds","query.host","header.request-method","header.authorization","header.proxy-authorization","header.referer"]"#,
+    ));
+    client.set_data(FakeClient::ok(r#"{"device":{"ismobile":true}}"#));
+    let engine = CloudRequestEngine::builder()
+        .resource_key("test-resource-key")
+        .endpoint("https://cloud.example.test/api/v4/")
+        .http_client(client.clone())
+        .cache(Arc::new(RecordingCache::default()))
+        .build()
+        .unwrap();
+    let after_build = client.request_count();
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::new(engine))
+        .build()
+        .unwrap();
+    for (path, cookie, requests) in [
+        ("/one", "1", 1),
+        ("/two", "1", 1),
+        ("/two", "2", 2),
+        ("/one", "2", 2),
+    ] {
+        let mut data = pipeline.create_flow_data_with(
+            Evidence::builder()
+                .add("header.user-agent", "UA")
+                .add("server.request-path", path)
+                .add("query.host", path)
+                .add("header.request-method", path)
+                .add("header.forwarded", path)
+                .add("header.authorization", path)
+                .add("header.proxy-authorization", path)
+                .add("header.referer", format!("https://example.com/?{path}"))
+                .add("cookie.51D_ProfileIds", cookie)
+                .build(),
+        );
+        data.process().unwrap();
+        assert_eq!(
+            client.request_count() - after_build,
+            requests,
+            "{path} {cookie}"
+        );
+    }
+}
+
+/// What a request sends of a key the service lists is part of what a stored
+/// response is found by. That is the scheme and the headers a gateway gives it
+/// in, and the Referer header before its query string.
+#[test]
+fn a_listed_key_that_is_sent_changes_the_cache_key() {
+    for (key, first, second) in [
+        ("server.request-scheme", "http", "https"),
+        ("header.forwarded", "proto=http", "proto=https"),
+        ("header.x-origin-proto", "http", "https"),
+        ("header.x-forwarded-proto", "http", "https"),
+        ("header.referer", "/one?a=1", "/two?a=1"),
+    ] {
+        let client = Arc::new(FakeClient::default());
+        client.set_evidence_keys(FakeClient::ok(&format!(r#"["{key}"]"#)));
+        client.set_data(FakeClient::ok(r#"{"device":{"ismobile":true}}"#));
+        let engine = CloudRequestEngine::builder()
+            .resource_key("test-resource-key")
+            .endpoint("https://cloud.example.test/api/v4/")
+            .http_client(client.clone())
+            .cache(Arc::new(RecordingCache::default()))
+            .build()
+            .unwrap();
+        let after_build = client.request_count();
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(engine))
+            .build()
+            .unwrap();
+        for (value, requests) in [(first, 1), (first, 1), (second, 2)] {
+            pipeline
+                .create_flow_data_with(Evidence::builder().add(key, value).build())
+                .process()
+                .unwrap();
+            assert_eq!(
+                client.request_count() - after_build,
+                requests,
+                "{key} {value}"
+            );
+        }
+    }
+}
+
+/// Evidence is sent with its prefix removed, whether or not the service lists
+/// its key, apart from the reserved names `resource`, `license`, `licence` and
+/// `values` under any prefix. The evidence matches keys in lowercase, so the
+/// letter case of a reserved name is tested on the compare itself, in
+/// `engine.rs`.
+#[test]
+fn evidence_the_service_does_not_list_is_sent_but_not_the_reserved_names() {
     let form = form_sent(
         r#"["query.user-agent"]"#,
         Evidence::builder()
             .add("header.User-Agent", "UA")
             .add("header.accept-language", "en-GB")
             .add("header.X-Other", "other")
-            .add("cookie.session", "abc")
+            .add("cookie.51D_session", "abc")
             .add("server.client-ip", "203.0.113.1")
             .add("other.VALUES", "device.iscrawler")
             .add("server.licence", "licence-evidence")
-            .add("query.Resource", "resource-evidence")
+            .add("fiftyone.Resource", "resource-evidence")
             .add("header.LICENSE", "license-evidence")
             .build(),
     );
@@ -214,7 +697,7 @@ fn every_evidence_value_but_the_reserved_names_is_sent() {
             ("User-Agent", "UA"),
             ("accept-language", "en-GB"),
             ("X-Other", "other"),
-            ("session", "abc"),
+            ("51D_session", "abc"),
             ("client-ip", "203.0.113.1"),
         ])
     );
@@ -252,14 +735,14 @@ fn each_name_is_sent_as_its_key_spells_it() {
 #[test]
 fn one_name_in_two_letter_cases_is_sent_once_as_the_winning_key_spells_it() {
     let form = form_sent(
-        r#"["header.user-agent"]"#,
+        r#"["header.user-agent","query.user-agent"]"#,
         Evidence::builder()
             .add("header.User-Agent", "header")
             .add("query.user-agent", "query")
             .add("fiftyone.x-thing", "fiftyone")
             .add("server.X-Thing", "server")
-            .add("Query.X-Q", "query")
-            .add("header.x-q", "header")
+            .add("Query.51D_X-Q", "query")
+            .add("header.51d_x-q", "header")
             .build(),
     );
     assert_eq!(
@@ -268,7 +751,7 @@ fn one_name_in_two_letter_cases_is_sent_once_as_the_winning_key_spells_it() {
             ("resource", "test-resource-key"),
             ("user-agent", "query"),
             ("X-Thing", "server"),
-            ("X-Q", "query"),
+            ("51D_X-Q", "query"),
         ])
     );
 }
@@ -348,7 +831,8 @@ fn a_value_under_the_web_request_key_is_never_sent() {
 
 /// A stored response is found by the evidence the service lists, so two
 /// requests that differ only in evidence it does not list share one entry,
-/// although the first request sends that evidence.
+/// although the first request sends that evidence. The Human Confidence page
+/// id, which the engine reads and never sends, is not part of it either.
 #[test]
 fn evidence_the_service_does_not_list_does_not_change_the_cache_key() {
     let client = Arc::new(FakeClient::default());
@@ -370,6 +854,7 @@ fn evidence_the_service_does_not_list_does_not_change_the_cache_key() {
         Evidence::builder()
             .add("header.user-agent", "UA")
             .add("header.sec-ch-ua-platform", platform)
+            .add("query.humanconfidencepage", format!("page-{platform}"))
             .build()
     };
 
@@ -398,6 +883,62 @@ fn evidence_the_service_does_not_list_does_not_change_the_cache_key() {
     );
     let cloud = second.get(CloudRequestEngine::DATA_KEY).unwrap();
     assert!(cloud.cache_hit(), "the second request is a cache hit");
+}
+
+/// Which values are part of the cache key, as the number of requests that
+/// three requests with two values send.
+#[test]
+fn the_cache_key_goes_by_the_names_of_the_evidence_keys() {
+    for (key, expected) in [
+        ("query.kept", 2),
+        ("header.kept", 2),
+        ("Header.KEPT", 2),
+        ("server.kept", 2),
+        ("own.kept", 2),
+        ("kept", 2),
+        ("header.dotted.name", 2),
+        ("header.51D_x", 2),
+        ("server.51d_x", 2),
+        ("header.other", 1),
+        ("header.x51D_x", 1),
+        ("cookie.kept", 1),
+        ("query.request-path", 1),
+        ("header.values", 1),
+    ] {
+        let client = Arc::new(FakeClient::default());
+        client.set_evidence_keys(FakeClient::ok(
+            r#"["header.user-agent","query.kept","query.dotted.name","server.request-path"]"#,
+        ));
+        client.set_data(FakeClient::ok(r#"{"device":{"ismobile":true}}"#));
+        let engine = CloudRequestEngine::builder()
+            .resource_key("test-resource-key")
+            .endpoint("https://cloud.example.test/api/v4/")
+            .http_client(client.clone())
+            .cache(Arc::new(RecordingCache::default()))
+            .build()
+            .unwrap();
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(engine))
+            .build()
+            .unwrap();
+        for value in ["first", "second", "first"] {
+            let mut data = pipeline.create_flow_data_with(
+                Evidence::builder()
+                    .add("header.user-agent", "UA")
+                    .add(key, value)
+                    .build(),
+            );
+            data.process().unwrap();
+        }
+        let sent = client
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == HttpMethod::Post)
+            .count();
+        assert_eq!(sent, expected, "{key}");
+    }
 }
 
 /// Evidence keys ignore letter case, so a stored response is found by the
@@ -1340,7 +1881,7 @@ fn injected_state_skips_discovery_and_makes_no_discovery_request() {
     let mut data = pipeline.create_flow_data_with(
         Evidence::builder()
             .add("header.user-agent", "UA")
-            .add("cookie.not-listed", "sent all the same")
+            .add("cookie.51D_not-listed", "sent all the same")
             .build(),
     );
     data.process().unwrap();
@@ -1366,7 +1907,7 @@ fn injected_state_skips_discovery_and_makes_no_discovery_request() {
     assert!(data_request
         .form
         .iter()
-        .any(|(k, v)| k == "not-listed" && v == "sent all the same"));
+        .any(|(k, v)| k == "51D_not-listed" && v == "sent all the same"));
 }
 
 #[test]

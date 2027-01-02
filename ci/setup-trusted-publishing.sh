@@ -12,7 +12,8 @@
 # A brand new crate name also has to be published by hand once before this can
 # authorise it, because Trusted Publishing tokens are not allowed to create
 # crates. Publish it with `cargo publish -p <crate>` from an account that owns
-# the others, then run this.
+# the others, then run this. A crate crates.io doesn't have yet is skipped, so
+# this can be run after each new crate.
 # See https://crates.io/docs/trusted-publishing.
 #
 # Run with a crates.io API token in CARGO_REGISTRY_TOKEN, the name Cargo
@@ -31,6 +32,7 @@ OWNER="51Degrees"
 REPO="51degrees-rust"
 WORKFLOWS=("publish.yml" "nightly-pipeline.yml")
 API="https://crates.io/api/v1/trusted_publishing/github_configs"
+CRATES_API="https://crates.io/api/v1/crates"
 UA="51degrees-trusted-publishing-setup (support@51degrees.com)"
 
 # The crates to authorise, read from the single list this script and
@@ -41,7 +43,12 @@ if [ ! -f "$CRATES_FILE" ]; then
   echo "Crate list not found at $CRATES_FILE" >&2
   exit 1
 fi
-mapfile -t CRATES < <(grep -vE '^[[:space:]]*(#|$)' "$CRATES_FILE")
+# Read line by line rather than with mapfile, which the bash 3.2 that macOS
+# has lacks.
+CRATES=()
+while IFS= read -r line; do
+  CRATES+=("$line")
+done < <(grep -vE '^[[:space:]]*(#|$)' "$CRATES_FILE")
 if [ "${#CRATES[@]}" -eq 0 ]; then
   echo "Crate list $CRATES_FILE names no crates" >&2
   exit 1
@@ -61,8 +68,20 @@ already_configured() {
     | grep "\"workflow_filename\":\"$2\"" >/dev/null
 }
 
+# Returns 0 when crates.io answers that it has no such crate. Any other
+# answer, or none, is not that.
+not_published() {
+  [ "$(curl -sS -o /dev/null -w '%{http_code}' -H "User-Agent: $UA" "$CRATES_API/$1" 2>/dev/null)" = "404" ]
+}
+
 failures=0
+missing=0
 for crate in "${CRATES[@]}"; do
+  if not_published "$crate"; then
+    echo "- $crate: not on crates.io yet, skipping. Run this again once it is."
+    missing=$((missing + 1))
+    continue
+  fi
   for workflow in "${WORKFLOWS[@]}"; do
     already_configured "$crate" "$workflow"
     case $? in
@@ -93,5 +112,9 @@ echo
 if [ "$failures" -gt 0 ]; then
   echo "Trusted publishing setup finished with $failures failure(s)."
   exit 1
+fi
+if [ "$missing" -gt 0 ]; then
+  echo "Trusted publishing configured for all crates but the $missing not on crates.io yet."
+  exit 0
 fi
 echo "Trusted publishing configured for all crates."

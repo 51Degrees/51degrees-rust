@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -25,6 +25,7 @@
 
 use std::collections::HashSet;
 
+use crate::scheme::{HTTP, HTTPS};
 use crate::structured_field::{serialize_item, Item};
 
 /// The name of the last line of every signature base.
@@ -136,28 +137,37 @@ pub(crate) fn trim_white_space(value: &str) -> &str {
 }
 
 /// The `@authority` value RFC 9421 section 2.2.3 describes: the host
-/// lowercased, with the port removed where it is the default one for the
-/// scheme. A host in square brackets keeps them, and only a port after the
-/// closing bracket is removed. A host with no name before its first colon
-/// gives no authority.
+/// lowercased, with the port removed where it is empty or the default one for
+/// the scheme, as RFC 3986 section 6.2.3 and RFC 9110 section 4.2.3 write it.
+/// Port 80 or 443 gives no authority where the scheme is not known, because
+/// it stays in one scheme and not in the other.
+/// A host in square brackets keeps them, and only a port after the closing
+/// bracket is removed. A host with no name before its first colon gives no
+/// authority.
 pub(crate) fn build_authority(host: &str, scheme: Option<&str>) -> Option<String> {
     let authority = trim_white_space(host).to_ascii_lowercase();
     if authority.is_empty() || authority.starts_with(':') {
         return None;
     }
-    let default_port = if scheme == Some("http") {
-        ":80"
-    } else {
-        ":443"
-    };
     let search_from = authority.rfind(']').unwrap_or(0);
     let separator = authority[search_from..]
         .find(':')
         .map(|index| index + search_from);
-    match separator {
-        Some(index) if authority[index..] == *default_port => Some(authority[..index].to_owned()),
-        _ => Some(authority),
-    }
+    let Some(index) = separator else {
+        return Some(authority);
+    };
+    let removed = match (&authority[index..], scheme) {
+        (":", _) => true,
+        (":80" | ":443", None) => return None,
+        (port, Some(HTTP)) => port == ":80",
+        (port, Some(HTTPS)) => port == ":443",
+        _ => false,
+    };
+    Some(if removed {
+        authority[..index].to_owned()
+    } else {
+        authority
+    })
 }
 
 #[cfg(test)]
@@ -324,14 +334,47 @@ mod tests {
             Some("example.com:80")
         );
         assert_eq!(
-            build_authority("[2001:db8::1]:443", None).as_deref(),
+            build_authority("[2001:db8::1]:443", Some("https")).as_deref(),
             Some("[2001:db8::1]")
         );
+        // Where the scheme is not known, neither port can be told from the
+        // default one.
+        for host in ["[2001:db8::1]:443", "example.com:443", "example.com:80"] {
+            assert_eq!(build_authority(host, None), None, "{host}");
+        }
         assert_eq!(
             build_authority("[2001:db8::1]", None).as_deref(),
             Some("[2001:db8::1]")
         );
         assert_eq!(build_authority("", None), None);
+    }
+
+    /// RFC 3986 section 6.2.3 has an empty port be left out with its colon.
+    #[test]
+    fn an_empty_port_is_removed_from_the_authority() {
+        for scheme in [None, Some("http"), Some("https")] {
+            for (host, expected) in [
+                ("Example.COM:", Some("example.com")),
+                ("[::1]:", Some("[::1]")),
+                ("example.com: ", Some("example.com")),
+                ("example.com:\t", Some("example.com")),
+                // The rows from here on hold with or without that rule. A
+                // port is only what follows the first colon.
+                ("example.com::", Some("example.com::")),
+                ("a:b:", Some("a:b:")),
+                ("2001:db8::", Some("2001:db8::")),
+                ("[::1]", Some("[::1]")),
+                ("example.com:8080", Some("example.com:8080")),
+                (":", None),
+                (":443", None),
+            ] {
+                assert_eq!(
+                    build_authority(host, scheme).as_deref(),
+                    expected,
+                    "{host} {scheme:?}"
+                );
+            }
+        }
     }
 
     /// RFC 9421 section 2.5 has the base be ASCII, so a component whose value

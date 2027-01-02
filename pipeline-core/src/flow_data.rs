@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -60,6 +60,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -424,17 +425,41 @@ impl FlowData {
             panic!(
                 "An error cannot be added to a flow data that has finished \
                  processing: {}",
-                error.source
+                self.written_error(&error.source)
             );
         }
         if should_log {
             log::error!(
                 "An error occurred in element '{}': {}",
                 error.element_data_key,
-                error.source
+                self.written_error(&error.source)
             );
         }
         self.errors.push(error);
+    }
+
+    /// A copy of the error of any element, of the same kind, with each text it
+    /// holds as [`FlowData::error_log_text`] gives it. Its display is what the
+    /// pipeline logs, and its [`Error::message`] is what the JSON builder
+    /// writes. A number, a reason and the data key each error of an aggregate
+    /// is recorded under are copied as they are.
+    pub fn written_error(&self, error: &Error) -> Error {
+        error.with_texts(&|text| self.error_log_text(&text))
+    }
+
+    /// A text about the request, such as a warning, as the elements of the
+    /// pipeline let it be written. For an error, use
+    /// [`FlowData::written_error`]. See [`FlowElement::error_log_text`].
+    pub fn error_log_text(&self, error: &impl std::fmt::Display) -> String {
+        self.pipeline()
+            .flow_elements()
+            .iter()
+            .fold(error.to_string(), |text, element| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    element.error_log_text(text.clone(), self)
+                }))
+                .unwrap_or(text)
+            })
     }
 
     /// Record a message for the caller about something that was wrong with the
@@ -454,14 +479,19 @@ impl FlowData {
         if self.finished {
             panic!(
                 "A warning cannot be added to a flow data that has finished \
-                 processing: {message}"
+                 processing: {}",
+                self.error_log_text(&message)
             );
         }
         match element {
             Some(element) => {
-                log::warn!("{message} (from {})", short_type_name(element.type_name()))
+                log::warn!(
+                    "{} (from {})",
+                    self.error_log_text(&message),
+                    short_type_name(element.type_name())
+                )
             }
-            None => log::warn!("{message}"),
+            None => log::warn!("{}", self.error_log_text(&message)),
         }
         let element_data_key = element.map(|element| element.data_key().to_owned());
         self.warnings
@@ -800,50 +830,6 @@ impl FlowData {
         })
     }
 
-    /// Set the property `name` in the element data under `data_key` to
-    /// `value`, for an element that shares that data, as
-    /// [`FlowElement::shared_data_keys`](crate::FlowElement::shared_data_keys)
-    /// declares, while it processes.
-    ///
-    /// Returns `Ok(false)` when no element data is under `data_key`, such as
-    /// a pipeline with no element that provides it, or when that data takes
-    /// no value set this way, so nothing was set.
-    ///
-    /// # Errors
-    ///
-    /// A configuration error when the data was added before a parallel
-    /// group this element belongs to, or when the element now processing
-    /// neither provides nor shares it, as [`FlowData::get_or_add`] refuses.
-    pub fn set_value(
-        &mut self,
-        data_key: &str,
-        name: &str,
-        value: impl Into<PropertyValue>,
-    ) -> Result<bool> {
-        let stored_key = data_key.to_lowercase();
-        if let Some(before) = self.before_group() {
-            if before.data.contains_key(&stored_key) {
-                return Err(Error::configuration(format!(
-                    "Element data under key '{data_key}' was added before the parallel \
-                     group, so an element in the group cannot change it."
-                )));
-            }
-        }
-        if !self.data.contains_key(&stored_key) {
-            return Ok(false);
-        }
-        if !self.may_write(&stored_key) {
-            return Err(Error::configuration(format!(
-                "Element data under key '{data_key}' cannot be written, because the \
-                 element now processing neither provides nor shares it."
-            )));
-        }
-        Ok(self
-            .data
-            .get_mut(&stored_key)
-            .is_some_and(|data| data.set_value(name, value.into())))
-    }
-
     /// Whether the element data under `stored_key`, which is lowercased, may
     /// be written now.
     fn may_write(&self, stored_key: &str) -> bool {
@@ -852,11 +838,6 @@ impl FlowData {
             Writing::Nothing => false,
             Writing::Element { index, first_added } => {
                 self.pipeline().stored_data_key(index) == stored_key
-                    || self
-                        .pipeline()
-                        .stored_shared_keys(index)
-                        .iter()
-                        .any(|shared| shared == stored_key)
                     || self.order[first_added..]
                         .iter()
                         .any(|added| added == stored_key)

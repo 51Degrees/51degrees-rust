@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -51,6 +51,7 @@ use ahash::RandomState;
 
 use crate::ci_map::ci_get;
 use crate::error::NoValueError;
+use crate::property::PropertyMetaData;
 use crate::value::PropertyValue;
 
 /// The behavior every element-data type must provide.
@@ -108,14 +109,6 @@ pub trait ElementData: Any + Send {
     /// List the property names available in this data, in the data's own
     /// order. The JSON builder writes the properties in this order.
     fn keys(&self) -> Vec<String>;
-
-    /// Set the property `name` to `value`, for a flow element that shares
-    /// this data, and return `true`, or return `false` where this data takes
-    /// no value set this way. A value set this way is the one
-    /// [`ElementData::get`] then gives. The default takes none.
-    fn set_value(&mut self, _name: &str, _value: PropertyValue) -> bool {
-        false
-    }
 
     /// Borrow this value as `&dyn Any` for downcasting to the concrete type.
     fn as_any(&self) -> &dyn Any;
@@ -199,6 +192,20 @@ pub trait ElementData: Any + Send {
     fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
         None
     }
+
+    /// The property metadata of the data source this data was made from, or
+    /// `None` when the data does not hold it. Defaults to `None`.
+    ///
+    /// A flow element's [`crate::FlowElement::properties`] can change when its
+    /// data source is refreshed. The JSON builder reads this list as well as
+    /// the element's, so a refresh leaves the JSON of an earlier flow data as
+    /// it is, as the
+    /// [data updates specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/data-updates.md#aspect-engine-features)
+    /// requires. Data that returns `None` is written with the element's list
+    /// alone.
+    fn source_properties(&self) -> Option<&[PropertyMetaData]> {
+        None
+    }
 }
 
 /// A reusable, case-insensitive property bag that concrete element data can
@@ -269,13 +276,6 @@ impl MapElementData {
 }
 
 impl ElementData for MapElementData {
-    /// A value set by a flow element that shares this data is held as any
-    /// other, replacing one of the same name.
-    fn set_value(&mut self, name: &str, value: PropertyValue) -> bool {
-        self.insert(name, value);
-        true
-    }
-
     fn reset(&mut self) -> bool {
         self.values.clear();
         self.order.clear();

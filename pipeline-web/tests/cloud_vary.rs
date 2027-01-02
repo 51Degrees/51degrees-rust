@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -21,7 +21,8 @@
  * ********************************************************************* */
 
 //! The `Vary` header of a web pipeline whose cloud request engine could not
-//! reach the cloud service when it was built.
+//! reach the cloud service when it was built, and of one with an element that
+//! adds headers to its list.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -29,7 +30,10 @@ use std::sync::Arc;
 use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
 };
-use fiftyone_pipeline_core::{Evidence, EvidenceKeyFilter, FlowElement};
+use fiftyone_pipeline_core::{
+    Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement,
+    PropertyMetaData, Result,
+};
 use fiftyone_pipeline_web::{serve_json, RequestData, WebIntegrationOptions, WebPipeline};
 
 /// A transport whose evidence keys request fails until `reachable` is set.
@@ -39,7 +43,7 @@ struct Cloud {
 }
 
 impl CloudHttpClient for Cloud {
-    fn send(&self, request: &CloudHttpRequest) -> Result<CloudHttpResponse, String> {
+    fn send(&self, request: &CloudHttpRequest) -> std::result::Result<CloudHttpResponse, String> {
         let ok = |body: &str| {
             Ok(CloudHttpResponse {
                 status: 200,
@@ -78,6 +82,71 @@ impl RequestData for Request {
     }
     fn is_https(&self) -> bool {
         true
+    }
+}
+
+/// An element that names one header and adds two more for `Vary`, one of them
+/// in no list it gives.
+struct Unlisted(UnlistedFilter);
+
+struct UnlistedFilter(Option<EvidenceKeyFilterWhitelist>);
+
+impl EvidenceKeyFilter for UnlistedFilter {
+    fn include(&self, key: &str) -> bool {
+        ["header.user-agent", "header.x-one", "header.x-two"].contains(&key)
+    }
+    fn named_keys(&self) -> Option<Vec<String>> {
+        self.0.as_ref().and_then(EvidenceKeyFilter::named_keys)
+    }
+    fn unlisted_vary_keys(&self) -> Vec<String> {
+        vec!["header.x-two".to_owned(), "header.user-agent".to_owned()]
+    }
+}
+
+impl FlowElement for Unlisted {
+    fn process(&self, _data: &mut FlowData) -> Result<()> {
+        Ok(())
+    }
+    fn data_key(&self) -> &str {
+        "unlisted"
+    }
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+}
+
+/// The `Vary` header names the headers an element adds to its list, each
+/// once, whether or not the element has a list and whether or not the request
+/// had the header. A header the element accepts and gives nowhere is not named.
+#[test]
+fn vary_names_the_headers_an_element_adds_to_its_list() {
+    for named in [
+        Some(EvidenceKeyFilterWhitelist::new(["header.user-agent"])),
+        None,
+    ] {
+        let web = WebPipeline::build(
+            vec![Arc::new(Unlisted(UnlistedFilter(named)))],
+            WebIntegrationOptions::default(),
+        )
+        .expect("web pipeline builds");
+        let mut data = web
+            .pipeline()
+            .create_flow_data_with(Evidence::builder().build());
+        data.process().expect("process errors are suppressed");
+        let response = serve_json(&data, &Request, &web.endpoint_options());
+        let vary = names(response.header("Vary"));
+        for (name, times) in [("x-two", 1), ("user-agent", 1), ("x-one", 0)] {
+            assert_eq!(
+                vary.iter().filter(|n| *n == name).count(),
+                times,
+                "{vary:?}"
+            );
+        }
+        let keys = web.pipeline().evidence_key_filter().unlisted_vary_keys();
+        assert_eq!(keys, ["header.user-agent", "header.x-two"]);
     }
 }
 

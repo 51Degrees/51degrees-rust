@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -69,6 +69,15 @@ const FORWARDED_KEYS: [&str; 8] = [
     "query.request-method",
     "query.request-path",
     "query.request-query",
+];
+
+/// The keys that settle the scheme, which the element accepts where no fixed
+/// scheme is set.
+const SCHEME_KEYS: [&str; 4] = [
+    "server.request-scheme",
+    "header.forwarded",
+    "header.x-origin-proto",
+    "header.x-forwarded-proto",
 ];
 
 /// A header none of the accepted keys names, with the value it is signed
@@ -254,21 +263,19 @@ fn a_changed_path_is_a_signature_mismatch() {
 #[test]
 fn a_directory_slower_than_the_wait_budget_is_timeout_and_is_found_later() {
     let slow_agent = "https://slow-agent.test";
-    let slow_directory = "https://slow-agent.test/.well-known/http-message-signatures-directory";
-    let mut response = FakeResponse::directory(test_key_directory(None));
-    response.delay = Duration::from_millis(1500);
-    let harness = Harness::new(
-        FakeClient::default().with(slow_directory, response),
-        |builder| builder.set_wait_budget(Duration::from_millis(100)),
-    );
+    let client = Arc::new(HoldingClient::default());
+    let pipeline = pipeline_with(client.clone(), |builder| {
+        builder.set_wait_budget(Duration::from_millis(100))
+    });
     let signed = Signer {
         agent: Some(slow_agent.to_owned()),
         ..Signer::default()
     }
     .sign();
 
-    let started = Instant::now();
-    let data = harness.process_signed(&signed, &[]);
+    // The fetch is held, so the request waited for the budget and not for the
+    // fetch.
+    let data = process_signed(&pipeline, &signed, &[]);
     assert_eq!(
         outcome(&data),
         (
@@ -276,8 +283,6 @@ fn a_directory_slower_than_the_wait_budget_is_timeout_and_is_found_later() {
             REASON_DIRECTORY_PENDING.to_owned()
         )
     );
-    // The request waited for the budget, not for the fetch.
-    assert!(started.elapsed() < Duration::from_millis(1400));
     assert_eq!(
         text_or_reason(data.agent_signature_purpose()),
         Err("The signature was not verified so the directory was not read".to_owned())
@@ -285,9 +290,10 @@ fn a_directory_slower_than_the_wait_budget_is_timeout_and_is_found_later() {
 
     // The fetch carried on, so a later request from the agent finds the
     // keys, and no second fetch was started.
+    client.open();
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let data = harness.process_signed(&signed, &[]);
+        let data = process_signed(&pipeline, &signed, &[]);
         if outcome(&data).0 == STATUS_VERIFIED {
             break;
         }
@@ -295,7 +301,7 @@ fn a_directory_slower_than_the_wait_budget_is_timeout_and_is_found_later() {
         assert!(Instant::now() < deadline, "the fetch never finished");
         thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(harness.client.calls(slow_directory), 1);
+    assert_eq!(client.calls(), 1);
 }
 
 #[test]
@@ -353,6 +359,109 @@ fn a_request_with_no_signature_says_why_each_detail_has_no_value() {
     assert_eq!(harness.client.total(), 0);
 }
 
+/// Empty signature headers give every property the value, or the message, of
+/// a request without them.
+#[test]
+fn empty_signature_headers_say_what_no_signature_headers_say() {
+    let harness = Harness::with_test_key();
+    let without = harness.process(&[("header.host", "example.com")]);
+    for evidence in [
+        [("header.signature", ""), ("header.signature-input", "")],
+        [("header.signature", "\t"), ("header.signature-agent", " ")],
+        [
+            ("header.signature-input", " "),
+            ("header.signature-agent", "\t"),
+        ],
+    ] {
+        let data = harness.process(&evidence);
+        for name in without.keys() {
+            let value = |data: &fiftyone_agent_signature::AgentSignatureData| {
+                data.get(&name).map_err(|error| error.message)
+            };
+            assert_eq!(value(&data), value(&without), "{name} {evidence:?}");
+        }
+    }
+    assert_eq!(harness.client.total(), 0);
+}
+
+/// An empty `Signature-Agent` header is the same as none.
+#[test]
+fn an_empty_signature_agent_is_no_agent() {
+    let harness = Harness::with_test_key();
+    for agent in [None, Some(""), Some(" "), Some("\t"), Some(" \t ")] {
+        let signed = Signed {
+            signature_agent: agent.map(str::to_owned),
+            ..Signer::default().sign()
+        };
+        assert_eq!(
+            outcome(&harness.process_signed(&signed, &[])),
+            (STATUS_UNVERIFIED.to_owned(), REASON_NO_AGENT.to_owned()),
+            "{agent:?}"
+        );
+    }
+
+    // No other white space makes a header empty.
+    for agent in ["\n", "\u{b}", "\u{a0}"] {
+        let signed = Signed {
+            signature_agent: Some(agent.to_owned()),
+            ..Signer::default().sign()
+        };
+        assert_eq!(
+            outcome(&harness.process_signed(&signed, &[])),
+            (STATUS_INVALID.to_owned(), REASON_MALFORMED.to_owned()),
+            "{agent:?}"
+        );
+    }
+}
+
+/// Forwarded signature headers that are empty are as if they weren't sent, so
+/// the headers of the request itself are read. One that isn't empty is enough
+/// for the forwarded ones to be read.
+#[test]
+fn empty_forwarded_signature_headers_leave_the_request_its_own() {
+    let harness = trusting_harness();
+    let signed = Signer::default().sign();
+    let input = signed.signature_input.as_str();
+    let verified = (STATUS_VERIFIED, REASON_VERIFIED);
+    let malformed = (STATUS_INVALID, REASON_MALFORMED);
+    for (signature, input, expected) in [
+        ("", "", verified),
+        ("\t", " ", verified),
+        // The rows from here on hold with or without the empty header rule.
+        ("", input, malformed),
+        (", ", "", malformed),
+    ] {
+        let mut evidence = signed_evidence(&signed);
+        evidence.push(("query.signature", signature));
+        evidence.push(("query.signature-input", input));
+        assert_eq!(
+            outcome(&harness.process(&evidence)),
+            (expected.0.to_owned(), expected.1.to_owned()),
+            "{signature:?} {input:?}"
+        );
+    }
+
+    // With no signature headers of its own, the request has none at all.
+    let absent = (STATUS_ABSENT.to_owned(), REASON_NO_SIGNATURE.to_owned());
+    for evidence in [
+        vec![("query.signature", ""), ("query.signature-input", "")],
+        vec![("query.signature", "\t")],
+        vec![("query.signature-input", "")],
+    ] {
+        assert_eq!(outcome(&harness.process(&evidence)), absent, "{evidence:?}");
+    }
+
+    // An empty forwarded Signature-Agent is the same as none.
+    let no_agent = Signed {
+        signature_agent: Some("\t".to_owned()),
+        ..signed.clone()
+    };
+    assert_eq!(
+        outcome(&harness.process(&forwarded_evidence(&no_agent))),
+        (STATUS_UNVERIFIED.to_owned(), REASON_NO_AGENT.to_owned())
+    );
+}
+
 #[test]
 fn one_signature_header_without_the_other_is_malformed() {
     let harness = Harness::with_test_key();
@@ -371,6 +480,78 @@ fn one_signature_header_without_the_other_is_malformed() {
         ("header.signature-input", "sig1=(\"@authority\""),
     ]);
     assert_eq!(outcome(&data).1, REASON_MALFORMED);
+}
+
+/// An empty line of a repeated `Signature` or `Signature-Input` header keeps
+/// its comma in the joined value (RFC 9110 section 5.2). A dictionary has no
+/// empty member (RFC 9651 section 4.2.2), so the header is Malformed wherever
+/// the empty line is. The same lines without it are read.
+#[test]
+fn an_empty_signature_header_line_is_malformed() {
+    let harness = Harness::with_test_key();
+    let one = Signer::default().sign();
+    let other = Signer {
+        label: "sig0".to_owned(),
+        tag: Some("other".to_owned()),
+        ..Signer::default()
+    }
+    .sign();
+    let two = merge(&[other.clone(), one.clone()]);
+
+    let first = |line: &str| format!(", {line}");
+    let last = |line: &str| format!("{line}, ");
+    let middle = |before: &str, after: &str| format!("{before}, , {after}");
+    let with_signature = |signed: &Signed, signature: String| Signed {
+        signature,
+        ..signed.clone()
+    };
+    let with_input = |signed: &Signed, signature_input: String| Signed {
+        signature_input,
+        ..signed.clone()
+    };
+    let agent = one.signature_agent.clone().unwrap();
+    let with_agent = |agent: String| Signed {
+        signature_agent: Some(agent),
+        ..one.clone()
+    };
+    let cases = [
+        ("first", with_signature(&one, first(&one.signature))),
+        (
+            "middle",
+            with_signature(&two, middle(&other.signature, &one.signature)),
+        ),
+        ("last", with_signature(&one, last(&one.signature))),
+        ("first input", with_input(&one, first(&one.signature_input))),
+        (
+            "middle input",
+            with_input(&two, middle(&other.signature_input, &one.signature_input)),
+        ),
+        ("last input", with_input(&one, last(&one.signature_input))),
+        ("first agent", with_agent(first(&agent))),
+        (
+            "middle agent",
+            with_agent(middle("other=\"https://other.test\"", &agent)),
+        ),
+        ("last agent", with_agent(last(&agent))),
+    ];
+    let malformed = (STATUS_INVALID.to_owned(), REASON_MALFORMED.to_owned());
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(place, _)| (*place, malformed.clone()))
+        .collect();
+    let outcomes: Vec<_> = cases
+        .iter()
+        .map(|(place, signed)| (*place, outcome(&harness.process_signed(signed, &[]))))
+        .collect();
+    assert_eq!(outcomes, expected);
+    assert_eq!(harness.client.total(), 0);
+
+    for signed in [&one, &two] {
+        assert_eq!(
+            outcome(&harness.process_signed(signed, &[])),
+            (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned())
+        );
+    }
 }
 
 #[test]
@@ -1006,21 +1187,32 @@ fn a_host_of_only_white_space_gives_no_authority() {
     }
 }
 
-/// A Host header that starts with a colon names no host, so neither
-/// `@authority` nor `@target-uri` can be rebuilt from it. Each request is
-/// signed over the header as sent, and without its default port.
+/// `@authority` and `@target-uri` leave out an empty port and the default port
+/// of the scheme. A Host header that starts with a colon names no host, so
+/// neither can be rebuilt from it. Each request is signed over the host in the
+/// second column.
 #[test]
-fn a_host_that_starts_with_a_colon_gives_no_authority() {
+fn the_authority_has_a_host_and_no_empty_or_default_port() {
     let verified = || (STATUS_VERIFIED.to_owned(), REASON_VERIFIED.to_owned());
-    let target = |host: &str| format!("https://{host}/articles/rust");
-    for (host, signed_host, expected) in [
-        ("example.com:443", "example.com", verified()),
-        ("[::1]:443", "[::1]", verified()),
-        (":443", "", component_unavailable()),
-        (":", ":", component_unavailable()),
-        (" :8443", ":8443", component_unavailable()),
-        ("::1", "::1", component_unavailable()),
+    for (scheme, host, signed_host, expected) in [
+        ("https", "example.com:", "example.com", verified()),
+        ("https", "example.com: ", "example.com", verified()),
+        ("https", "example.com:\t", "example.com", verified()),
+        ("https", "[::1]:", "[::1]", verified()),
+        ("http", "example.com:", "example.com", verified()),
+        ("http", "[::1]:", "[::1]", verified()),
+        // The rows from here on hold with or without the empty port rule.
+        ("https", "example.com:443", "example.com", verified()),
+        ("https", "[::1]:443", "[::1]", verified()),
+        ("http", "example.com:80", "example.com", verified()),
+        ("http", "example.com:443", "example.com:443", verified()),
+        ("https", "example.com::", "example.com::", verified()),
+        ("https", ":443", "", component_unavailable()),
+        ("https", ":", ":", component_unavailable()),
+        ("https", " :8443", ":8443", component_unavailable()),
+        ("https", "::1", "::1", component_unavailable()),
     ] {
+        let target = |host: &str| format!("{scheme}://{host}/articles/rust");
         let authority = Signer {
             host: signed_host.to_owned(),
             ..Signer::default()
@@ -1033,13 +1225,14 @@ fn a_host_that_starts_with_a_colon_gives_no_authority() {
         for signer in [authority, target_uri] {
             let signed = signer.sign();
             let mut evidence = signed_evidence(&signed);
-            evidence.retain(|(key, _)| *key != "header.host");
+            evidence.retain(|(key, _)| !["header.host", "header.protocol"].contains(key));
             evidence.push(("header.host", host));
+            evidence.push(("header.protocol", scheme));
             evidence.extend(REQUEST_LINE);
             assert_eq!(
                 outcome(&Harness::with_test_key().process(&evidence)),
                 expected,
-                "{host:?} for {}",
+                "{scheme} {host:?} for {}",
                 signed.signature_input
             );
         }
@@ -1122,7 +1315,12 @@ fn only_spaces_and_tabs_are_trimmed_from_a_covered_value() {
             (format!(" \t{value}\t "), (STATUS_VERIFIED, REASON_VERIFIED)),
             (
                 format!("{value}\u{b}"),
-                (STATUS_INVALID, REASON_SIGNATURE_MISMATCH),
+                if signer.extra.iter().any(|(name, _)| name == "\"@scheme\"") {
+                    // Neither http nor https, so the scheme is not known.
+                    (STATUS_UNVERIFIED, REASON_COMPONENT_UNAVAILABLE)
+                } else {
+                    (STATUS_INVALID, REASON_SIGNATURE_MISMATCH)
+                },
             ),
             (
                 format!("{value}\u{a0}"),
@@ -1338,8 +1536,12 @@ fn a_query_string_cannot_stand_in_for_the_request() {
     ];
     assert_eq!(
         outcome(&harness.process(&evidence)),
-        (STATUS_ABSENT.to_owned(), REASON_NO_SIGNATURE.to_owned())
+        (
+            STATUS_UNVERIFIED.to_owned(),
+            REASON_FORWARDED_NOT_TRUSTED.to_owned()
+        )
     );
+    assert_eq!(harness.client.total(), 0);
 
     let trusted = Harness::new(
         FakeClient::default().with(
@@ -1352,13 +1554,17 @@ fn a_query_string_cannot_stand_in_for_the_request() {
 }
 
 #[test]
-fn the_element_accepts_its_eight_keys_and_no_others() {
+fn the_element_names_its_eight_keys_and_accepts_six_more() {
     let element = AgentSignatureElement::builder()
         .set_http_client(Arc::new(FakeClient::default()))
         .build()
         .unwrap();
     let filter = element.evidence_key_filter();
-    for key in ACCEPTED_KEYS {
+    for key in ACCEPTED_KEYS
+        .iter()
+        .chain(&SCHEME_KEYS)
+        .chain(&FORWARDED_KEYS[..2])
+    {
         assert!(filter.include(key), "{key}");
         assert!(filter.include(&key.to_uppercase()), "{key}");
     }
@@ -1368,13 +1574,21 @@ fn the_element_accepts_its_eight_keys_and_no_others() {
         "header.user-agent",
         "server.http-request",
         "server.client-ip",
-        "query.signature",
         "cookie.signature",
-    ] {
+        "query.request-scheme",
+        "query.forwarded",
+        "server.forwarded",
+        "header.request-scheme",
+    ]
+    .iter()
+    .chain(&FORWARDED_KEYS[2..])
+    {
         assert!(!filter.include(key), "{key}");
+        assert_eq!(filter.order(key), None, "{key}");
     }
     let mut named = filter.named_keys().unwrap();
     named.sort();
+    assert!(filter.unlisted_vary_keys().is_empty());
     let mut expected: Vec<String> = ACCEPTED_KEYS.iter().map(|key| key.to_string()).collect();
     expected.sort();
     assert_eq!(named, expected);
@@ -1396,7 +1610,11 @@ fn trusting_forwarded_evidence_adds_the_eight_names_under_query_and_no_others() 
         .build()
         .unwrap();
     let filter = element.evidence_key_filter();
-    for key in ACCEPTED_KEYS.iter().chain(FORWARDED_KEYS.iter()) {
+    for key in ACCEPTED_KEYS
+        .iter()
+        .chain(&FORWARDED_KEYS)
+        .chain(&SCHEME_KEYS)
+    {
         assert!(filter.include(key), "{key}");
         assert!(filter.include(&key.to_uppercase()), "{key}");
     }
@@ -1413,13 +1631,58 @@ fn trusting_forwarded_evidence_adds_the_eight_names_under_query_and_no_others() 
     }
     let mut named = filter.named_keys().unwrap();
     named.sort();
-    let mut expected: Vec<String> = ACCEPTED_KEYS
-        .iter()
-        .chain(FORWARDED_KEYS.iter())
-        .map(|key| key.to_string())
-        .collect();
+    assert_eq!(filter.unlisted_vary_keys(), SCHEME_KEYS[1..]);
+    // A caller learns from the names what to send, so none is a query key.
+    let mut expected: Vec<String> = ACCEPTED_KEYS.iter().map(|key| key.to_string()).collect();
     expected.sort();
     assert_eq!(named, expected);
+}
+
+/// A fixed scheme needs none of the four keys, so they stay out of the cache
+/// keys and the ETag.
+#[test]
+fn a_fixed_scheme_leaves_out_the_keys_that_settle_the_scheme() {
+    for trusted in [false, true] {
+        let element = AgentSignatureElement::builder()
+            .set_http_client(Arc::new(FakeClient::default()))
+            .set_trust_forwarded_evidence(trusted)
+            .set_fixed_scheme("https")
+            .build()
+            .unwrap();
+        let filter = element.evidence_key_filter();
+        for key in SCHEME_KEYS {
+            assert!(!filter.include(key), "{key}");
+        }
+        for key in ACCEPTED_KEYS {
+            assert!(filter.include(key), "{key}");
+        }
+        assert!(filter.unlisted_vary_keys().is_empty());
+    }
+}
+
+/// A signature reads a covered header from the eight keys alone, so a header
+/// that settles the scheme is not one it can cover.
+#[test]
+fn a_covered_header_that_settles_the_scheme_is_refused() {
+    for (name, value) in [
+        ("forwarded", "proto=https"),
+        ("x-origin-proto", "https"),
+        ("x-forwarded-proto", "https"),
+    ] {
+        let signed = Signer {
+            extra: vec![(format!("\"{name}\""), value.to_owned())],
+            ..Signer::default()
+        }
+        .sign();
+        let key = format!("header.{name}");
+        for harness in [Harness::with_test_key(), trusting_harness()] {
+            assert_eq!(
+                outcome(&harness.process_signed(&signed, &[(&key, value)])),
+                component_unavailable(),
+                "{name}"
+            );
+        }
+    }
 }
 
 #[test]

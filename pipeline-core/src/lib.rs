@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -143,8 +143,8 @@ mod warning;
 pub use element_data::{ElementData, ElementDataSnapshot, MapElementData};
 pub use error::{Error, FlowError, MissingPropertyReason, NoValueError, Result};
 pub use evidence::{
-    compare_keys, DataKey, Evidence, EvidenceBuilder, EvidenceEntry, EvidenceKeyFilter,
-    EvidenceKeyFilterAggregator, EvidenceKeyFilterWhitelist, EvidencePrefix,
+    compare_keys, passed_on_value, DataKey, Evidence, EvidenceBuilder, EvidenceEntry,
+    EvidenceKeyFilter, EvidenceKeyFilterAggregator, EvidenceKeyFilterWhitelist, EvidencePrefix,
 };
 pub use flow_data::FlowData;
 pub use flow_element::FlowElement;

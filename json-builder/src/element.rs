@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -199,9 +199,9 @@ impl JsonBuilderElement {
     /// The client-side endpoints serve this when the element left no data for
     /// a request.
     pub fn json_for(&self, data: &FlowData) -> String {
-        // The property metadata is read from the pipeline that owns this
-        // flow data each time, so the element holds no state per pipeline.
-        let config = PipelineConfig::from_pipeline(data.pipeline(), self);
+        // The property metadata is read from this flow data and the pipeline
+        // that owns it each time, so the element holds no state per pipeline.
+        let config = PipelineConfig::from_flow_data(data, self);
         let context = JsonBuilderContext::new(self, data, &config);
         self.steps.build_json(&context)
     }

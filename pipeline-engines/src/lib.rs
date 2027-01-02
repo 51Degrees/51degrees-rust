@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -55,9 +55,11 @@
 //!   adds on-demand refresh and data-file metadata, and the service keeps data
 //!   files current through update-on-startup, remote polling with
 //!   `If-Modified-Since`, a file-system watcher and a programmatic trigger.
-//! - [`LazyLoadingConfiguration`] and [`AspectEngineBuilderOptions`]. Optional
-//!   lazy loading and a builder base that captures the options every engine
-//!   builder shares.
+//! - [`AspectEngineBuilderOptions`]. A builder base that captures the options
+//!   every engine builder shares.
+//! - [`LazyLoadingConfiguration`]. Deprecated, and has no effect. Use
+//!   [lazy properties](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#lazy-properties)
+//!   for long-running work.
 //! - [`configuration`]. The data file settings an on-premise engine's builder
 //!   takes from a configuration file, by .NET's names.
 //!

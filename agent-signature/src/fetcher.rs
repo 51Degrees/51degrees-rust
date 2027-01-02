@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -24,12 +24,13 @@
 //! address before it is fetched and every response before it is used.
 
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::TimeDelta;
 use ring::digest;
-use url::{Host, Url};
+use url::{Host, Position, Url};
 
 use crate::address::is_refused;
 use crate::constants::{
@@ -39,6 +40,8 @@ use crate::constants::{
 use crate::element::{remember_once, LoggedKeys};
 use crate::http::{HttpClient, HttpFailure, HttpRequest, HttpResponse};
 use crate::keys::{AgentCard, KeyDirectory};
+use crate::pending::Ended;
+use crate::request_text::RequestText;
 use crate::signature_base::{
     build_authority, build_signature_base, needs_another_form, trim_white_space, BaseFailure,
     ComponentResolver,
@@ -46,7 +49,7 @@ use crate::signature_base::{
 use crate::signature_input::{tagged_member, SignatureCandidate};
 use crate::structured_field::{parse_dictionary, BareItem, Item, Member};
 use crate::verify::{resolve_algorithm, verify};
-use crate::{Clock, Timer};
+use crate::Timer;
 
 /// The status a directory, card or registry response must have.
 const STATUS_OK: u16 = 200;
@@ -61,8 +64,10 @@ pub(crate) struct DirectoryEntry {
     pub(crate) directory: Option<KeyDirectory>,
     /// The agent card the keys came from, for a member of type `cimd`.
     pub(crate) card: Option<AgentCard>,
-    /// When the fetch finished, which the cache ages the entry from.
-    pub(crate) fetched_at: DateTime<Utc>,
+    /// When the fetch finished, on the fetcher's timer, which the cache ages
+    /// the entry from. Absent where the fetch could not start, and the entry
+    /// is then old at once.
+    pub(crate) fetched_at: Option<Instant>,
     /// Why the fetch failed.
     pub(crate) failure_reason: Option<String>,
     /// The `max-age` the response carried.
@@ -73,19 +78,21 @@ impl DirectoryEntry {
     pub(crate) fn succeeded(
         directory: KeyDirectory,
         card: Option<AgentCard>,
-        fetched_at: DateTime<Utc>,
+        fetched_at: Instant,
         max_age: Option<TimeDelta>,
     ) -> Self {
         DirectoryEntry {
             directory: Some(directory),
             card,
-            fetched_at,
+            fetched_at: Some(fetched_at),
             failure_reason: None,
             max_age,
         }
     }
 
-    pub(crate) fn failed(fetched_at: DateTime<Utc>, reason: impl Into<String>) -> Self {
+    /// A fetch that failed at `fetched_at`, or could not start where there is
+    /// none.
+    pub(crate) fn failed(fetched_at: Option<Instant>, reason: impl Into<String>) -> Self {
         DirectoryEntry {
             directory: None,
             card: None,
@@ -99,49 +106,71 @@ impl DirectoryEntry {
     pub(crate) fn is_success(&self) -> bool {
         self.directory.is_some()
     }
+
+    /// Whether the entry is younger than `limit` at `now`.
+    pub(crate) fn is_younger_than(&self, limit: TimeDelta, now: Instant) -> bool {
+        self.fetched_at.is_some_and(|fetched_at| {
+            let age = now.saturating_duration_since(fetched_at);
+            TimeDelta::from_std(age).is_ok_and(|age| age < limit)
+        })
+    }
 }
 
 /// Fetches and reads the documents an agent publishes.
 pub(crate) struct Fetcher {
     client: Arc<dyn HttpClient>,
-    clock: Clock,
     timer: Timer,
     user_agent: String,
     max_response_bytes: usize,
     /// The documents whose failure was written as a warning, each as its
     /// `document_key`.
-    failures_logged: Mutex<LoggedKeys>,
+    failures_logged: Arc<Mutex<LoggedKeys>>,
     /// The same for the agent cards that registries list.
-    card_failures_logged: Mutex<LoggedKeys>,
+    card_failures_logged: Arc<Mutex<LoggedKeys>>,
     /// Whether a directory that could not be read is logged here.
     logs_failures: bool,
+    /// The request the documents are fetched for, absent where the address is
+    /// one the element was configured with or a registry lists.
+    request: Option<RequestText>,
+    /// Set once the element is gone, for the registries and their cards, whose
+    /// failures are then at debug level.
+    stopping: Option<Arc<AtomicBool>>,
+    /// Ends the fetch early, where another can take its place.
+    ended: Option<Arc<Ended>>,
 }
 
+/// Why a fetch was ended.
+pub(crate) const PLACE_TAKEN: &str = "another fetch took its place";
+
 impl Fetcher {
-    pub(crate) fn new(
-        client: Arc<dyn HttpClient>,
-        clock: Clock,
-        max_response_bytes: usize,
-    ) -> Self {
+    pub(crate) fn new(client: Arc<dyn HttpClient>, max_response_bytes: usize) -> Self {
         Fetcher {
             client,
-            clock,
             timer: Arc::new(Instant::now),
             user_agent: format!(
                 "51Degrees-Pipeline-AgentSignature/{}",
                 env!("CARGO_PKG_VERSION")
             ),
             max_response_bytes,
-            failures_logged: Mutex::default(),
-            card_failures_logged: Mutex::default(),
+            failures_logged: Arc::default(),
+            card_failures_logged: Arc::default(),
             logs_failures: true,
+            request: None,
+            stopping: None,
+            ended: None,
         }
     }
 
-    /// The fetcher with its warnings timed with `timer`.
+    /// The fetcher with what it fetches dated, and its warnings timed, with
+    /// `timer`.
     pub(crate) fn with_timer(mut self, timer: Timer) -> Self {
         self.timer = timer;
         self
+    }
+
+    /// The time now, on the clock the entries are dated with.
+    pub(crate) fn now(&self) -> Instant {
+        (self.timer)()
     }
 
     /// The same fetcher for the check at start up, which logs its own result,
@@ -149,13 +178,64 @@ impl Fetcher {
     pub(crate) fn for_reachability_check(&self) -> Self {
         Fetcher {
             client: Arc::clone(&self.client),
-            clock: Arc::clone(&self.clock),
             timer: Arc::clone(&self.timer),
             user_agent: self.user_agent.clone(),
             max_response_bytes: self.max_response_bytes,
-            failures_logged: Mutex::default(),
-            card_failures_logged: Mutex::default(),
+            failures_logged: Arc::default(),
+            card_failures_logged: Arc::default(),
             logs_failures: false,
+            request: None,
+            stopping: None,
+            ended: None,
+        }
+    }
+
+    /// The same fetcher for the registries and the cards they list, which are
+    /// fetched with `client`. Once `stopping` is set, no failure is a warning.
+    pub(crate) fn for_registries(
+        &self,
+        client: Arc<dyn HttpClient>,
+        stopping: Arc<AtomicBool>,
+    ) -> Self {
+        Fetcher {
+            client,
+            stopping: Some(stopping),
+            ..self.for_reachability_check()
+        }
+    }
+
+    /// The same fetcher for the documents one request names, whose log
+    /// entries are written as the elements of the request's pipeline give them.
+    /// What has been warned of is shared with this one.
+    pub(crate) fn for_request(&self, request: RequestText) -> Self {
+        Fetcher {
+            client: Arc::clone(&self.client),
+            timer: Arc::clone(&self.timer),
+            user_agent: self.user_agent.clone(),
+            max_response_bytes: self.max_response_bytes,
+            failures_logged: Arc::clone(&self.failures_logged),
+            card_failures_logged: Arc::clone(&self.card_failures_logged),
+            logs_failures: self.logs_failures,
+            request: Some(request),
+            stopping: self.stopping.clone(),
+            ended: None,
+        }
+    }
+
+    /// The same fetcher for one fetch, which `ended` ends early.
+    pub(crate) fn ended_by(self, ended: Arc<Ended>) -> Self {
+        Fetcher {
+            ended: Some(ended),
+            ..self
+        }
+    }
+
+    /// `text` as a log entry of this fetcher has it. The elements are asked
+    /// about it first, and then it is escaped and cut.
+    fn written(&self, text: &str) -> String {
+        match &self.request {
+            Some(request) => loggable(&request.written(text)),
+            None => loggable(text),
         }
     }
 
@@ -187,7 +267,7 @@ impl Fetcher {
         match KeyDirectory::parse_text(&json) {
             Some(directory) => {
                 self.report_millisecond_times(url, &directory);
-                DirectoryEntry::succeeded(directory, None, (self.clock)(), None)
+                DirectoryEntry::succeeded(directory, None, self.now(), None)
             }
             None => self.failed(
                 url,
@@ -201,22 +281,57 @@ impl Fetcher {
     /// read. Its failure is logged as any other, but counted apart, so it
     /// never stands for that of the same card named by a request.
     pub(crate) fn fetch_card(&self, url: &str, deadline: Instant) -> Option<AgentCard> {
-        self.read_card(url, deadline)
-            .map_err(|failure| {
-                log::log!(
-                    self.failure_level(&self.card_failures_logged, url, AGENT_TYPE_CIMD, &failure),
-                    "The agent card at '{}' could not be read because {}. The signature status \
-                     is unaffected.",
-                    loggable(url),
-                    loggable(&failure.reason)
-                );
-            })
+        self.read_card(url, self.send_configured(url, JSON_MEDIA_TYPE, deadline))
+            .map_err(|failure| self.log_card_failure(url, &failure))
             .ok()
     }
 
-    /// Fetch an agent card, or give the reason it cannot be read.
-    fn read_card(&self, url: &str, deadline: Instant) -> Result<AgentCard, HttpFailure> {
-        let response = self.send(url, JSON_MEDIA_TYPE, deadline)?;
+    /// Logs an agent card a registry lists that could not be read.
+    pub(crate) fn log_card_failure(&self, url: &str, failure: &HttpFailure) {
+        log::log!(
+            self.failure_level(&self.card_failures_logged, url, AGENT_TYPE_CIMD, failure),
+            "The agent card at '{}' could not be read because {}. The signature status is \
+             unaffected.",
+            loggable_address(url),
+            loggable(&failure.reason)
+        );
+    }
+
+    /// Logs a registry of agent cards that could not be read.
+    pub(crate) fn log_registry_failure(&self, url: &str, reason: &str) {
+        log::log!(
+            self.registry_level(),
+            "The agent card registry at '{}' could not be read because {}. The signature status \
+             is unaffected.",
+            loggable_address(url),
+            loggable(reason)
+        );
+    }
+
+    /// Whether the element whose registries this fetches is gone.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping
+            .as_ref()
+            .is_some_and(|stopping| stopping.load(Ordering::SeqCst))
+    }
+
+    /// The level of a line about a registry.
+    pub(crate) fn registry_level(&self) -> log::Level {
+        if self.is_stopping() {
+            log::Level::Debug
+        } else {
+            log::Level::Warn
+        }
+    }
+
+    /// Read an agent card from what was sent for it, or give the reason it
+    /// cannot be read.
+    fn read_card(
+        &self,
+        url: &str,
+        sent: Result<HttpResponse, HttpFailure>,
+    ) -> Result<AgentCard, HttpFailure> {
+        let response = sent?;
         if response.status != STATUS_OK {
             return Err(format!("the response status was {}", response.status).into());
         }
@@ -235,28 +350,32 @@ impl Fetcher {
     /// Fetch a registry of agent cards and return the card addresses it
     /// lists that pass the address checks.
     pub(crate) fn fetch_registry(&self, url: &str, deadline: Instant) -> Vec<String> {
-        let response = match self.send(url, REGISTRY_MEDIA_TYPE, deadline) {
+        if !is_safe_url(url) {
+            self.log_registry_failure(url, "the address may not be fetched");
+            return Vec::new();
+        }
+        let response = match self.send_configured(url, REGISTRY_MEDIA_TYPE, deadline) {
             Ok(response) => response,
             Err(failure) => {
-                log_registry_failure(url, &failure.reason);
+                self.log_registry_failure(url, &failure.reason);
                 return Vec::new();
             }
         };
         if response.status != STATUS_OK {
-            log_registry_failure(url, &format!("the response status was {}", response.status));
+            self.log_registry_failure(url, &format!("the response status was {}", response.status));
             return Vec::new();
         }
         match self.read_body(&response) {
             Some(body) => parse_registry(&String::from_utf8_lossy(body)),
             None => {
-                log_registry_failure(url, "the registry was too long to read");
+                self.log_registry_failure(url, "the registry was too long to read");
                 Vec::new()
             }
         }
     }
 
     fn fetch_card_and_keys(&self, url: &str, deadline: Instant) -> DirectoryEntry {
-        let card = match self.read_card(url, deadline) {
+        let card = match self.read_card(url, self.send(url, JSON_MEDIA_TYPE, deadline)) {
             Ok(card) => card,
             Err(mut failure) => {
                 failure.reason = format!("the agent card could not be read: {}", failure.reason);
@@ -264,7 +383,7 @@ impl Fetcher {
             }
         };
         if let Some(jwks) = card.jwks.clone() {
-            return DirectoryEntry::succeeded(jwks, Some(card), (self.clock)(), None);
+            return DirectoryEntry::succeeded(jwks, Some(card), self.now(), None);
         }
         let Some(jwks_uri) = card.jwks_uri.clone().filter(|uri| !uri.is_empty()) else {
             return self.failed(url, AGENT_TYPE_CIMD, "the agent card names no keys");
@@ -325,7 +444,7 @@ impl Fetcher {
         if let Err(reason) = verify_response_signature(url, &response, body, &directory) {
             return self.failed(url, agent_type, reason);
         }
-        DirectoryEntry::succeeded(directory, card, (self.clock)(), max_age(&response))
+        DirectoryEntry::succeeded(directory, card, self.now(), max_age(&response))
     }
 
     fn send(
@@ -338,12 +457,38 @@ impl Fetcher {
         if timeout.is_zero() {
             return Err(HttpFailure::not_tried("the fetch timed out"));
         }
-        self.client.get_or_failure(&HttpRequest {
+        let request = HttpRequest {
             url,
             accept,
             user_agent: &self.user_agent,
             timeout,
             max_response_bytes: self.max_response_bytes,
+        };
+        let Some(ended) = &self.ended else {
+            return self.client.get_or_failure(&request);
+        };
+        let sent = match ended.is_ended() {
+            false => self.client.get_unless_ended(&request, ended),
+            true => Err(PLACE_TAKEN.into()),
+        };
+        // Nothing is known of the address of a fetch that was ended.
+        sent.map_err(|failure| match ended.is_ended() {
+            false => failure,
+            true => HttpFailure::not_started(PLACE_TAKEN.to_owned()),
+        })
+    }
+
+    /// Send for a registry or an agent card it lists. A reason the client
+    /// gives is as `configured_reason` writes it.
+    fn send_configured(
+        &self,
+        url: &str,
+        accept: &str,
+        deadline: Instant,
+    ) -> Result<HttpResponse, HttpFailure> {
+        self.send(url, accept, deadline).map_err(|failure| {
+            let reason = configured_reason(&failure.reason, url);
+            HttpFailure { reason, ..failure }
         })
     }
 
@@ -363,9 +508,8 @@ impl Fetcher {
     }
 
     /// The entry for a fetch that failed, which is remembered for the
-    /// negative cache lifetime. One whose host name lookup could not start is
-    /// dated the earliest time there is, as the cache dates a fetch that
-    /// could not start, so the next request tries again.
+    /// negative cache lifetime. One whose host name lookup could not start
+    /// has no date, so the next request tries again.
     pub(crate) fn failed(
         &self,
         url: &str,
@@ -378,8 +522,8 @@ impl Fetcher {
                 self.failure_level(&self.failures_logged, url, agent_type, &failure),
                 "The key directory at '{}' could not be read because {}. The request reports \
                  the Unverified status, which is not evidence against the agent.",
-                loggable(url),
-                loggable(&failure.reason)
+                self.written(url),
+                self.written(&failure.reason)
             );
         }
         let HttpFailure {
@@ -387,11 +531,7 @@ impl Fetcher {
             not_started,
             ..
         } = failure;
-        let fetched_at = if not_started {
-            DateTime::<Utc>::MIN_UTC
-        } else {
-            (self.clock)()
-        };
+        let fetched_at = (!not_started).then(|| self.now());
         DirectoryEntry::failed(fetched_at, reason)
     }
 
@@ -407,6 +547,9 @@ impl Fetcher {
         agent_type: &str,
         failure: &HttpFailure,
     ) -> log::Level {
+        if self.is_stopping() {
+            return log::Level::Debug;
+        }
         let level = failure.level();
         let key = document_key(url, agent_type);
         if level == log::Level::Warn && !remember_once(logged, &key, (self.timer)()) {
@@ -420,7 +563,7 @@ impl Fetcher {
             log::debug!(
                 "The key directory at '{}' carried key times in milliseconds where the \
                  standard uses seconds, so the times were divided by 1,000.",
-                loggable(url)
+                self.written(url)
             );
         }
     }
@@ -695,13 +838,55 @@ pub(crate) fn loggable(text: &str) -> String {
     cleaned
 }
 
-/// Logs a registry of agent cards that could not be read.
-pub(crate) fn log_registry_failure(url: &str, reason: &str) {
-    log::warn!(
-        "The agent card registry at '{url}' could not be read because {}. The signature \
-         status is unaffected.",
-        loggable(reason)
-    );
+/// The address of a registry or an agent card as a log line holds it, which is
+/// without its user information, query, and fragment.
+pub(crate) fn loggable_address(address: &str) -> String {
+    loggable(&shown_address(address))
+}
+
+/// The reason a client gives for a request to a registry or an agent card at
+/// `address`, without the address. reqwest gives it at the end of its error,
+/// and that part is left out. Another client can write it in any form, so a
+/// reason that could have it is replaced.
+fn configured_reason(reason: &str, address: &str) -> String {
+    let mut written = reason.to_owned();
+    if let Ok(mut parsed) = Url::parse(address) {
+        written = written.replace(&format!(" for url ({parsed})"), "");
+        parsed.set_fragment(None);
+        written = written.replace(&format!(" for url ({parsed})"), "");
+    }
+    let mut hidden = address.split(['?', '#']).skip(1);
+    if written.contains("://")
+        || written.contains(['?', '#', '@'])
+        || hidden.any(|part| !part.is_empty() && written.contains(part))
+    {
+        return "the HTTP client failed".to_owned();
+    }
+    written
+}
+
+/// An address without its user information, query, and fragment. One that is
+/// no address, and has an `@`, is given as no more than its scheme.
+fn shown_address(address: &str) -> String {
+    if let Ok(parsed) = Url::parse(address) {
+        if parsed.has_host() && matches!(parsed.scheme(), "http" | "https") {
+            let host = &parsed[Position::BeforeHost..Position::AfterPath];
+            return format!("{}://{host}", parsed.scheme());
+        }
+    }
+    if address.contains('@') {
+        return match address.split_once("://") {
+            Some((scheme, _))
+                if Url::parse(&format!("{scheme}://host"))
+                    .is_ok_and(|parsed| parsed.scheme().eq_ignore_ascii_case(scheme)) =>
+            {
+                format!("{scheme}://...")
+            }
+            _ => "...".to_owned(),
+        };
+    }
+    let cut = address.split(['?', '#']).next();
+    cut.unwrap_or_default().to_owned()
 }
 
 #[cfg(test)]
@@ -718,7 +903,6 @@ mod tests {
             "https://192.0.0.9/keys",
             "https://[2001:3::1]/keys",
             "https://[64:ff9b::808:808]/keys",
-            "https://[fec0::1]/keys",
         ] {
             assert!(is_safe_url(url), "{url}");
         }
@@ -735,6 +919,8 @@ mod tests {
             "https://100.64.0.1/keys",
             "https://0.0.0.0/keys",
             "https://[::1]/keys",
+            "https://[fec0::1]/keys",
+            "https://[feff::1]/keys",
             "https://[::]/keys",
             "https://[fe80::1]/keys",
             "https://[fd00::1]/keys",

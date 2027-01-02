@@ -28,10 +28,12 @@ const DEVICE = { device: { ismobile: true, hardwarevendor: "Example Vendor" } };
 const RESOURCE_KEY = "example-resource-key";
 const USER_AGENT = "Mozilla/5.0 (example)";
 
-// How long the slow route waits before answering, and the client timeout
-// the timeout check gives the Worker, in milliseconds.
-const SLOW_ANSWER_MS = 3000;
+// The timeout the timeout check gives the Worker for its data request, and
+// how long the slow route waits before answering, in milliseconds. The slow
+// route answers only a Worker whose timeout does not end the request, so the
+// check then fails rather than hangs.
 const SHORT_TIMEOUT_MS = 300;
+const SLOW_ANSWER_MS = 60000;
 
 // Every request the stub server received, in order.
 const received = [];
@@ -63,7 +65,7 @@ const stub = http.createServer((req, res) => {
     } else if (url.pathname === "/api/v4/json" && req.method === "POST") {
       answer(200, DEVICE);
     } else if (url.pathname === "/slow/json") {
-      setTimeout(() => answer(200, DEVICE), SLOW_ANSWER_MS);
+      setTimeout(() => answer(200, DEVICE), SLOW_ANSWER_MS).unref();
     } else {
       answer(404, { errors: [`no route for ${req.method} ${url.pathname}`] });
     }
@@ -137,10 +139,10 @@ await check("a data request that does not answer in time is reported as a timeou
   const result = await report({
     cloud,
     data: `http://127.0.0.1:${port}/slow/json`,
-    timeout_ms: String(SHORT_TIMEOUT_MS),
+    data_timeout_ms: String(SHORT_TIMEOUT_MS),
   });
   assert.equal(result.stage, "process");
-  assert.match(result.error, /timed out after 300 ms/);
+  assert.match(result.error, /\/slow\/json' timed out after 300 ms/);
 });
 
 await mf.dispose();

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -100,8 +100,10 @@ pub trait AspectEngine: FlowElement {
         false
     }
 
-    /// The lazy-loading configuration, if lazy loading is enabled for this
-    /// engine.
+    /// The lazy-loading configuration given to this engine, if any. Deprecated,
+    /// and has no effect. Use a
+    /// [lazy property](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#lazy-properties)
+    /// for long-running work.
     fn lazy_loading(&self) -> Option<&LazyLoadingConfiguration> {
         None
     }
@@ -324,14 +326,17 @@ where
         self
     }
 
-    /// Enable lazy loading with the supplied configuration. Returns `self` for
-    /// chaining.
+    /// Take a lazy-loading configuration. Deprecated, and has no effect. Use a
+    /// [lazy property](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#lazy-properties)
+    /// for long-running work. Returns `self` for chaining.
     pub fn with_lazy_loading(mut self, config: LazyLoadingConfiguration) -> Self {
         self.lazy_loading = Some(config);
         self
     }
 
-    /// The configured lazy-loading settings, if any.
+    /// The lazy-loading configuration given, if any. Deprecated, and has no
+    /// effect. Use lazy properties, as [`AspectEngineBase::with_lazy_loading`]
+    /// says.
     pub fn lazy_loading(&self) -> Option<&LazyLoadingConfiguration> {
         self.lazy_loading.as_ref()
     }

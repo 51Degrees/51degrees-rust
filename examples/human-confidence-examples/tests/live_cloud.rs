@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -197,6 +197,7 @@ async fn the_demos_passive_call_shows_a_sealed_result_as_no_level() {
         license_key: None,
         api,
         human_confidence: true,
+        no_value: None,
         log: None,
     });
     tokio::spawn(async move {

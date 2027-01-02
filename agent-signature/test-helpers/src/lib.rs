@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -29,9 +29,9 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -293,6 +293,73 @@ impl HttpClient for FakeClient {
     }
 }
 
+/// How long the holding client holds a request at most, so a failed test
+/// does not leave its threads waiting for ever.
+const HOLD_LIMIT: Duration = Duration::from_secs(60);
+
+/// What the holding client has seen.
+#[derive(Default)]
+struct Held {
+    open: bool,
+    running: usize,
+    most: usize,
+    calls: usize,
+}
+
+/// A client that holds every request until it is opened, then serves the
+/// test key's directory, and records the most requests it held at once.
+#[derive(Default)]
+pub struct HoldingClient {
+    held: Mutex<Held>,
+    opened: Condvar,
+}
+
+impl HoldingClient {
+    /// Answer every request held, and every one after them at once.
+    pub fn open(&self) {
+        self.held.lock().unwrap().open = true;
+        self.opened.notify_all();
+    }
+
+    /// The most requests held at once.
+    pub fn most(&self) -> usize {
+        self.held.lock().unwrap().most
+    }
+
+    /// How many requests have arrived.
+    pub fn calls(&self) -> usize {
+        self.held.lock().unwrap().calls
+    }
+}
+
+impl HttpClient for HoldingClient {
+    fn get(&self, request: &HttpRequest<'_>) -> Result<HttpResponse, String> {
+        let mut held = self.held.lock().unwrap();
+        held.calls += 1;
+        held.running += 1;
+        held.most = held.most.max(held.running);
+        let deadline = Instant::now() + HOLD_LIMIT;
+        while !held.open {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            held = self.opened.wait_timeout(held, left).unwrap().0;
+        }
+        held.running -= 1;
+        drop(held);
+        Ok(HttpResponse {
+            status: 200,
+            url: request.url.to_owned(),
+            headers: vec![(
+                "Content-Type".to_owned(),
+                constants::DIRECTORY_MEDIA_TYPE.to_owned(),
+            )],
+            body: test_key_directory(None).into_bytes(),
+        })
+    }
+}
+
 /// A pipeline holding only the element, built with the fake client.
 pub struct Harness {
     pub client: Arc<FakeClient>,
@@ -332,13 +399,25 @@ impl Harness {
     }
 }
 
+/// The wait budget of an element built by [`builder_with`]. A request stops
+/// waiting as soon as its fetch ends, so this only ends a test whose fetch
+/// never does.
+const WAIT_GUARD: Duration = Duration::from_secs(60);
+
+/// A builder of the element with the client given. A test of the wait budget
+/// sets its own.
+pub fn builder_with(client: Arc<dyn HttpClient>) -> AgentSignatureElementBuilder {
+    AgentSignatureElement::builder()
+        .set_http_client(client)
+        .set_wait_budget(WAIT_GUARD)
+}
+
 /// A pipeline holding only the element, built with the client given.
 pub fn pipeline_with(
     client: Arc<dyn HttpClient>,
     configure: impl FnOnce(AgentSignatureElementBuilder) -> AgentSignatureElementBuilder,
 ) -> Arc<Pipeline> {
-    let builder = AgentSignatureElement::builder().set_http_client(client);
-    let element = configure(builder).build().unwrap();
+    let element = configure(builder_with(client)).build().unwrap();
     Pipeline::builder()
         .add_element(Arc::new(element))
         .build()

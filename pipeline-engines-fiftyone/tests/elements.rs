@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -463,6 +463,38 @@ impl FlowElement for LazyDeviceElement {
     }
     fn properties(&self) -> &[PropertyMetaData] {
         self.properties.get().map_or(&[], |p| p.as_slice())
+    }
+    fn properties_loaded(&self) -> bool {
+        self.properties.get().is_some()
+    }
+}
+
+/// The Set Headers element keeps its scan once every element has its
+/// properties, so the header of an element that learns them later is added to
+/// that of one which has them from the start.
+#[test]
+fn set_headers_adds_the_header_of_an_element_that_learns_its_properties_later() {
+    for (how, set_headers) in set_headers_three_ways() {
+        let device = Arc::new(LazyDeviceElement::new());
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(HeaderElement::new("test", "X-Test")))
+            .add_element(device.clone() as Arc<dyn FlowElement>)
+            .add_element(set_headers)
+            .build()
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(accept_ch(&pipeline).as_deref(), Some("X-Test"), "{how}");
+        }
+
+        device.reveal();
+
+        for _ in 0..2 {
+            assert_eq!(
+                accept_ch(&pipeline).as_deref(),
+                Some("X-Test,SEC-CH-UA"),
+                "{how}"
+            );
+        }
     }
 }
 
@@ -929,7 +961,7 @@ fn share_usage_is_created_and_used_inside_an_async_runtime() {
             )
             .process()
             .unwrap();
-        wait_until(Duration::from_secs(5), || share.success_count() == 1);
+        wait_for_the_send(&share);
         assert_eq!(share.success_count(), 1, "the message was sent");
         drop(pipeline);
         drop(share);
@@ -988,9 +1020,7 @@ fn share_usage_counts_only_a_200_as_success_and_logs_the_answer() {
             .build();
         pipeline.create_flow_data_with(evidence).process().unwrap();
 
-        wait_until(Duration::from_secs(5), || {
-            share.fail_count() + share.success_count() > 0
-        });
+        wait_for_the_send(&share);
         assert_eq!(request_count.load(Ordering::SeqCst), 1);
         assert_eq!(share.success_count(), 0, "{status} is not a success");
         assert_eq!(share.fail_count(), 1);
@@ -1022,7 +1052,6 @@ fn refused(result: Result<Arc<Pipeline>>) -> bool {
 
 #[test]
 fn share_usage_refuses_a_second_pipeline_while_the_first_is_alive() {
-    const SEND_WAIT_SECONDS: u64 = 5;
     for wrap in [false, true] {
         let (url, bodies, _) = start_capture_server();
         let config = ShareUsageConfig::builder()
@@ -1041,9 +1070,7 @@ fn share_usage_refuses_a_second_pipeline_while_the_first_is_alive() {
         assert!(refused(pipeline_of(Arc::clone(&element))), "wrapped {wrap}");
         // The refusal leaves the first pipeline processing and sharing.
         first.create_flow_data().process().unwrap();
-        wait_until(Duration::from_secs(SEND_WAIT_SECONDS), || {
-            !bodies.lock().unwrap().is_empty()
-        });
+        wait_for_the_send(&share);
         assert_eq!(bodies.lock().unwrap().len(), 1, "wrapped {wrap}");
 
         drop(first);
@@ -1070,6 +1097,15 @@ fn share_usage_refuses_two_places_in_one_pipeline_and_stays_free() {
     }
     // The refused pipeline was dropped, so the element can be used again.
     assert!(pipeline_of(share).is_ok());
+}
+
+/// Wait until `share` has finished its first send, which the element ends by
+/// itself as a success or a failure. The limit only ends a wait for a send that
+/// never starts.
+fn wait_for_the_send(share: &ShareUsageElement) {
+    let finished = || share.success_count() + share.fail_count() > 0;
+    wait_until(Duration::from_secs(60), finished);
+    assert!(finished(), "no send was finished");
 }
 
 /// Poll `condition` until it returns true or the timeout elapses.
