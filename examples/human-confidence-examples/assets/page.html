@@ -96,13 +96,16 @@
         show("passive-level", answer.error, NONE);
         return;
       }
-      show("passive-source", answer.source || "not returned", NONE);
+      // A Property with no value has a message that says why.
+      show("passive-source", answer.source || answer.sourceMessage
+        || "not returned", NONE);
       if (answer.sealed) {
         // A sealed result is not a level. Only a server redeems one.
         show("passive-level", "sealed value", NONE);
         return;
       }
-      show("passive-level", answer.humanConfidence || "not returned",
+      show("passive-level", answer.humanConfidence
+        || answer.humanConfidenceMessage || "not returned",
         levelClass(answer.humanConfidence));
     })
     .catch(function (error) { show("passive-level", String(error), FAIL); });
@@ -148,10 +151,12 @@
     window.fod.complete(function (data) {
       var derived = (data && data.derived) || {};
       var value = derived.humanconfidence;
-      show("active-source", (derived.humanconfidencesource || "not returned")
+      show("active-source", (derived.humanconfidencesource
+        || derived.humanconfidencesourcenullreason || "not returned")
         + " after " + seconds(), NONE);
       show("active-value", value ? "sealed value, " + String(value).length
-        + " characters, unreadable here" : "not returned", NONE);
+        + " characters, unreadable here"
+        : derived.humanconfidencenullreason || "not returned", NONE);
       readActive(value || "").then(showRead).catch(function (error) {
         show("read-source", String(error), FAIL);
       });

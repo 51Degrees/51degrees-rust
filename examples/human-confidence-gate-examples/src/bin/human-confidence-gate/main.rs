@@ -27,7 +27,8 @@
 //   _51DEGREES_RESOURCE_KEY=... _51DEGREES_LICENSE_KEY=... cargo run
 //
 // Environment variables:
-//   _51DEGREES_RESOURCE_KEY        goes in the holding page
+//   _51DEGREES_RESOURCE_KEY        goes in the holding page. With none, the
+//                                  example says how to get one and ends
 //   _51DEGREES_LICENSE_KEY         stays on the server, and redeems
 //   _51DEGREES_CLOUD_ENDPOINT      the API base, ending /api/v4/
 //   _51DEGREES_EXAMPLE_HTTP_PORTS  the port, 5151 unless set
@@ -425,7 +426,10 @@ fn one_below(path: &str, prefix: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
 }
 
-// Printed when the server starts, with links to follow up.
+// Where a Resource Key is created.
+const CREATE_KEY: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-human-confidence-gate-examples-src-bin-human-confidence-gate-main.rs&utm_term=resource-key-required";
+
+// Printed when the example starts, with links to follow up.
 const FIND_OUT_MORE: &str = "Find out more:
 \tThe Pipeline API: https://github.com/51Degrees/51degrees-rust/tree/main/pipeline-core
 \tThis gate, explained: https://51degrees.com/documentation/_services__cloud__human_confidence.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-human-confidence-gate-examples-src-bin-human-confidence-gate-main.rs&utm_term=find-out-more-guide
@@ -533,6 +537,18 @@ async fn answer(id: &str, ip: IpAddr, request: Request) -> Response {
 
 #[tokio::main]
 async fn main() {
+    // Without a Resource Key there is no holding page to serve, so say how to
+    // get one and end without starting the server.
+    if RESOURCE.trim().is_empty() {
+        eprintln!(
+            "No Resource Key available. Set the _51DEGREES_RESOURCE_KEY \
+             environment variable to a Resource Key that includes \
+             HumanConfidence to run this example. You can create one at \
+             {CREATE_KEY}"
+        );
+        println!("{FIND_OUT_MORE}");
+        return;
+    }
     let app = Router::new()
         .fallback(handle)
         // Reads a form body of up to 64 KB.

@@ -210,7 +210,7 @@ const CHECKED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "examples/pipeline-examples/src/bin/ss-cloud.rs",
-        "StubCloudRequestEngine",
+        "StarSignRequestEngine",
         "examples/pipeline-examples/src/bin/ss-cloud.rs",
         READ_ONLY_TEST,
     ),

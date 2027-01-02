@@ -498,12 +498,11 @@ submodule is checked out and from that file otherwise.
   starting a server, and a step before it runs the cloud examples'
   ignored tests against the cloud service with the workflow's resource key,
   and the Human Confidence ones that need it against the staging cloud.
-  The `usage-sharing`
-  example is not in that list, because it sends to the usage sharing service
-  when it ends. Its contract job builds the two device
-  detection web examples the same way, through
-  `ci/test-examples-against-source.ps1`, and runs the browser contract
-  against them. Before the tests, `ci/start-browsers-once.ps1` starts one
+  The script runs the `usage-sharing` example with a proxy address that
+  nothing listens on, so nothing reaches the usage sharing service. Its
+  contract job builds the two device detection web examples the same way,
+  through `ci/test-examples-against-source.ps1`, and runs the browser
+  contract against them. Before the tests, `ci/start-browsers-once.ps1` starts one
   session in Chrome and one in Firefox through the drivers the suite uses,
   because the first session of a browser on a fresh runner can take longer
   than the suite allows one WebDriver command. Runs on every PR.

@@ -25,7 +25,8 @@
 //! On-premise IP Intelligence performance (throughput) console example.
 //!
 //! Benchmarks how many IP lookups per second the on-premise engine sustains,
-//! single- and multi-threaded, reading the evidence from the data submodule.
+//! single- and multi-threaded, and how much memory the process holds, reading
+//! the evidence from the data submodule.
 //! The descriptive block the documentation tooling renders lives at the bottom
 //! of the file.
 //!
@@ -142,6 +143,10 @@ impl BenchmarkResult {
 ///
 /// Usage sharing is not enabled, as this is a console example.
 pub fn run(options: &ExampleOptions, out: &mut dyn Write) -> anyhow::Result<()> {
+    // The memory the process holds before the data file is loaded, to compare
+    // with the figures after it is.
+    let memory_before = examples_shared::resident_memory_bytes();
+
     // InMemory loads the whole data set into memory for the fastest lookups,
     // which is what a throughput benchmark wants. The other profiles
     // (HighPerformance, LowMemory, Balanced, Default) trade memory, load time and
@@ -155,6 +160,7 @@ pub fn run(options: &ExampleOptions, out: &mut dyn Write) -> anyhow::Result<()> 
         .file_system_watcher(false)
         .build()
         .context("failed to build the on-premise IP Intelligence pipeline")?;
+    let memory_loaded = examples_shared::resident_memory_bytes();
 
     let ips = Arc::new(
         load_ips(&options.evidence_file, options.max_ips).with_context(|| {
@@ -194,6 +200,20 @@ pub fn run(options: &ExampleOptions, out: &mut dyn Write) -> anyhow::Result<()> 
     )?;
     let multi = benchmark(&pipeline, &ips, options.thread_count, options.iterations);
     report(out, "Multi-threaded", &multi, options.thread_count)?;
+
+    // The whole process as the operating system reports it, so the data set the
+    // engine holds is part of each figure. The performance profile decides how
+    // much of the data file that is.
+    let memory_after = examples_shared::resident_memory_bytes();
+    writeln!(out)?;
+    writeln!(out, "Memory use:")?;
+    for (moment, bytes) in [
+        ("Before the data file is loaded", memory_before),
+        ("With the data file loaded", memory_loaded),
+        ("After the timed passes", memory_after),
+    ] {
+        writeln!(out, "\t{moment}: {}", examples_shared::format_memory(bytes))?;
+    }
 
     // The nightly performance graphs read this file. The example writes it
     // itself so the figure does not depend on the wording or number formatting
@@ -379,6 +399,18 @@ mod tests {
         assert!(printed.contains("Single-threaded result"));
         assert!(printed.contains("Multi-threaded result"));
         assert!(printed.contains("lookups/sec"));
+        let memory = &printed[printed.find("Memory use:").expect("the memory use")..];
+        for moment in [
+            "Before the data file is loaded: ",
+            "With the data file loaded: ",
+            "After the timed passes: ",
+        ] {
+            let line = memory.lines().find_map(|line| {
+                let figure = line.trim().strip_prefix(moment)?;
+                figure.strip_suffix(" MB")?.parse::<f64>().ok()
+            });
+            assert!(line.is_some_and(|figure| figure > 0.0), "{memory}");
+        }
         assert!(printed.contains(examples_shared::FIND_OUT_MORE_HEADING));
         // The ASN file carries no location properties, so the run says so.
         // _51DEGREES_IPI_PATH can name another file.
@@ -439,6 +471,8 @@ mod tests {
  *    safe to use concurrently.
  * 4. Report the headline metrics: total lookups, elapsed time, throughput
  *    (lookups per second) and the mean time per lookup.
+ * 5. Report the memory the process holds before the data file is loaded, with
+ *    it loaded, and after the timed passes.
  *
  * Each timed lookup asks for `Asn` alone. After the timed passes the run
  * lists the location properties `Country`, `Town`, `Latitude` and

@@ -335,8 +335,13 @@ let state = FiftyOneState::from_web_pipeline(&web);
 
 // register mounts GET /51Degrees.core.js and POST /51dpipeline/json and the
 // per-request middleware. A handler reads the result through the extractor.
+// The compiler refuses to share a flow data between threads, so the task here
+// gets a copy of the values it uses.
 async fn home(result: FiftyOneResult) -> String {
-    format!("had errors: {}", result.has_errors())
+    let keys = result.with(|data| data.data_keys());
+    tokio::task::spawn(async move { format!("results from: {}", keys.join(", ")) })
+        .await
+        .unwrap_or_default()
 }
 let app = register(Router::new().route("/", get(home)), state);
 

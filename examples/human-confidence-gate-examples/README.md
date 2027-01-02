@@ -41,5 +41,8 @@ _51DEGREES_LICENSE_KEY=... _51DEGREES_JA4_HEADER=x-ja4 _51DEGREES_H2_HEADER=x-h2
 
 Then open http://localhost:5151/products/1.
 
+With no Resource Key, `human-confidence-gate` names the variable to set, links
+to where a Resource Key is created, and ends.
+
 `tests/gates.rs` starts each example as its own process against a stand-in
 for the cloud on this machine.
