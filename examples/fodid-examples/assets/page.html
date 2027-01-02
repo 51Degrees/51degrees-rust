@@ -317,15 +317,18 @@
   // verifies over the terminal's own connection and returns a sealed
   // result that tells the terminal nothing, the second redeems that
   // result here, where the licence key is. One version per shell, so a
-  // reader pastes rather than translates.
+  // reader pastes rather than translates. The sealed result is in
+  // sealedResult, or in result where there is none.
   var SHELLS = {
     bash: function (verify, redeem) {
       return "R=$(curl -s '" + verify
-        + "' | grep -o '\"result\":\"[^\"]*' | cut -d'\"' -f4)\n"
+        + "' | grep -oE '\"(sealedResult|result)\":\"[^\"]*'"
+        + " | sort -r | head -n 1 | cut -d'\"' -f4)\n"
         + "curl -s '" + redeem + "'\"$R\"\n";
     },
     powershell: function (verify, redeem) {
-      return "$R = (Invoke-RestMethod \"" + verify + "\").result\n"
+      return "$V = Invoke-RestMethod \"" + verify + "\"\n"
+        + "$R = if ($V.sealedResult) { $V.sealedResult } else { $V.result }\n"
         + "Invoke-RestMethod \"" + redeem + "$R\" | ConvertTo-Json\n";
     }
   };
@@ -334,7 +337,7 @@
   function showShell(owid) {
     var safe = urlSafe(owid);
     var verify = API + "id/verify-full/" + RESOURCE + "/" + safe
-      + "?challenge=" + CHALLENGE;
+      + "?challenge=" + CHALLENGE + "&transaction=" + CHALLENGE;
     var redeem = location.origin + "/redeem?51did=" + safe
       + "&challenge=" + CHALLENGE + "&result=";
     var tabs = document.querySelectorAll(".c-eg-tabs__tab");
@@ -523,10 +526,10 @@
     });
   }
 
-  // Human confidence is read straight off the same payload, and only when
-  // the browser calls the service directly, as the service gives the
-  // value and this server has nothing to add to it. The page shows what
-  // came back and nothing more.
+  // Human confidence comes on the same payload, and only when the browser
+  // calls the service directly. It reaches the page sealed, and only a
+  // server redeems it, with a License Key, so the page never reads it as a
+  // level.
   function showHumanConfidence(data) {
     if (mode === "proxy") {
       show("s-human", "shown when the browser calls the service directly",
@@ -539,8 +542,8 @@
       show("s-human", "not returned for this resource key", NONE);
       return;
     }
-    show("s-human", value,
-      value === "High" ? PASS : (value === "Low" ? FAIL : PART));
+    show("s-human", "sealed value, " + String(value).length
+      + " characters, unreadable here", NONE);
   }
 
   // The licence-scoped identifiers, which are the ones this demo shows.
@@ -614,14 +617,18 @@
 
   owidPromise.then(function (owid) {
     // 2. Verify from THIS browser, so the cloud observes this live
-    // connection. The verdict returns only as an encrypted result.
+    // connection. The verdict returns only as an encrypted result. The
+    // challenge goes under both of its names, challenge and transaction.
     var evidence = javascriptEvidence();
     return fetch(API + "id/verify-full/" + RESOURCE + "/"
-        + owid + "?challenge=" + CHALLENGE
+        + owid + "?challenge=" + CHALLENGE + "&transaction=" + CHALLENGE
         + (evidence ? "&" + evidence : ""))
       .then(asJson)
       .then(function (verified) {
-        if (!verified.result) {
+        // sealedResult holds the encrypted result, and result holds the
+        // same value.
+        var sealed = verified.sealedResult || verified.result;
+        if (!sealed) {
           // A deployment holding no context secret answers in the
           // open, so there is nothing to redeem and both answers
           // are already here.
@@ -639,7 +646,7 @@
         // 3. Redeem on OUR server, which adds the licence key the
         // browser never sees.
         return fetch("/redeem?51did=" + owid
-            + "&result=" + encodeURIComponent(verified.result)
+            + "&result=" + encodeURIComponent(sealed)
             + "&challenge=" + CHALLENGE)
           .then(asJson)
           .then(function (redeemed) {

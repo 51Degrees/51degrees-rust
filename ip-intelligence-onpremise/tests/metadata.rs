@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -282,18 +282,29 @@ fn property_values_are_read_from_the_data_file() {
         .map(|value| value.name)
         .collect();
     assert_eq!(first, all[..3]);
-    // Every file gains values, so the first values are not known in advance.
-    // Each one read by its position is also found by its name.
-    for name in &first {
-        assert_eq!(
-            engine
-                .property_value("Asn", name)
-                .expect("searched")
-                .map(|value| value.name),
-            Some(name.clone()),
-            "{name}"
-        );
-    }
+    // The ASN file is downloaded again each day, so its values change. The
+    // file keeps them in order with none repeated, whichever day it is from.
+    assert!(
+        all.windows(2).all(|pair| pair[0] < pair[1]),
+        "Asn values are in order with none repeated"
+    );
+    assert_eq!(Some(all.len()), engine.property_value_count("Asn"));
+    let unknown = engine
+        .fiftyone_properties()
+        .iter()
+        .find(|property| property.name() == "Asn")
+        .and_then(|property| property.default_value())
+        .map(|value| value.name.clone())
+        .expect("Asn has a default");
+    assert!(
+        all.iter()
+            .filter(|value| **value != unknown)
+            .all(|value| value.strip_prefix("AS").is_some_and(
+                |number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+            )),
+        "every Asn value but the default is AS and a number"
+    );
+    assert!(all.iter().any(|value| value == "AS13335"));
     assert_eq!(
         engine
             .property_value("Asn", "AS13335")
@@ -315,7 +326,30 @@ fn property_values_are_read_from_the_data_file() {
         Some(ValueMetaData::new("N/A"))
     );
     assert_eq!(engine.property_value("Ip", "n/a").expect("searched"), None);
-    assert_eq!(engine.property_values("asn").expect("no error"), None);
+    for (name, other, value) in [("Asn", "asn", "AS13335"), ("Ip", "IP", "N/A")] {
+        assert_eq!(
+            engine.property_values(other).expect("read"),
+            engine.property_values(name).expect("read"),
+            "{other}"
+        );
+        assert_eq!(
+            engine.property_value_range(other, 0..1).expect("read"),
+            engine.property_value_range(name, 0..1).expect("read"),
+            "{other}"
+        );
+        assert_eq!(
+            engine.property_value_count(other),
+            engine.property_value_count(name),
+            "{other}"
+        );
+        let found = engine.property_value(other, value).expect("searched");
+        assert!(found.is_some(), "{other}");
+        assert_eq!(
+            found,
+            engine.property_value(name, value).expect("searched"),
+            "{other}"
+        );
+    }
     assert_eq!(
         engine.property_values("NotAProperty").expect("no error"),
         None

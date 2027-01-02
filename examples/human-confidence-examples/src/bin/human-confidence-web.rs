@@ -42,8 +42,8 @@
 use std::net::SocketAddr;
 
 use human_confidence_examples::{
-    api_from, app, has_human_confidence, Settings, CONTACT_URL, DEFAULT_PORT, FIND_OUT_MORE,
-    PROPERTY,
+    api_from, app, has_human_confidence, no_value_message, Settings, CONTACT_URL, DEFAULT_PORT,
+    FIND_OUT_MORE, PROPERTY,
 };
 
 // [example]
@@ -81,11 +81,21 @@ async fn main() -> anyhow::Result<()> {
             true
         }
     };
+    let mut no_value = None;
     if !human_confidence {
         println!(
             "This Resource Key doesn't include the {PROPERTY} property. \
              Contact us to add it: {CONTACT_URL}"
         );
+        // Read the property once anyway, to show the message a property with
+        // no value gives.
+        match no_value_message(&api, &resource_key).await {
+            Ok(message) => no_value = message,
+            Err(error) => println!("Couldn't read {PROPERTY}: {error}"),
+        }
+        if let Some(message) = &no_value {
+            println!("{PROPERTY} has no value. {message}");
+        }
     }
 
     let router = app(Settings {
@@ -93,6 +103,8 @@ async fn main() -> anyhow::Result<()> {
         license_key,
         api: api.clone(),
         human_confidence,
+        no_value,
+        log: None,
     });
     // Every interface, not only loopback, so the page can be opened from a
     // second device on the same network.

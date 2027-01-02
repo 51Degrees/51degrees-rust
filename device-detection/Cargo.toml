@@ -73,6 +73,9 @@ fiftyone-pipeline-core = { version = "4.5.2", path = "../pipeline-core" }
 fiftyone-device-detection = { path = ".", default-features = false, features = ["reqwest-client"] }
 # A capturing logger for the test of what a missing data file logs.
 log = "0.4"
+# Cloud discovery types, which the cloud pipeline test passes to the
+# builder.
+fiftyone-cloud-request-engine = { version = "4.5.2", path = "../cloud-request-engine", default-features = false }
 
 [package.metadata.docs.rs]
 # Build the documentation on docs.rs with every feature enabled, so the

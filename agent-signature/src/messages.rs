@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -25,6 +25,11 @@
 
 /// No signature headers were in the request.
 pub(crate) const NO_VALUE_DETAIL_ABSENT: &str = "No signature headers were present in the request";
+
+/// The signature was passed on by another server and forwarded evidence is
+/// not trusted.
+pub(crate) const NO_VALUE_DETAIL_FORWARDED: &str =
+    "The signature was not in the request headers, so this element did not check it.";
 
 /// The signature simply did not carry the detail.
 pub(crate) const NO_VALUE_DETAIL_NOT_SENT: &str = "The signature did not carry this information";

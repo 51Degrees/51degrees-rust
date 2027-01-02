@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -28,7 +28,15 @@
 //! Every character the standard allows is ASCII, so the parser works on bytes
 //! and refuses any other byte.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::rc::Rc;
+
+use fiftyone_pipeline_core::Evidence;
+
 use crate::codec;
+use crate::signature_base::trim_white_space;
 
 /// A value with no parameters.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +81,11 @@ impl Item {
         string_parameter(&self.parameters, name)
     }
 
+    /// The named parameter where it is a String.
+    pub(crate) fn string_only_parameter(&self, name: &str) -> Option<&str> {
+        string_only_parameter(&self.parameters, name)
+    }
+
     /// The value as text, where it is a string.
     pub(crate) fn as_string(&self) -> Option<&str> {
         match &self.value {
@@ -89,10 +102,28 @@ pub(crate) enum Member {
     InnerList(Vec<Item>, Parameters),
 }
 
-/// A dictionary, with its members in the order they were written.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Dictionary {
-    members: Vec<(String, Member)>,
+/// A dictionary, with its members in the order they were written, and an
+/// index from each key to its position, so a member is found in one lookup
+/// and reading a header takes time in proportion to its length. The key type
+/// is a parameter only so that a test can count how often keys are compared.
+#[derive(Debug, Clone)]
+pub(crate) struct Dictionary<K = String> {
+    members: Vec<(K, Member)>,
+    index: HashMap<K, usize>,
+}
+
+impl PartialEq for Dictionary {
+    fn eq(&self, other: &Self) -> bool {
+        self.members == other.members
+    }
+}
+
+impl<K: Clone + Eq + Hash> Dictionary<K> {
+    /// Add a member. RFC 8941 section 4.2.2 step 5 overwrites a repeated key
+    /// in its original position.
+    fn add(&mut self, key: K, member: Member) {
+        add_in_order(&mut self.members, &mut self.index, key, member);
+    }
 }
 
 impl Dictionary {
@@ -103,18 +134,27 @@ impl Dictionary {
 
     /// The member with the given key.
     pub(crate) fn get(&self, key: &str) -> Option<&Member> {
-        self.members
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, member)| member)
+        self.index
+            .get(key)
+            .map(|&position| &self.members[position].1)
     }
+}
 
-    /// Add a member. RFC 8941 section 4.2.2 step 5 overwrites a repeated key
-    /// in its original position.
-    fn add(&mut self, key: String, member: Member) {
-        match self.members.iter_mut().find(|(name, _)| *name == key) {
-            Some(existing) => existing.1 = member,
-            None => self.members.push((key, member)),
+/// Add a value to `entries`, or where the key is already there, give that
+/// entry the value and leave it in its place. `index` holds the position of
+/// each key, so the key is found in one lookup and not by a search through
+/// the entries before it.
+fn add_in_order<K: Clone + Eq + Hash, V>(
+    entries: &mut Vec<(K, V)>,
+    index: &mut HashMap<K, usize>,
+    key: K,
+    value: V,
+) {
+    match index.get(&key) {
+        Some(&position) => entries[position].1 = value,
+        None => {
+            index.insert(key.clone(), entries.len());
+            entries.push((key, value));
         }
     }
 }
@@ -135,11 +175,81 @@ pub(crate) fn string_parameter<'a>(parameters: &'a [Parameter], name: &str) -> O
     }
 }
 
+/// The named parameter where it is a String, and `None` where it is absent
+/// or of any other type.
+pub(crate) fn string_only_parameter<'a>(
+    parameters: &'a [Parameter],
+    name: &str,
+) -> Option<&'a str> {
+    match parameter(parameters, name)? {
+        BareItem::String(text) => Some(text),
+        _ => None,
+    }
+}
+
 /// Parse a field value as a dictionary. An empty field value is an empty
 /// dictionary. Returns `None` for anything RFC 8941 does not allow.
 pub(crate) fn parse_dictionary(input: &str) -> Option<Dictionary> {
+    parse_dictionary_keyed(input)
+}
+
+/// Reads the headers of one request from its evidence, each once however often
+/// it is asked for. What was read is held by the evidence key, and goes with
+/// the request.
+pub(crate) struct HeaderReader<'a> {
+    evidence: &'a Evidence,
+    dictionaries: RefCell<HashMap<&'static str, Option<Rc<Dictionary>>>>,
+    trimmed: RefCell<HashMap<&'static str, Option<&'a str>>>,
+    /// How many headers were read as a dictionary, counted for the test.
+    #[cfg(test)]
+    pub(crate) readings: std::cell::Cell<usize>,
+}
+
+impl<'a> HeaderReader<'a> {
+    pub(crate) fn new(evidence: &'a Evidence) -> Self {
+        HeaderReader {
+            evidence,
+            dictionaries: RefCell::default(),
+            trimmed: RefCell::default(),
+            #[cfg(test)]
+            readings: std::cell::Cell::default(),
+        }
+    }
+
+    /// The header read as a dictionary, or `None` where it is missing or
+    /// can't be read as one.
+    pub(crate) fn dictionary(&self, key: &'static str) -> Option<Rc<Dictionary>> {
+        self.dictionaries
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| {
+                #[cfg(test)]
+                self.readings.set(self.readings.get() + 1);
+                parse_dictionary(self.evidence.get(key)?).map(Rc::new)
+            })
+            .clone()
+    }
+
+    /// The header without the white space around it.
+    pub(crate) fn trimmed(&self, key: &'static str) -> Option<&'a str> {
+        *self
+            .trimmed
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| self.evidence.get(key).map(trim_white_space))
+    }
+}
+
+/// Parse a dictionary with its keys held as `K`.
+fn parse_dictionary_keyed<K>(input: &str) -> Option<Dictionary<K>>
+where
+    K: Clone + Eq + Hash + From<String>,
+{
     let mut parser = Parser::new(input);
-    let mut dictionary = Dictionary::default();
+    let mut dictionary = Dictionary {
+        members: Vec::new(),
+        index: HashMap::new(),
+    };
     parser.skip_spaces();
     while !parser.at_end() {
         let key = parser.key()?;
@@ -155,7 +265,7 @@ pub(crate) fn parse_dictionary(input: &str) -> Option<Dictionary> {
                 parameters,
             })
         };
-        dictionary.add(key, member);
+        dictionary.add(K::from(key), member);
         parser.skip_optional_whitespace();
         if parser.at_end() {
             break;
@@ -361,7 +471,18 @@ impl<'a> Parser<'a> {
     }
 
     fn parameters(&mut self) -> Option<Parameters> {
-        let mut parameters: Parameters = Vec::new();
+        self.parameters_keyed()
+    }
+
+    /// Parse parameters with their names held as `K`.
+    fn parameters_keyed<K>(&mut self) -> Option<Vec<(K, BareItem)>>
+    where
+        K: Clone + Eq + Hash + From<String>,
+    {
+        let mut parameters = Vec::new();
+        // Where each name was first written, so a repeated parameter is found
+        // in one lookup.
+        let mut positions = HashMap::new();
         while self.peek() == Some(b';') {
             self.position += 1;
             self.skip_spaces();
@@ -373,10 +494,7 @@ impl<'a> Parser<'a> {
             }
             // RFC 8941 section 4.2.3.2 step 7 overwrites a repeated parameter
             // in its original position, so the last one written wins.
-            match parameters.iter_mut().find(|(key, _)| *key == name) {
-                Some(existing) => existing.1 = value,
-                None => parameters.push((name, value)),
-            }
+            add_in_order(&mut parameters, &mut positions, K::from(name), value);
         }
         Some(parameters)
     }
@@ -581,6 +699,75 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::hash::Hasher;
+
+    thread_local! {
+        /// How many times this thread compared two `Counted` keys.
+        static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A key that counts how often it is compared with another.
+    #[derive(Clone)]
+    struct Counted(String);
+
+    impl From<String> for Counted {
+        fn from(text: String) -> Self {
+            Counted(text)
+        }
+    }
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARISONS.with(|count| count.set(count.get() + 1));
+            self.0 == other.0
+        }
+    }
+
+    impl Eq for Counted {}
+
+    impl Hash for Counted {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
+    /// A dictionary's members and an item's parameters are read in time in
+    /// proportion to their number. Reading 4,000 different keys and then each
+    /// of them again compares keys fewer than 16,000 times, where a search
+    /// through the keys already read compares millions.
+    #[test]
+    fn reading_a_key_does_not_search_the_keys_before_it() {
+        const KEYS: usize = 4_000;
+        let twice = |separator: &str| {
+            [1, 2]
+                .iter()
+                .flat_map(|value| (0..KEYS).map(move |key| format!("k{key}={value}")))
+                .collect::<Vec<_>>()
+                .join(separator)
+        };
+        let check = |what: &str, keys: Vec<Counted>| {
+            let comparisons = COMPARISONS.with(|count| count.replace(0));
+            assert_eq!(keys.len(), KEYS, "{what}");
+            assert!(
+                comparisons < 4 * KEYS,
+                "{comparisons} comparisons for {KEYS} {what}"
+            );
+        };
+
+        let members = twice(", ");
+        let read = parse_dictionary_keyed::<Counted>(&members).unwrap();
+        check(
+            "members",
+            read.members.into_iter().map(|(key, _)| key).collect(),
+        );
+
+        let parameters = format!(";{}", twice(";"));
+        let read = Parser::new(&parameters)
+            .parameters_keyed::<Counted>()
+            .unwrap();
+        check("parameters", read.into_iter().map(|(key, _)| key).collect());
+    }
 
     #[test]
     fn a_signature_input_reads_and_writes_back_strictly() {
@@ -616,6 +803,8 @@ mod tests {
             .collect();
         assert_eq!(keys, ["a", "b"]);
         assert_eq!(serialize_member(dictionary.get("a").unwrap()), "3");
+        let item = parse_item("1;a=1;b=2;a=3").unwrap();
+        assert_eq!(serialize_item(&item), "1;a=3;b=2");
     }
 
     #[test]

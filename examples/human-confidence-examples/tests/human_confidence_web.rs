@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::extract::{Form, Path, Query, State};
 use axum::http::StatusCode;
@@ -33,7 +33,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use human_confidence_examples::{
-    app, has_human_confidence, is_level, Settings, CONTACT_URL, DEFAULT_PORT, FIND_OUT_MORE,
+    app, has_human_confidence, is_level, no_value_message, Settings, CONTACT_URL, DEFAULT_PORT,
+    FIND_OUT_MORE,
 };
 
 const RESOURCE_KEY: &str = "resource-key-placeholder";
@@ -60,6 +61,8 @@ struct Cloud {
     has_property: bool,
     /// Answer the passive call as for a key without the properties.
     no_source: bool,
+    /// Answer the passive call without the properties.
+    left_out: bool,
     /// Answer the passive call with a sealed result and no source, as the
     /// cloud answers a call that presents a Resource Key.
     passive_sealed: bool,
@@ -76,6 +79,8 @@ async fn evidence_keys() -> Json<serde_json::Value> {
         "header.client-ip",
         "header.connection-ip",
         "query.51D_example",
+        "query.humanconfidence",
+        "query.transaction",
         "cookie.51D_example",
         "server.client-ip",
         "server.ja4",
@@ -155,6 +160,9 @@ async fn json(
         }))
         .into_response();
     }
+    if cloud.left_out {
+        return Json(serde_json::json!({ "device": { "ismobile": false } })).into_response();
+    }
     if cloud.no_source {
         return Json(serde_json::json!({
             "derived": {
@@ -218,14 +226,51 @@ async fn demo(cloud: Cloud) -> (Arc<Cloud>, String) {
 async fn demo_with(cloud: Cloud, license_key: Option<&str>) -> (Arc<Cloud>, String) {
     let (cloud, api) = fake_cloud(cloud).await;
     let human_confidence = has_human_confidence(&api, RESOURCE_KEY).await.unwrap();
+    let no_value = if human_confidence {
+        None
+    } else {
+        no_value_message(&api, RESOURCE_KEY).await.unwrap()
+    };
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let lines = log.clone();
     let address = serve(app(Settings {
         resource_key: RESOURCE_KEY.to_owned(),
         license_key: license_key.map(str::to_owned),
         api,
         human_confidence,
+        no_value,
+        log: Some(Arc::new(move |line: &str| {
+            lines.lock().unwrap().push(line.to_owned())
+        })),
     }))
     .await;
-    (cloud, format!("http://{address}/"))
+    let base = format!("http://{address}/");
+    logs().lock().unwrap().insert(base.clone(), log);
+    (cloud, base)
+}
+
+/// The lines each demo wrote to its log, by the demo's base address.
+type Logs = Mutex<HashMap<String, Arc<Mutex<Vec<String>>>>>;
+
+fn logs() -> &'static Logs {
+    static LOGS: OnceLock<Logs> = OnceLock::new();
+    LOGS.get_or_init(Logs::default)
+}
+
+/// What the demo at `base` wrote to its log for the last sealed value it
+/// read, as JSON.
+fn last_read(base: &str) -> serde_json::Value {
+    let log = logs().lock().unwrap()[base].clone();
+    let line = log
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .expect("a read was logged");
+    let read = line
+        .strip_prefix("Human Confidence read on the server: ")
+        .unwrap_or_else(|| panic!("unexpected log line {line}"));
+    serde_json::from_str(read).unwrap()
 }
 
 fn with_property() -> Cloud {
@@ -402,6 +447,23 @@ async fn passive_without_the_source_reports_none() {
         answer["humanConfidence"].is_null(),
         "no level is made up: {answer}"
     );
+    // The cloud's reason for each goes to the page, which shows it.
+    assert_eq!(answer["sourceMessage"], "Not in this key.");
+    assert_eq!(answer["humanConfidenceMessage"], "Not in this key.");
+}
+
+#[tokio::test]
+async fn the_page_shows_why_a_property_has_no_value() {
+    let (_, base) = demo(with_property()).await;
+    let page = reqwest::get(&base).await.unwrap().text().await.unwrap();
+    for message in [
+        "answer.sourceMessage",
+        "answer.humanConfidenceMessage",
+        "derived.humanconfidencesourcenullreason",
+        "derived.humanconfidencenullreason",
+    ] {
+        assert!(page.contains(message), "the page never shows {message}");
+    }
 }
 
 /// A sealed result, as the cloud gives one to a Resource Key call.
@@ -468,10 +530,12 @@ async fn load_page(base: &str) -> (String, String) {
     (page_id, transaction)
 }
 
-/// Send the demo a sealed value and a page id as the page does, and return
-/// its answer.
+/// Send the demo a sealed value and a page id as the page does. Where the
+/// demo read the two Properties, check that the page got no body, so no
+/// level, and return what the demo wrote to its log. Otherwise return the
+/// error the page got.
 async fn read_active(base: &str, sealed: &str, page_id: &str) -> serde_json::Value {
-    reqwest::Client::new()
+    let answer = reqwest::Client::new()
         .post(format!("{base}active"))
         .form(&[
             ("humanconfidence", sealed),
@@ -479,10 +543,13 @@ async fn read_active(base: &str, sealed: &str, page_id: &str) -> serde_json::Val
         ])
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap()
+        .unwrap();
+    if answer.status() == reqwest::StatusCode::NO_CONTENT {
+        let body = answer.text().await.unwrap();
+        assert!(body.is_empty(), "the page got a body: {body}");
+        return last_read(base);
+    }
+    answer.json().await.unwrap()
 }
 
 /// A json answer for a sealed value that redeemed, as the cloud gives it.
@@ -557,6 +624,31 @@ async fn active_shows_the_source_the_cloud_gives() {
             serde_json::json!({ "source": source, "humanConfidence": level })
         );
     }
+}
+
+#[tokio::test]
+async fn the_page_gets_no_level_and_the_server_logs_it() {
+    let (_, base) = demo(Cloud {
+        redeem_body: sealed_answer("High", "Active"),
+        ..with_property()
+    })
+    .await;
+    let (page_id, _) = load_page(&base).await;
+    let answer = reqwest::Client::new()
+        .post(format!("{base}active"))
+        .form(&[
+            ("humanconfidence", "sealed-value"),
+            ("humanconfidencepage", page_id.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(answer.text().await.unwrap(), "", "the page got a body");
+    assert_eq!(
+        last_read(&base),
+        serde_json::json!({ "source": "Active", "humanConfidence": "High" })
+    );
 }
 
 #[tokio::test]
@@ -679,8 +771,9 @@ async fn active_without_a_sealed_value_says_so() {
 }
 #[tokio::test]
 async fn a_key_without_the_property_links_to_contact_us() {
-    let (_, base) = demo(Cloud {
+    let (cloud, base) = demo(Cloud {
         has_property: false,
+        left_out: true,
         ..with_property()
     })
     .await;
@@ -690,6 +783,31 @@ async fn a_key_without_the_property_links_to_contact_us() {
         CONTACT_URL.replace('&', "&amp;")
     )));
     assert!(page.contains("HumanConfidence"));
+    // The server read the property once. The page and the passive answer show
+    // the package's message that says why it has no value.
+    assert_eq!(*cloud.unredeemed.lock().unwrap(), 1);
+    let answer: serde_json::Value = reqwest::get(format!("{base}passive"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(answer["humanConfidence"].is_null(), "{answer}");
+    assert!(answer["sourceMessage"].is_null(), "{answer}");
+    let message = answer["humanConfidenceMessage"]
+        .as_str()
+        .expect("a message");
+    assert!(
+        message.to_lowercase().contains("humanconfidence"),
+        "{message}"
+    );
+    assert!(
+        page.contains(&format!(
+            "HumanConfidence has no value. {}</p>",
+            message.replace('&', "&amp;").replace('"', "&quot;")
+        )),
+        "the page shows no message: {message}"
+    );
     assert_eq!(
         CONTACT_URL,
         format!("https://51degrees.com/contact-us?{TAGS}src-lib.rs&utm_term=human-confidence")

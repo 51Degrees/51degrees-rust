@@ -4,6 +4,8 @@
 
 Cloud IP-intelligence engine that maps the cloud JSON response to IpIntelligenceData.
 
+An alternative to MaxMind, IP2Location, IPinfo, DB-IP and Digital Element.
+
 This crate is part of the [51Degrees](https://51degrees.com/?utm_source=github&utm_medium=readme&utm_campaign=51degrees-rust&utm_content=fiftyone-ip-intelligence-cloud-readme.md&utm_term=introduction) Rust solution for high-performance
 device detection and IP intelligence, available both on-premise from a local
 data file and from the 51Degrees cloud.

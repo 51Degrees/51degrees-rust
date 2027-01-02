@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -27,15 +27,19 @@
 //! [`add_builders`] adds `AgentSignatureElementBuilder`, which a
 //! configuration can also name `AgentSignatureElement`, with the 14
 //! settings of .NET's builder, read and checked as .NET reads and checks
-//! them:
+//! them, `SetFixedScheme`, `SetMaximumFetches`, and
+//! `SetMaximumFetchesPerSecond`:
 //!
 //! - `SetCacheSize` and `SetMaxResponseBytes`, each at least 1.
+//! - `SetMaximumFetches` and `SetMaximumFetchesPerSecond`, each from 1 to
+//!   10,000.
 //! - `SetCacheLifetime`, `SetNegativeCacheLifetime`, `SetWaitBudget`,
 //!   `SetFetchTimeout`, `SetClockSkew` and `SetMaxLifetime`, each a period
 //!   written as .NET writes a `TimeSpan`, such as `00:05:00` or
 //!   `00:00:00.350`, from zero to 365 days.
 //! - `SetRegistry`, which adds one registry of agent cards, and
 //!   `SetReachabilityCheckUrl`, each an address.
+//! - `SetFixedScheme`, `http` or `https`.
 //! - `SetTrustForwardedEvidence`, `SetAllowLegacySignatureAgent` and
 //!   `SetAllowInlineDirectory`, each `true` or `false`.
 //! - `SetHttpClient` takes its value in code only, so naming it fails as it
@@ -104,7 +108,8 @@ use fiftyone_pipeline_core::configuration::{
 };
 use fiftyone_pipeline_core::{Error, FlowElement, Result};
 
-use crate::constants::MAXIMUM_PERIOD;
+use crate::builder::FETCHES_OUT_OF_RANGE;
+use crate::constants::{MAXIMUM_PERIOD, MOST_FETCHES};
 use crate::{AgentSignatureElement, AgentSignatureElementBuilder, HttpClient};
 
 /// .NET's message for a cache size below one.
@@ -194,6 +199,10 @@ fn agent_signature_element_builder() -> BuilderDefinition<AgentSignatureElementB
         },
     )
     .setting(
+        "SetFixedScheme",
+        |builder: AgentSignatureElementBuilder, scheme: String| builder.set_fixed_scheme(scheme),
+    )
+    .setting(
         "SetReachabilityCheckUrl",
         |builder: AgentSignatureElementBuilder, url: String| {
             builder.set_reachability_check_url(url)
@@ -216,6 +225,18 @@ fn agent_signature_element_builder() -> BuilderDefinition<AgentSignatureElementB
         |builder: AgentSignatureElementBuilder, bytes| {
             at_least_one(bytes, "bytes", MAX_RESPONSE_BYTES_TOO_SMALL)
                 .map(|bytes| builder.set_max_response_bytes(bytes))
+        },
+    )
+    .try_setting(
+        "SetMaximumFetches",
+        |builder: AgentSignatureElementBuilder, maximum| {
+            fetches(maximum).map(|maximum| builder.set_maximum_fetches(maximum))
+        },
+    )
+    .try_setting(
+        "SetMaximumFetchesPerSecond",
+        |builder: AgentSignatureElementBuilder, maximum| {
+            fetches(maximum).map(|maximum| builder.set_maximum_fetches_per_second(maximum))
         },
     )
     .build_method(Vec::new(), |_, context| {
@@ -241,6 +262,14 @@ fn at_least_one(value: i32, parameter: &str, message: &str) -> Result<usize> {
     match usize::try_from(value) {
         Ok(count) if count >= 1 => Ok(count),
         _ => Err(out_of_range(message, parameter, value)),
+    }
+}
+
+/// A number of fetches, refused out of its range.
+fn fetches(value: i32) -> Result<usize> {
+    match usize::try_from(value) {
+        Ok(count) if (1..=MOST_FETCHES).contains(&count) => Ok(count),
+        _ => Err(out_of_range(FETCHES_OUT_OF_RANGE, "maximum", value)),
     }
 }
 

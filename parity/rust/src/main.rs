@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -89,7 +89,7 @@ use fiftyone_pipeline_core::{
 use fiftyone_pipeline_engines_fiftyone::{SequenceElement, SetHeadersElement, ShareUsageElement};
 use fiftyone_pipeline_translation::{TranslationData, TranslationValue};
 
-use usage::{CustomUsageCapture, UsageCapture};
+use usage::{CustomUsageCapture, CustomUsageSharing, UsageCapture};
 use values::ValuesElement;
 
 /// The values read beside an element's listed properties, by the element's
@@ -294,8 +294,8 @@ fn build_engines(args: &Args) -> Result<(Arc<dyn FlowElement>, Arc<dyn FlowEleme
     Ok((device, ip))
 }
 
-/// Sequence, usage sharing into each capture, Device Detection, IP
-/// Intelligence, then the JSON and JavaScript builders, with process errors
+/// Sequence, Device Detection, IP Intelligence, the JSON and JavaScript
+/// builders, then usage sharing into each capture, with process errors
 /// collected rather than returned, as the .NET producer builds it.
 fn build_pipeline(
     device: &Arc<dyn FlowElement>,
@@ -307,15 +307,15 @@ fn build_pipeline(
         .set_minify(false)
         .build();
     let shared = ShareUsageElement::with_sink(usage::config(), Arc::clone(capture));
-    let custom = ShareUsageElement::with_sink(usage::config(), Arc::clone(custom_capture));
+    let custom = CustomUsageSharing::new(Arc::clone(custom_capture));
     Ok(Pipeline::builder()
         .add_element(Arc::new(SequenceElement::new()))
-        .add_element(Arc::new(shared))
-        .add_element(Arc::new(custom))
         .add_element(Arc::clone(device))
         .add_element(Arc::clone(ip))
         .add_element(Arc::new(JsonBuilderElementBuilder::new().build()))
         .add_element(Arc::new(javascript))
+        .add_element(Arc::new(custom))
+        .add_element(Arc::new(shared))
         .suppress_process_exceptions(true)
         .build()?)
 }

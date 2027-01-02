@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -418,10 +418,41 @@ fn without_a_request_engine_before_it_the_build_fails() {
 
 /// Without the `reqwest-client` feature, as on wasm, a pipeline builder
 /// given no client, or a client without the further `Arc`, fails the build
-/// with a message saying how to give one.
+/// with a message saying how to give one. Another crate of the same build can
+/// turn that feature on in the request engine, which then has its own client,
+/// so there is no such message to check.
 #[cfg(not(feature = "reqwest-client"))]
 #[test]
 fn with_no_client_the_build_says_how_to_give_one() {
+    // Nothing listens there, so a client of the engine's own reaches nobody.
+    let alone = CloudRequestEngine::builder()
+        .resource_key(RESOURCE_KEY)
+        .endpoint("http://127.0.0.1:1/api/v4/")
+        .build();
+    match alone {
+        Err(Error::PipelineConfiguration { .. }) => {}
+        Err(other) => panic!("not a configuration error: {other}"),
+        Ok(engine) => {
+            // The build leaves a request that reached nobody to the first
+            // process call, whose error shows that a client sent one.
+            let pipeline = Pipeline::builder()
+                .add_element(Arc::new(engine))
+                .build()
+                .expect("the pipeline");
+            let error = pipeline
+                .create_flow_data_with(Evidence::builder().build())
+                .process()
+                .expect_err("nothing answers")
+                .to_string();
+            assert!(
+                error.contains("failed to send request to 'http://127.0.0.1:1/api/v4/"),
+                "the engine was built with no client: {error}"
+            );
+            eprintln!("skipped: another crate of this build gives the engine its own client");
+            return;
+        }
+    }
+
     let options = PipelineOptions::new()
         .element(request_engine())
         .element(ElementOptions::new(DEVICE.builder));

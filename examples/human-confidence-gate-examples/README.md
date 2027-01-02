@@ -19,6 +19,21 @@ with the sealed value, and the server sends the level to GA4 as
 `derived_humanconfidence` on the page's `fod` event, through the Measurement
 Protocol. `_51DEGREES_GA4_ENDPOINT` replaces GA4's collect address.
 
+You can give the keys as options too. Each is used in place of its environment
+variable, unless the option is empty. If you misspell the name of an option
+that starts with a dash, the example tells you which ones it takes, and goes on
+without yours.
+
+| Option | Variable | Example |
+| --- | --- | --- |
+| `--resource-key <key>` | `_51DEGREES_RESOURCE_KEY` | `human-confidence-gate` |
+| `--license-key <key>` | `_51DEGREES_LICENSE_KEY` | Both |
+
+With `cargo run`, put the options after `--`, such as
+`-- --license-key <key>`. Other users of the machine may be able to see a
+program's options, so on a shared machine set the variables. Your shell may
+keep the whole command in its history, whichever way you give the keys.
+
 ```sh
 cd examples
 _51DEGREES_RESOURCE_KEY=... _51DEGREES_LICENSE_KEY=... \
@@ -28,6 +43,9 @@ _51DEGREES_LICENSE_KEY=... _51DEGREES_JA4_HEADER=x-ja4 _51DEGREES_H2_HEADER=x-h2
 ```
 
 Then open http://localhost:5151/products/1.
+
+With no Resource Key, `human-confidence-gate` names the variable to set, links
+to where a Resource Key is created, and ends.
 
 `tests/gates.rs` starts each example as its own process against a stand-in
 for the cloud on this machine.

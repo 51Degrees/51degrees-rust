@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -94,8 +94,9 @@
 //! let source = MapSource::new()
 //!     .with("device.IsCrawler", Lookup::Value(SourceValue::Bool(false)))
 //!     .with("device.IsHeadless", Lookup::Value(SourceValue::Bool(false)))
-//!     // Read as text, not as a boolean, because the data carries the string
-//!     // Unknown until the client side JavaScript has run.
+//!     // Given as the stored text. On-premise data stores Unknown here
+//!     // until the client side JavaScript has run, and Unknown would leave
+//!     // the script with no value.
 //!     .with(
 //!         "device.HasWebDriver",
 //!         Lookup::Value(SourceValue::Text("False".to_owned())),

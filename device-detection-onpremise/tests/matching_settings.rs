@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -33,6 +33,7 @@ use fiftyone_device_detection_onpremise::{
     DeviceDetectionOnPremiseEngine, DeviceDetectionOnPremiseEngineBuilder,
 };
 use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
+use fiftyone_native::dd::default_concurrency;
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::{Evidence, FlowElement, Pipeline};
 use fiftyone_pipeline_engines::OnPremiseAspectEngine;
@@ -41,33 +42,23 @@ use fiftyone_pipeline_engines::OnPremiseAspectEngine;
 const DESKTOP_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
     AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-/// Garbled User-Agents: truncated, misspelt, with stray symbols, or with
-/// reordered tokens, or with characters added or left out. The profile's own
-/// settings match none of them with a difference or drift above 0, and a
-/// difference or drift of 10 is expected to bring at least one of them
-/// closer, whichever Hash data file is in use.
-const GARBLED_USER_AGENTS: [&str; 21] = [
+/// The difference and the drift the tolerance tests set.
+const TOLERANCE: i32 = 10;
+
+/// User-Agents for the tolerance tests to change, short so that one change
+/// can leave a component with no match. Moving any of their characters up by
+/// one gives a printable character other than `_`.
+const SHORT_USER_AGENTS: [&str; 10] = [
     "nothing to match",
-    "nothing#to match",
-    "nothing!to match",
-    "nothinh to match",
-    "nothjng to match",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Safar",
-    "Mozlla/5.0 (Windws NT 10.0; Win64; x64)",
-    "Mozilla/5.0 (Linux; Andriod 10; K)",
-    "Chrome/131.0.0.0 Mozilla/5.0 (Windows NT 10.0)",
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)#",
-    "curl/8.4.0 ~~",
-    "Opera/9.80 (X11; Lnux x86_64)",
-    "nothing# to match",
-    "nothing o match",
-    "xnothing to match",
-    "not hing to match",
-    "nothing tomatch",
-    "crl/8.4.0",
-    "url/8.4.0",
-    "curm/8.4.0",
-    "curl08.4.0",
+    "iPhone",
+    "Gecko",
+    "Mobile",
+    "Linux",
+    "Macintosh",
+    "Googlebot",
+    "Safari/537.36",
+    "Firefox/133.0",
+    "python-requests/2.31",
 ];
 
 /// The Hash data file `_51DEGREES_DD_PATH` names, or the Lite file in the
@@ -118,24 +109,23 @@ fn detect(
     )
 }
 
-/// The matched User-Agents of a detection.
-fn matched_user_agents(engine: &Arc<DeviceDetectionOnPremiseEngine>) -> Vec<String> {
+/// The matched User-Agents of a detection, which hold the characters each
+/// component matched and `_` for the others.
+fn matched_user_agents(
+    engine: &Arc<DeviceDetectionOnPremiseEngine>,
+    user_agent: &str,
+) -> Vec<String> {
     let element: Arc<dyn FlowElement> = engine.clone();
     let pipeline = Pipeline::builder().add_element(element).build().unwrap();
     let mut data = pipeline.create_flow_data_with(
         Evidence::builder()
-            .add("header.user-agent", DESKTOP_USER_AGENT)
+            .add("header.user-agent", user_agent)
             .build(),
     );
     data.process().unwrap();
     let device = data.get(DEVICE_DATA_KEY).unwrap();
     let user_agents = device.user_agents();
     user_agents.value().unwrap().clone()
-}
-
-/// The number of processors, as the default expected concurrency counts them.
-fn processors() -> u16 {
-    std::thread::available_parallelism().map_or(1, |count| count.get() as u16)
 }
 
 #[test]
@@ -178,10 +168,76 @@ fn a_data_set_with_neither_graph_is_refused() {
     assert!(error.to_string().contains("InvalidConfig"), "{error}");
 }
 
-/// The number of components a device id names a profile for.
-fn matched_components(device_id: &str) -> usize {
-    device_id.split('-').filter(|id| *id != "0").count()
+/// Whether the device id `then` names a profile for a component that the
+/// device id `first` names none for.
+fn gains_a_component(first: &str, then: &str) -> bool {
+    first
+        .split('-')
+        .zip(then.split('-'))
+        .any(|(first, then)| first == "0" && then != "0")
 }
+
+/// Whether a matched User-Agent holds the character at `index`.
+fn holds(matched: &str, index: usize) -> bool {
+    matched.as_bytes().get(index).is_some_and(|c| *c != b'_')
+}
+
+/// The variants `change` makes of each short User-Agent, given its matched
+/// User-Agents, kept where a component the exact engine matches in the short
+/// User-Agent has no match in the variant. The engine walks such a component
+/// again with its tolerances.
+fn unmatched_variants(
+    exact: &Arc<DeviceDetectionOnPremiseEngine>,
+    change: fn(&str, &[String]) -> Vec<String>,
+) -> Vec<String> {
+    let mut variants = Vec::new();
+    for user_agent in SHORT_USER_AGENTS {
+        let device_id = detect(exact, user_agent).1;
+        let matched = matched_user_agents(exact, user_agent);
+        for variant in change(user_agent, &matched) {
+            if gains_a_component(&detect(exact, &variant).1, &device_id) {
+                variants.push(variant);
+            }
+        }
+    }
+    assert!(!variants.is_empty(), "no change left a component unmatched");
+    variants
+}
+
+/// Copies of `user_agent` with the last character of a matched substring
+/// moved up by one. A substring's hash adds its last character unmultiplied,
+/// so the hash moves up by one, which a difference of one or more allows.
+fn last_character_moved(user_agent: &str, matched: &[String]) -> Vec<String> {
+    (0..user_agent.len())
+        .filter(|&end| {
+            matched.iter().any(|m| holds(m, end))
+                && !matched.iter().any(|m| holds(m, end) && holds(m, end + 1))
+        })
+        .map(|end| {
+            let mut bytes = user_agent.as_bytes().to_vec();
+            bytes[end] += 1;
+            String::from_utf8(bytes).unwrap()
+        })
+        .collect()
+}
+
+/// Copies of `user_agent` moved right by up to the tolerance, with spaces in
+/// front, and left by up to the tolerance where no matched character is cut
+/// off, which a drift of the tolerance allows.
+fn moved(user_agent: &str, matched: &[String]) -> Vec<String> {
+    let most = TOLERANCE as usize;
+    let first = (0..user_agent.len())
+        .find(|&index| matched.iter().any(|m| holds(m, index)))
+        .unwrap_or(0);
+    let right = (1..=most).map(|places| format!("{}{user_agent}", " ".repeat(places)));
+    let left = (1..=first.min(most)).map(|places| user_agent[places..].to_string());
+    right.chain(left).collect()
+}
+
+// The engine never applies its tolerances to the first node of a graph, so a
+// variant whose changed substring belongs to that node may stay unmatched.
+// The tolerance tests therefore ask for a match in at least one variant, not
+// in every one.
 
 #[test]
 fn a_difference_lets_a_match_with_that_difference_through() {
@@ -190,22 +246,20 @@ fn a_difference_lets_a_match_with_that_difference_through() {
         return;
     };
     let exact = builder(&path).build().unwrap();
-    let loose = builder(&path).difference(10).build().unwrap();
-    let mut closer = Vec::new();
-    for user_agent in GARBLED_USER_AGENTS {
-        let (_, exact_id, difference, drift, _) = detect(&exact, user_agent);
-        assert_eq!((difference, drift), (0, 0), "{user_agent}");
-
-        let (_, device_id, difference, drift, _) = detect(&loose, user_agent);
-        assert_eq!(drift, 0, "{user_agent}");
-        if matched_components(&device_id) > matched_components(&exact_id)
-            && (1..=10).contains(&difference)
-        {
-            closer.push((user_agent, exact_id, device_id, difference));
+    let loose = builder(&path).difference(TOLERANCE).build().unwrap();
+    let variants = unmatched_variants(&exact, last_character_moved);
+    let mut matches = 0;
+    for variant in &variants {
+        let (_, exact_id, difference, drift, _) = detect(&exact, variant);
+        assert_eq!((difference, drift), (0, 0), "{variant}");
+        let (_, loose_id, difference, drift, _) = detect(&loose, variant);
+        assert_eq!(drift, 0, "{variant}");
+        if gains_a_component(&exact_id, &loose_id) {
+            assert!(difference > 0, "{variant}: {difference}");
+            matches += 1;
         }
     }
-    eprintln!("difference(10) matched more of: {closer:?}");
-    assert!(!closer.is_empty(), "no garbled User-Agent matched more");
+    assert!(matches > 0, "a difference matched none of {variants:?}");
 }
 
 #[test]
@@ -215,22 +269,20 @@ fn a_drift_lets_a_match_with_that_drift_through() {
         return;
     };
     let exact = builder(&path).build().unwrap();
-    let loose = builder(&path).drift(10).build().unwrap();
-    let mut closer = Vec::new();
-    for user_agent in GARBLED_USER_AGENTS {
-        let (_, exact_id, difference, drift, _) = detect(&exact, user_agent);
-        assert_eq!((difference, drift), (0, 0), "{user_agent}");
-
-        let (_, device_id, difference, drift, _) = detect(&loose, user_agent);
-        assert_eq!(difference, 0, "{user_agent}");
-        if matched_components(&device_id) > matched_components(&exact_id)
-            && (1..=10).contains(&drift)
-        {
-            closer.push((user_agent, exact_id, device_id, drift));
+    let loose = builder(&path).drift(TOLERANCE).build().unwrap();
+    let variants = unmatched_variants(&exact, moved);
+    let mut matches = 0;
+    for variant in &variants {
+        let (_, exact_id, difference, drift, _) = detect(&exact, variant);
+        assert_eq!((difference, drift), (0, 0), "{variant}");
+        let (_, loose_id, difference, drift, _) = detect(&loose, variant);
+        assert_eq!(difference, 0, "{variant}");
+        if gains_a_component(&exact_id, &loose_id) {
+            assert!(drift > 0, "{variant}: {drift}");
+            matches += 1;
         }
     }
-    eprintln!("drift(10) matched more of: {closer:?}");
-    assert!(!closer.is_empty(), "no garbled User-Agent matched more");
+    assert!(matches > 0, "a drift matched none of {variants:?}");
 }
 
 #[test]
@@ -258,14 +310,42 @@ fn matched_user_agents_are_recorded_unless_turned_off() {
         return;
     };
     let recorded = builder(&path).build().unwrap();
-    assert!(!matched_user_agents(&recorded).is_empty());
+    assert!(!matched_user_agents(&recorded, DESKTOP_USER_AGENT).is_empty());
 
     let off = builder(&path)
         .update_matched_user_agent(false)
         .build()
         .unwrap();
-    assert_eq!(matched_user_agents(&off), Vec::<String>::new());
+    assert_eq!(
+        matched_user_agents(&off, DESKTOP_USER_AGENT),
+        Vec::<String>::new()
+    );
     assert_eq!(off.hash_options().update_matched_user_agent, Some(false));
+}
+
+/// Checks a count against what the operating system says. This process can be
+/// held to fewer processors than the machine has, so `available_parallelism`
+/// gives as many at most. Linux also lists those that are online, as ranges
+/// such as `0-3,8`, which is what the GNU C library counts.
+fn assert_is_the_processors_of_the_machine(count: u16) {
+    let count = usize::from(count);
+    let available = std::thread::available_parallelism().map_or(1, |available| available.get());
+    assert!(
+        count >= available,
+        "{count} counted, and {available} available"
+    );
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        let online = std::fs::read_to_string("/sys/devices/system/cpu/online").unwrap();
+        let number = |text: &str| text.trim().parse::<usize>().unwrap();
+        let online: usize = online
+            .split(',')
+            .map(|range| match range.split_once('-') {
+                Some((first, last)) => number(last) - number(first) + 1,
+                None => 1,
+            })
+            .sum();
+        assert_eq!(count, online, "the processors online");
+    }
 }
 
 #[test]
@@ -274,12 +354,14 @@ fn the_concurrency_is_the_processors() {
         eprintln!("no Hash data file found; skipping concurrency");
         return;
     };
-    for (profile, expected) in [
-        (PerformanceProfile::LowMemory, processors()),
-        (PerformanceProfile::HighPerformance, processors()),
-        (PerformanceProfile::Balanced, processors()),
-        (PerformanceProfile::Default, processors()),
+    for profile in [
+        PerformanceProfile::LowMemory,
+        PerformanceProfile::HighPerformance,
+        PerformanceProfile::Balanced,
+        PerformanceProfile::Default,
     ] {
+        let expected = default_concurrency(profile);
+        assert_is_the_processors_of_the_machine(expected);
         let engine = DeviceDetectionOnPremiseEngineBuilder::new(&path)
             .performance_profile(profile)
             .build()

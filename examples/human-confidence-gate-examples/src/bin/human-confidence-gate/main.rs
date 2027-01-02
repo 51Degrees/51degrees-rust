@@ -27,7 +27,8 @@
 //   _51DEGREES_RESOURCE_KEY=... _51DEGREES_LICENSE_KEY=... cargo run
 //
 // Environment variables:
-//   _51DEGREES_RESOURCE_KEY        goes in the holding page
+//   _51DEGREES_RESOURCE_KEY        goes in the holding page. With none, the
+//                                  example says how to get one and ends
 //   _51DEGREES_LICENSE_KEY         stays on the server, and redeems
 //   _51DEGREES_CLOUD_ENDPOINT      the API base, ending /api/v4/
 //   _51DEGREES_EXAMPLE_HTTP_PORTS  the port, 5151 unless set
@@ -36,7 +37,11 @@
 //   _51DEGREES_GA4_API_SECRET      a Measurement Protocol API secret for
 //                                  that stream, which stays on the server
 //   _51DEGREES_GA4_ENDPOINT        GA4's collect address, unless set
-use std::collections::HashMap;
+//
+// Command line options, each used in place of its variable:
+//   --resource-key <key>           the Resource Key
+//   --license-key <key>            the License Key
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{LazyLock, Mutex};
@@ -56,6 +61,59 @@ fn setting(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_owned())
 }
 
+/// A key from its command line option, as `--name value` or `--name=value`,
+/// or from its environment variable when the option is missing or empty. An
+/// option with no value ends the example, and no message shows a key.
+fn key(option: &str, variable: &str) -> String {
+    let mut given = String::new();
+    let mut arguments = env::args_os().skip(1);
+    while let Some(argument) = arguments.next() {
+        let argument = argument.to_string_lossy();
+        let Some(rest) = argument.strip_prefix(option) else {
+            continue;
+        };
+        if let Some(value) = rest.strip_prefix('=') {
+            given = value.to_owned();
+        } else if rest.is_empty() {
+            let value = arguments.next().unwrap_or_else(|| "--".into());
+            let value = value.to_string_lossy();
+            if value.starts_with("--") {
+                eprintln!("{option} needs a value");
+                std::process::exit(2);
+            }
+            given = value.into_owned();
+        }
+    }
+    if given.is_empty() {
+        setting(variable, "")
+    } else {
+        given
+    }
+}
+
+/// Says so when an option given isn't one of `options`. Nothing of what was
+/// given is shown, because it can hold a key.
+fn tell_of_other_options(options: &[&str]) {
+    let mut arguments = env::args_os().skip(1);
+    while let Some(argument) = arguments.next() {
+        let argument = argument.to_string_lossy();
+        if options.contains(&&*argument) {
+            // Its value is the next argument.
+            arguments.next();
+            continue;
+        }
+        let name = argument.split('=').next().unwrap_or_default();
+        // A dash pasted from a document can be a longer one.
+        if name.starts_with(['-', '\u{2013}', '\u{2014}']) && !options.contains(&name) {
+            eprintln!(
+                "An option given isn't one of this example's, and is left out. It takes {}.",
+                options.join(" and ")
+            );
+            return;
+        }
+    }
+}
+
 static CLOUD: LazyLock<String> = LazyLock::new(|| {
     let base = setting(
         "_51DEGREES_CLOUD_ENDPOINT",
@@ -64,9 +122,10 @@ static CLOUD: LazyLock<String> = LazyLock::new(|| {
     format!("{}/", base.trim_end_matches('/'))
 });
 // Stays on the server.
-static LICENSE: LazyLock<String> = LazyLock::new(|| setting("_51DEGREES_LICENSE_KEY", ""));
+static LICENSE: LazyLock<String> = LazyLock::new(|| key("--license-key", "_51DEGREES_LICENSE_KEY"));
 // Goes in the page.
-static RESOURCE: LazyLock<String> = LazyLock::new(|| setting("_51DEGREES_RESOURCE_KEY", ""));
+static RESOURCE: LazyLock<String> =
+    LazyLock::new(|| key("--resource-key", "_51DEGREES_RESOURCE_KEY"));
 static PORT: LazyLock<u16> = LazyLock::new(|| {
     let ports = setting("_51DEGREES_EXAMPLE_HTTP_PORTS", "5151");
     ports
@@ -79,6 +138,8 @@ static PORT: LazyLock<u16> = LazyLock::new(|| {
 });
 // Check again after 30 minutes.
 const KEEP: Duration = Duration::from_secs(30 * 60);
+// The oldest session makes room for a new one.
+const MAX_SESSIONS: usize = 10_000;
 // A slow cloud can't hold up the website longer.
 const TIMEOUT: Duration = Duration::from_secs(2);
 // Larger than any sealed value, never sent.
@@ -99,6 +160,7 @@ static GA4_ENDPOINT: LazyLock<String> = LazyLock::new(|| {
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .timeout(TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("the HTTP client starts")
 });
@@ -309,6 +371,8 @@ struct Session {
 
 // Each session is kept on the server, under a random id in its cookie.
 static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> = LazyLock::new(Default::default);
+// The ids of the sessions kept, the oldest first.
+static IDS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// 32 random bytes, as hex.
 fn random_hex() -> String {
@@ -330,6 +394,12 @@ fn session_of(headers: &HeaderMap) -> (String, Option<String>) {
         return (id.to_owned(), None);
     }
     let fresh = random_hex();
+    let mut ids = IDS.lock().unwrap();
+    while ids.len() >= MAX_SESSIONS {
+        let oldest = ids.pop_front().unwrap_or_default();
+        sessions.remove(&oldest);
+    }
+    ids.push_back(fresh.clone());
     sessions.insert(fresh.clone(), Session::default());
     let cookie = format!("sid={fresh}; Path=/; HttpOnly; SameSite=Lax");
     (fresh, Some(cookie))
@@ -379,7 +449,10 @@ fn one_below(path: &str, prefix: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
 }
 
-// Printed when the server starts, with links to follow up.
+// Where a Resource Key is created.
+const CREATE_KEY: &str = "https://51degrees.com/configure?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-human-confidence-gate-examples-src-bin-human-confidence-gate-main.rs&utm_term=resource-key-required";
+
+// Printed when the example starts, with links to follow up.
 const FIND_OUT_MORE: &str = "Find out more:
 \tThe Pipeline API: https://github.com/51Degrees/51degrees-rust/tree/main/pipeline-core
 \tThis gate, explained: https://51degrees.com/documentation/_services__cloud__human_confidence.html?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-human-confidence-gate-examples-src-bin-human-confidence-gate-main.rs&utm_term=find-out-more-guide
@@ -438,11 +511,10 @@ async fn answer(id: &str, ip: IpAddr, request: Request) -> Response {
             let transaction = SESSIONS
                 .lock()
                 .unwrap()
-                .entry(id.to_owned())
-                .or_default()
-                .transaction
-                .get_or_insert_with(random_hex)
-                .clone();
+                .get_mut(id)
+                .map(|session| session.transaction.get_or_insert_with(random_hex))
+                .cloned()
+                .unwrap_or_else(random_hex);
             return send(
                 StatusCode::OK,
                 &holding_page(&transaction),
@@ -488,15 +560,54 @@ async fn answer(id: &str, ip: IpAddr, request: Request) -> Response {
 
 #[tokio::main]
 async fn main() {
+    tell_of_other_options(&["--resource-key", "--license-key"]);
+    // Without a Resource Key there is no holding page to serve, so say how to
+    // get one and end without starting the server.
+    if RESOURCE.trim().is_empty() {
+        eprintln!(
+            "No Resource Key available. Set the _51DEGREES_RESOURCE_KEY \
+             environment variable to a Resource Key that includes \
+             HumanConfidence to run this example. You can create one at \
+             {CREATE_KEY}"
+        );
+        println!("{FIND_OUT_MORE}");
+        return;
+    }
     let app = Router::new()
         .fallback(handle)
         // Reads a form body of up to 64 KB.
         .layer(DefaultBodyLimit::max(65536))
         .into_make_service_with_connect_info::<SocketAddr>();
+    // Read the keys now, so an option with no value ends the example here.
+    LazyLock::force(&RESOURCE);
+    LazyLock::force(&LICENSE);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", *PORT))
         .await
         .expect("the port is free");
     println!("Open http://localhost:{}/products/1", *PORT);
     println!("{FIND_OUT_MORE}");
     axum::serve(listener, app).await.expect("the server runs");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_session_takes_the_place_of_the_oldest() {
+        let cookie = |id: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert("cookie", format!("sid={id}").parse().unwrap());
+            headers
+        };
+        let (first, _) = session_of(&HeaderMap::new());
+        let (second, _) = session_of(&HeaderMap::new());
+        for _ in 2..=MAX_SESSIONS {
+            session_of(&HeaderMap::new());
+        }
+        assert_eq!(SESSIONS.lock().unwrap().len(), MAX_SESSIONS);
+        // The second is still known, and the first gets a new cookie.
+        assert_eq!(session_of(&cookie(&second)), (second, None));
+        assert!(session_of(&cookie(&first)).1.is_some());
+    }
 }

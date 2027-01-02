@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -78,10 +78,13 @@ fn state(derived: Option<&[&str]>) -> CloudEngineState {
             .to_owned(),
     };
     CloudEngineState {
-        evidence_keys: vec![EvidenceKeyEntry {
-            key: "header.user-agent".to_owned(),
-            order: 0,
-        }],
+        evidence_keys: ["header.user-agent", SEALED_RESULT_EVIDENCE]
+            .into_iter()
+            .map(|key| EvidenceKeyEntry {
+                key: key.to_owned(),
+                order: 0,
+            })
+            .collect(),
         accessible_properties: LicensedProducts::parse(&products).unwrap(),
     }
 }

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -89,11 +89,13 @@
 //!   `application/json` for JSON.
 //! - **`Content-Length`**: the UTF-8 byte length of the body.
 //! - **`Cache-Control`**: `private, max-age=1800` when processing recorded no
-//!   errors and the builder's data was there, where
+//!   errors, the builder's data was there, every element knows the evidence
+//!   keys it accepts, and the evidence holds every value of the request whose
+//!   key one accepts, where
 //!   [`WebPipeline::with_client_side_max_age_seconds`] or
 //!   [`EndpointOptions::with_max_age_seconds`] can give another `max-age`,
 //!   else `private, no-cache` and no
-//!   `ETag`, so a browser that kept the response to a failed request fetches
+//!   `ETag`, so a browser that kept such a response fetches
 //!   it again in full rather than having it confirmed by a `304`.
 //! - **`Vary`**: the comma-joined HTTP-header evidence keys (prefix stripped,
 //!   de-duplicated case-insensitively, sorted) the pipeline's elements accept,
@@ -114,7 +116,9 @@
 //!   9110 section 13.1.2 requires. Both come from [`serve_if_none_match`]
 //!   before processing, so the request is not processed, as the web
 //!   integration specification requires, and the answer is the same while
-//!   processing is failing.
+//!   processing is failing. There is no such answer while an element does not
+//!   know the evidence keys it accepts, or where the evidence lacks an
+//!   accepted value of the request.
 //!
 //! ## A worked, framework-free example
 //!

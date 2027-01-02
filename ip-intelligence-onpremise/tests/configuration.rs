@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -878,13 +878,32 @@ fn an_unknown_setting_lists_the_settings_and_build_methods() {
     }
 }
 
+/// A concurrency outside the range the engine takes is the nearest one it
+/// does take, so any whole number builds an engine.
+#[test]
+fn a_concurrency_out_of_range_is_brought_into_it() {
+    let Some(asn) = asn() else { return };
+    for (value, concurrency) in [
+        ("-1", 0),
+        ("-9223372036854775808", 0),
+        ("65535", u16::MAX),
+        ("65536", u16::MAX),
+        ("9223372036854775807", u16::MAX),
+    ] {
+        let pipeline = build(base(&asn, &[("Concurrency", value)])).expect(value);
+        assert_eq!(
+            engine(&pipeline).concurrency(),
+            Some(concurrency),
+            "{value}"
+        );
+    }
+}
+
 /// The values .NET could not read, with .NET's messages.
 #[test]
 fn values_that_do_not_parse_are_refused() {
     let Some(asn) = asn() else { return };
     for (name, value, method, type_name) in [
-        ("Concurrency", "-1", "SetConcurrency", "UInt16"),
-        ("Concurrency", "65536", "SetConcurrency", "UInt16"),
         ("Concurrency", "x", "SetConcurrency", "UInt16"),
         ("ReuseTempFile", "x", "SetReuseTempFile", "Boolean"),
         ("CacheSize", "x", "SetCacheSize", "Int32"),

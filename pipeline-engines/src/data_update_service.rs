@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -41,9 +41,10 @@
 //!   setting, whether automatic updates are on or off, and needs no licence
 //!   key, because watching a file downloads nothing.
 //! - **Programmatic update.** [`DataUpdateService::check_for_update`] triggers an
-//!   immediate check on demand. It polls the update URL while automatic
-//!   updates are on. With them off it refreshes the engine from the data file
-//!   on disk when that file is newer, and sends no request.
+//!   immediate check on demand. It requests the update URL, whether automatic
+//!   updates are on or off. With no update URL it refreshes the engine from
+//!   the data file on disk when that file is newer, and sends no request. The
+//!   Distributor's own URL with no license key counts as none.
 //!   [`DataUpdateService::update_from_memory`] gives a memory data source its
 //!   new data.
 //!
@@ -64,7 +65,9 @@
 //! that fails or panics is reported as [`AutoUpdateStatus::RefreshFailed`],
 //! never as success, and is logged at error level with the message the
 //! specification's errors table gives, apart from a programmatic check,
-//! which gives the error to its caller instead. A refresh from the data file
+//! which gives the error to its caller instead. A panic elsewhere in a
+//! scheduled poll, or while a watched file is checked, is logged and reported
+//! as [`AutoUpdateStatus::UnknownError`]. A refresh from the data file
 //! is tried up to ten times, 200 milliseconds apart, before it fails, because
 //! the file can still be held by whatever wrote it. The engine keeps the data
 //! it had, and polling and watching go on. An update from memory reports and
@@ -359,6 +362,23 @@ fn try_refresh(refresh: impl FnOnce() -> fiftyone_pipeline_core::Result<()>) -> 
     }
 }
 
+/// Make a check the service starts itself for `data_file`, whose engine
+/// `engine` names. A panic gives [`AutoUpdateStatus::UnknownError`].
+fn guarded_check(
+    engine: &str,
+    data_file: &AspectEngineDataFile,
+    check: impl FnOnce() -> DataUpdateResult,
+) -> DataUpdateResult {
+    catch_unwind(AssertUnwindSafe(check)).unwrap_or_else(|panic| {
+        let config = data_file.configuration();
+        let cause = redact_with(
+            panic_message(panic.as_ref()),
+            &config.data_update_license_keys,
+        );
+        Err(unhandled_error(engine, cause))
+    })
+}
+
 /// Refresh an engine from data held in memory, once, giving a refresh that
 /// fails or panics as [`AutoUpdateStatus::RefreshFailed`].
 fn guarded_refresh(
@@ -412,6 +432,31 @@ fn panic_message(panic: &(dyn Any + Send)) -> &str {
         .unwrap_or("a panic with no message")
 }
 
+/// The clock the scheduled polls are timed by, which is the machine's own.
+/// The crate's own tests can stop it and move it on.
+#[derive(Default)]
+struct Clock {
+    /// The time a test has stopped the clock at.
+    #[cfg(test)]
+    stopped: Mutex<Option<(Instant, DateTime<Utc>)>>,
+}
+
+impl Clock {
+    /// The time now, as polls are timed and as dates are given.
+    fn read(&self) -> (Instant, DateTime<Utc>) {
+        #[cfg(test)]
+        if let Some(stopped) = *self.stopped.lock().unwrap() {
+            return stopped;
+        }
+        (Instant::now(), Utc::now())
+    }
+
+    /// The time now, as polls are timed.
+    fn now(&self) -> Instant {
+        self.read().0
+    }
+}
+
 /// What the scheduler waits on, under the lock its condition variable uses.
 #[derive(Default)]
 struct SchedulerState {
@@ -433,6 +478,7 @@ struct Inner {
     /// Whether the scheduler has been woken or asked to shut down.
     state: Mutex<SchedulerState>,
     callbacks: Arc<UpdateCallbacks>,
+    clock: Clock,
 }
 
 impl Inner {
@@ -443,6 +489,7 @@ impl Inner {
             wake: Condvar::new(),
             state: Mutex::new(SchedulerState::default()),
             callbacks: Arc::default(),
+            clock: Clock::default(),
         }
     }
 
@@ -513,11 +560,17 @@ impl DataUpdateService {
     ///
     /// The client follows up to 20 redirects, none from an `https` address
     /// to an `http` one, and never a 300.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `reqwest` cannot build a client, as
+    /// `reqwest::blocking::Client::new` does.
     pub fn new() -> Self {
         let client = reqwest::blocking::Client::builder()
             .redirect(redirect_policy())
+            .referer(false)
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new());
+            .expect("an HTTP client can be built");
         DataUpdateService::with_client(client)
     }
 
@@ -525,12 +578,28 @@ impl DataUpdateService {
     /// example one configured with a proxy or custom timeout. The client's
     /// own redirect policy applies. A client that follows a 300 by itself is
     /// to be set not to, as the data update service chooses the product.
+    ///
+    /// To have the service build the client, see
+    /// [`Self::with_client_builder`].
     pub fn with_client(client: reqwest::blocking::Client) -> Self {
         DataUpdateService {
             inner: Arc::new(Inner::new()),
             client,
             scheduler: Mutex::new(None),
         }
+    }
+
+    /// Create a service using an HTTP client built from `builder`, for
+    /// example one configured with a proxy or custom timeout.
+    ///
+    /// The settings the service needs for its own requests replace the
+    /// builder's. The builder's proxy, timeouts, TLS settings, and default
+    /// headers are kept. An error is returned when the client cannot be built.
+    pub fn with_client_builder(
+        builder: reqwest::blocking::ClientBuilder,
+    ) -> Result<Self, reqwest::Error> {
+        let client = builder.redirect(redirect_policy()).referer(false).build()?;
+        Ok(DataUpdateService::with_client(client))
     }
 
     /// Add a callback to be told how each check for an update ends.
@@ -645,7 +714,8 @@ impl DataUpdateService {
             self.inner
                 .callbacks
                 .start(engine.engine_type_name(), Some(&data_file));
-            startup = self.check_for_update_from_url(&registration);
+            startup =
+                self.check_for_update_from_url(&registration, data_file.formatted_update_url());
             self.inner.callbacks.report(
                 engine.engine_type_name(),
                 Some(&data_file),
@@ -662,7 +732,7 @@ impl DataUpdateService {
 
         // Schedule the first poll if automatic updates are enabled.
         if config.automatic_updates_enabled {
-            let due = Self::poll_due(&data_file);
+            let due = Self::poll_due(&self.inner.clock, &data_file);
             *registration
                 .next_poll
                 .lock()
@@ -687,15 +757,19 @@ impl DataUpdateService {
     /// `data_file_identifier`.
     ///
     /// This is the programmatic-update entry point. If the file has an update
-    /// URL and automatic updates are on, the remote server is polled
-    /// immediately. Otherwise, if the file has a path on disk, the engine is
+    /// URL, that URL is requested immediately, whether automatic updates are
+    /// on or off, and the file on disk isn't looked at. The Distributor's own
+    /// URL, [`DISTRIBUTOR_URL`](crate::DISTRIBUTOR_URL), counts as no update
+    /// URL while no license key is set, because the Distributor serves nothing
+    /// without one. Another URL needs no key.
+    ///
+    /// With no update URL, if the file has a path on disk, the engine is
     /// refreshed from that file when it is newer than the one last applied,
     /// or than the one the engine was built from when the file is registered,
     /// and holds data published later than the data in use, and no request
-    /// is sent. Anything else, such as a memory data source with automatic
-    /// updates off, needs no update, and [`Self::update_from_memory`] gives
-    /// such a source its new data. A single-file engine ignores the
-    /// identifier.
+    /// is sent. A memory data source with no update URL needs no update, and
+    /// [`Self::update_from_memory`] gives such a source its new data. A
+    /// single-file engine ignores the identifier.
     ///
     /// The check is reported to the callbacks, as
     /// [`Self::on_update_complete`] says, and a failure is given to the
@@ -731,18 +805,20 @@ impl DataUpdateService {
         self.inner
             .callbacks
             .start(engine.engine_type_name(), Some(&registration.data_file));
-        // The update URL is polled only while automatic updates are on.
-        // Otherwise a data file on disk is refreshed from that file, and a
-        // memory data source, which has no file, needs no update.
+        // The update URL is requested whether automatic updates are on or
+        // off. With none, a data file on disk is refreshed from that file, and
+        // a memory data source, which has no file, needs no update.
         let data_file = &registration.data_file;
-        let result =
-            if data_file.automatic_updates_enabled() && data_file.data_update_url().is_some() {
-                self.check_for_update_from_url(&registration)
-            } else if let Some(path) = data_file.data_file_path() {
-                Self::refresh_if_newer(engine, data_file, path)
-            } else {
-                Ok(AutoUpdateStatus::NotNeeded)
-            };
+        let url = data_file
+            .formatted_update_url()
+            .filter(|url| !needs_license_key(url));
+        let result = if let Some(url) = url {
+            self.check_for_update_from_url(&registration, Some(url))
+        } else if let Some(path) = data_file.data_file_path() {
+            Self::refresh_if_newer(engine, data_file, path)
+        } else {
+            Ok(AutoUpdateStatus::NotNeeded)
+        };
         if matches!(result, Ok(AutoUpdateStatus::Success)) {
             self.reschedule_after_update(&registration);
         }
@@ -786,21 +862,21 @@ impl DataUpdateService {
     /// once an update has been applied. While the time the engine expects
     /// new data is still ahead, that time plus a random delay, otherwise one
     /// polling interval plus a random delay.
-    fn poll_due(data_file: &AspectEngineDataFile) -> Instant {
-        let now = Utc::now();
+    fn poll_due(clock: &Clock, data_file: &AspectEngineDataFile) -> Instant {
+        let (now, today) = clock.read();
         if let Some(available) = data_file.update_available_time() {
-            if available > now {
+            if available > today {
                 // Wait until the engine expects new data to be published, then
                 // apply randomisation.
-                let wait = (available - now)
+                let wait = (available - today)
                     .to_std()
                     .unwrap_or_else(|_| Duration::from_secs(0));
-                return Instant::now()
+                return now
                     + wait
                     + Self::randomisation(data_file.configuration().max_randomisation_seconds);
             }
         }
-        Instant::now() + Self::poll_interval(data_file)
+        now + Self::poll_interval(data_file)
     }
 
     /// The polling interval for a file plus a random delay of up to its
@@ -838,7 +914,7 @@ impl DataUpdateService {
             if next_poll.is_none() {
                 return;
             }
-            *next_poll = Some(Self::poll_due(&registration.data_file));
+            *next_poll = Some(Self::poll_due(&self.inner.clock, &registration.data_file));
         }
         self.inner.wake_scheduler();
     }
@@ -905,9 +981,8 @@ impl DataUpdateService {
         if let Ok(mut watcher) = watcher {
             // Watch the file's parent directory non-recursively, which is the
             // portable way to catch atomic replace-by-rename updates.
-            let watch_target = path.parent().unwrap_or(&path).to_path_buf();
             if watcher
-                .watch(&watch_target, RecursiveMode::NonRecursive)
+                .watch(watched_folder(&path), RecursiveMode::NonRecursive)
                 .is_ok()
             {
                 *registration
@@ -919,12 +994,16 @@ impl DataUpdateService {
     }
 
     /// Poll the remote update URL for a registration and apply any update.
-    fn check_for_update_from_url(&self, registration: &Arc<Registration>) -> DataUpdateResult {
+    fn check_for_update_from_url(
+        &self,
+        registration: &Arc<Registration>,
+        formatted_url: Option<String>,
+    ) -> DataUpdateResult {
         let handle = ServiceHandle {
             client: self.client.clone(),
             inner: Arc::clone(&self.inner),
         };
-        handle.check_for_update_from_url(registration)
+        handle.check_for_update_from_url(registration, formatted_url)
     }
 
     /// Refresh `engine` from the file at `path` when it is newer than the one
@@ -1047,7 +1126,7 @@ impl ServiceHandle {
         let mut earliest: Option<Instant> = None;
 
         for registration in registrations {
-            let now = Instant::now();
+            let now = self.inner.clock.now();
             if !registration.data_file.automatic_updates_enabled() {
                 continue;
             }
@@ -1071,9 +1150,9 @@ impl ServiceHandle {
                 self.inner
                     .callbacks
                     .start(engine.engine_type_name(), Some(&registration.data_file));
-                let result = self.check_for_update_from_url(&registration);
+                let result = self.scheduled_check(&registration, engine.engine_type_name());
                 let applied = matches!(result, Ok(AutoUpdateStatus::Success));
-                log_poll(&result);
+                log_check(&result);
                 self.inner.callbacks.finish(
                     engine.engine_type_name(),
                     Some(&registration.data_file),
@@ -1085,9 +1164,10 @@ impl ServiceHandle {
                 // that applied nothing tries again one interval after it
                 // ended.
                 let next = if applied {
-                    DataUpdateService::poll_due(&registration.data_file)
+                    DataUpdateService::poll_due(&self.inner.clock, &registration.data_file)
                 } else {
-                    Instant::now() + DataUpdateService::poll_interval(&registration.data_file)
+                    self.inner.clock.now()
+                        + DataUpdateService::poll_interval(&registration.data_file)
                 };
                 *registration
                     .next_poll
@@ -1099,7 +1179,16 @@ impl ServiceHandle {
             }
         }
 
-        sleep_until(earliest, Instant::now())
+        sleep_until(earliest, self.inner.clock.now())
+    }
+
+    /// Make a scheduled poll for `registration`, whose engine `engine` names,
+    /// and give how it ended.
+    fn scheduled_check(&self, registration: &Arc<Registration>, engine: &str) -> DataUpdateResult {
+        guarded_check(engine, &registration.data_file, || {
+            let formatted_url = registration.data_file.formatted_update_url();
+            self.check_for_update_from_url(registration, formatted_url)
+        })
     }
 
     /// Handle a file-system-watcher event, telling the callbacks when the
@@ -1124,7 +1213,10 @@ impl ServiceHandle {
         };
         let name = engine.engine_type_name();
         callbacks.start(name, Some(data_file));
-        let result = Self::refresh_from_watched_file(&engine, data_file, stop);
+        let result = guarded_check(name, data_file, || {
+            Self::refresh_from_watched_file(&engine, data_file, stop)
+        });
+        log_check(&result);
         callbacks.finish(name, Some(data_file), &result, CallbackPanic::Log);
     }
 
@@ -1146,6 +1238,25 @@ impl ServiceHandle {
         data_file: &AspectEngineDataFile,
         stop: &dyn Fn() -> bool,
     ) -> DataUpdateResult {
+        Self::refresh_from_watched_file_within(
+            engine,
+            data_file,
+            stop,
+            Duration::from_secs(WATCHED_FILE_OPEN_LIMIT_MINUTES * 60),
+            Duration::from_millis(WATCHED_FILE_OPEN_RETRY_MILLISECONDS),
+        )
+    }
+
+    /// As [`Self::refresh_from_watched_file`], waiting up to `limit` for the
+    /// file to open and `retry` between tries, so a test can reach the
+    /// timeout and the shutdown paths in a short time.
+    fn refresh_from_watched_file_within(
+        engine: &Arc<dyn OnPremiseAspectEngine>,
+        data_file: &AspectEngineDataFile,
+        stop: &dyn Fn() -> bool,
+        limit: Duration,
+        retry: Duration,
+    ) -> DataUpdateResult {
         let Some(path) = data_file.data_file_path() else {
             return Ok(AutoUpdateStatus::NotNeeded);
         };
@@ -1159,12 +1270,7 @@ impl ServiceHandle {
             return Ok(AutoUpdateStatus::NotNeeded);
         }
         data_file.set_last_watched_modified(modified);
-        if !wait_until_readable(
-            path,
-            Duration::from_secs(WATCHED_FILE_OPEN_LIMIT_MINUTES * 60),
-            Duration::from_millis(WATCHED_FILE_OPEN_RETRY_MILLISECONDS),
-            stop,
-        ) {
+        if !wait_until_readable(path, limit, retry, stop) {
             // A wait the shutdown ended applied no update, and is not a
             // timeout, because the limit did not pass.
             return Ok(if stop() {
@@ -1197,36 +1303,39 @@ impl ServiceHandle {
     /// Every failing exit comes through here, so no error leaves the service
     /// carrying the data file's licence keys in full, however the poll failed.
     /// A key the message names shows only its last 4 characters.
-    fn check_for_update_from_url(&self, registration: &Arc<Registration>) -> DataUpdateResult {
+    fn check_for_update_from_url(
+        &self,
+        registration: &Arc<Registration>,
+        formatted_url: Option<String>,
+    ) -> DataUpdateResult {
         let keys = &registration
             .data_file
             .configuration()
             .data_update_license_keys;
-        self.poll_update_url(registration).map_err(|mut error| {
-            error.message = redact_with(&error.message, keys).into_owned();
-            error
-        })
+        self.poll_update_url(registration, formatted_url)
+            .map_err(|mut error| {
+                error.message = redact_with(&error.message, keys).into_owned();
+                error
+            })
     }
 
     /// Poll the remote update URL, verify, decompress, write and refresh.
-    /// An engine that has been dropped needs no update.
-    fn poll_update_url(&self, registration: &Arc<Registration>) -> DataUpdateResult {
+    /// `formatted_url` is the URL as the formatter gives it. With none, or an
+    /// engine that has been dropped, there is no update to make.
+    fn poll_update_url(
+        &self,
+        registration: &Arc<Registration>,
+        formatted_url: Option<String>,
+    ) -> DataUpdateResult {
         let data_file = &registration.data_file;
         let config = data_file.configuration();
-        let url = match data_file.data_update_url() {
-            Some(u) => u.to_owned(),
-            None => return Ok(AutoUpdateStatus::NotNeeded),
+        let (Some(url), Some(formatted_url)) = (data_file.data_update_url(), formatted_url) else {
+            return Ok(AutoUpdateStatus::NotNeeded);
         };
         let Some(engine) = registration.engine() else {
             return Ok(AutoUpdateStatus::NotNeeded);
         };
 
-        // The formatter adds the Distributor's query parameters, the licence
-        // keys among them, so the formatted URL is used for the request alone
-        // and never written into an error.
-        let formatted_url = data_file
-            .formatted_update_url()
-            .unwrap_or_else(|| url.clone());
         // A product in the configured URL is the configured product, and no
         // other is added. Otherwise the configured product, if any, is added.
         let configured = url_product(&formatted_url).or_else(|| {
@@ -1243,16 +1352,11 @@ impl ServiceHandle {
         };
 
         // The If-Modified-Since header, when configured. It is the date the
-        // data was published, or the file's modified time when the data holds
-        // no publish date, as the specification allows. A second request for
-        // a product carries the same value.
+        // data in use was published, and is left out when that isn't known. A
+        // second request for a product carries the same value.
         let since = config
             .verify_modified_since
-            .then(|| {
-                data_file
-                    .data_published()
-                    .or_else(|| data_file.data_file_path().and_then(file_modified_time))
-            })
+            .then(|| data_file.data_published())
             .flatten()
             .map(httpdate_format);
 
@@ -1260,15 +1364,14 @@ impl ServiceHandle {
         // of its table, not by its data key.
         let name = engine.engine_type_name();
         let keys = &config.data_update_license_keys;
-        // An error message is masked where the check ends, but a log entry
-        // written here is not, so the URL these entries name is masked now.
-        let logged_url = redact_with(&url, keys).into_owned();
-        log::info!("Checking for update from '{logged_url}' for Engine '{name}'");
+        // Messages name the URL of the request, in the form shown_url gives.
+        let url = shown_url(&request_url, keys, url);
+        log::info!("Checking for update from '{url}' for Engine '{name}'");
         let response = self.send(&request_url, since.as_deref(), &url, name)?;
 
         // A 300 lists the products the licence keys hold. With no product
         // configured, the product of the data file is asked for, once.
-        let (response, url, logged_url) =
+        let (response, url) =
             if response.status() == reqwest::StatusCode::MULTIPLE_CHOICES && configured.is_none() {
                 let first = FirstRequest {
                     request_url: &request_url,
@@ -1279,17 +1382,16 @@ impl ServiceHandle {
                 };
                 self.request_product(response, &first, data_file_product(data_file))?
             } else {
-                (response, url, logged_url)
+                (response, url)
             };
 
         let status = response.status();
         if status == reqwest::StatusCode::NOT_MODIFIED {
             let since = data_file
                 .data_published()
-                .or_else(|| data_file.data_file_path().and_then(file_modified_time))
                 .map(httpdate_format)
                 .unwrap_or_else(|| "the data it has".to_owned());
-            log::info!("No data newer than {since} found at '{logged_url}' for Engine '{name}'");
+            log::info!("No data newer than {since} found at '{url}' for Engine '{name}'");
             return Ok(AutoUpdateStatus::NotNeeded);
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -1327,7 +1429,7 @@ impl ServiceHandle {
             .map(str::to_owned);
         if config.verify_md5 && expected_md5.is_none() {
             log::warn!(
-                "No MD5 hash included in data update response for '{logged_url}'. \
+                "No MD5 hash included in data update response for '{url}'. \
                  Unable to verify data integrity"
             );
         }
@@ -1347,7 +1449,7 @@ impl ServiceHandle {
             let mut compressed = Vec::new();
             body.read_to_end(&mut compressed)
                 .map_err(|e| access_error(&url, name, read_error_message(e)))?;
-            log::info!("Downloaded new data from '{logged_url}' for Engine '{name}'");
+            log::info!("Downloaded new data from '{url}' for Engine '{name}'");
             verify_md5(
                 config.verify_md5,
                 expected_md5.as_deref(),
@@ -1376,7 +1478,7 @@ impl ServiceHandle {
         save_body(&mut body, download.path(), name, |e| {
             access_error(&url, name, read_error_message(e))
         })?;
-        log::info!("Downloaded new data from '{logged_url}' for Engine '{name}'");
+        log::info!("Downloaded new data from '{url}' for Engine '{name}'");
         verify_md5(
             config.verify_md5,
             expected_md5.as_deref(),
@@ -1400,7 +1502,7 @@ impl ServiceHandle {
                 .data_published()
                 .map(httpdate_format)
                 .unwrap_or_else(|| "the data it has".to_owned());
-            log::info!("No data newer than {since} found at '{logged_url}' for Engine '{name}'");
+            log::info!("No data newer than {since} found at '{url}' for Engine '{name}'");
             return Ok(AutoUpdateStatus::NotNeeded);
         }
 
@@ -1458,7 +1560,7 @@ impl ServiceHandle {
     /// the first request's shown URL names it when there was none.
     ///
     /// Returns the response to the second request, with the URL its messages
-    /// name and the same URL masked for a log entry. A 300 that lists no
+    /// name. A 300 that lists no
     /// product is the error for its status, and one that does not offer
     /// `product`, or any product when `product` is `None`, is the error
     /// naming the products offered, as the specification's errors table
@@ -1468,19 +1570,19 @@ impl ServiceHandle {
         response: reqwest::blocking::Response,
         first: &FirstRequest<'_>,
         product: Option<String>,
-    ) -> Result<(reqwest::blocking::Response, String, String), DataUpdateError> {
+    ) -> Result<(reqwest::blocking::Response, String), DataUpdateError> {
         let FirstRequest {
             request_url,
-            shown_url,
+            shown_url: first_shown,
             since,
             name,
             keys,
         } = *first;
         let answered = response.url().as_str().to_owned();
         let first_url = if answered == request_url {
-            shown_url.to_owned()
+            first_shown.to_owned()
         } else {
-            answered.clone()
+            shown_url(&answered, keys, first_shown)
         };
         let mut body = Vec::new();
         // A body that cannot be read lists no product.
@@ -1508,24 +1610,21 @@ impl ServiceHandle {
                 ),
             ));
         };
-        log::info!(
-            "Requesting product '{chosen}' from '{}' for Engine '{name}'",
-            redact_with(&first_url, keys)
-        );
-        let second_url = with_product(&answered, chosen);
-        let logged_url = redact_with(&second_url, keys).into_owned();
-        log::info!("Checking for update from '{logged_url}' for Engine '{name}'");
-        let response = self.send(&second_url, since, &second_url, name)?;
-        Ok((response, second_url, logged_url))
+        log::info!("Requesting product '{chosen}' from '{first_url}' for Engine '{name}'");
+        let second_request = with_product(&answered, chosen);
+        let second_url = shown_url(&second_request, keys, &with_product(&first_url, chosen));
+        log::info!("Checking for update from '{second_url}' for Engine '{name}'");
+        let response = self.send(&second_request, since, &second_url, name)?;
+        Ok((response, second_url))
     }
 
     /// After an engine has taken a download, keep the publish date it read
     /// from the new data, which the next `If-Modified-Since` header carries.
-    /// For an engine that records none since `recorded`, use the current time,
-    /// so the next request is no earlier than this update.
+    /// For an engine that records none since `recorded`, the date of the data
+    /// in use isn't known, so none is kept.
     fn record_published(data_file: &AspectEngineDataFile, recorded: u64) {
         if data_file.published_changes() == recorded {
-            data_file.set_data_published(Utc::now());
+            data_file.clear_data_published();
         }
     }
 }
@@ -1556,13 +1655,22 @@ struct FirstRequest<'a> {
     keys: &'a [String],
 }
 
-/// Log a scheduled poll that failed, as the errors table gives for a failed
-/// check the service logs: the entry "Error during check for data update",
-/// with the error, which carries the table's message, attached. A refresh
-/// that failed is logged where the check ends, and a poll that worked logs
-/// nothing more here, as the table's messages for it are written where they
-/// happen.
-fn log_poll(result: &DataUpdateResult) {
+/// The folder to watch for a change to the data file at `path`.
+fn watched_folder(path: &Path) -> &Path {
+    match path.parent() {
+        Some(folder) if folder.as_os_str().is_empty() => Path::new("."),
+        Some(folder) => folder,
+        None => path,
+    }
+}
+
+/// Log a scheduled poll, or a check of a watched file, that failed, as the
+/// errors table gives for a failed check the service logs: the entry "Error
+/// during check for data update", with the error, which carries the table's
+/// message, attached. A refresh that failed is logged where the check ends,
+/// and a check that worked logs nothing more here, as the table's messages
+/// for it are written where they happen.
+fn log_check(result: &DataUpdateResult) {
     if let Err(error) = result {
         if error.status != AutoUpdateStatus::RefreshFailed {
             log_check_failed(error);
@@ -1571,9 +1679,31 @@ fn log_poll(result: &DataUpdateResult) {
 }
 
 /// Log a check that failed, as the errors table gives: the entry "Error
-/// during check for data update", with the error attached.
+/// during check for data update", with the error attached. An error of any
+/// other kind has the table's last message as its entry, which its own
+/// message starts with.
 fn log_check_failed(error: &DataUpdateError) {
-    log::error!("Error during check for data update. {}", error.message);
+    if error.status == AutoUpdateStatus::UnknownError {
+        log::error!("{}", error.message);
+    } else {
+        log::error!("Error during check for data update. {}", error.message);
+    }
+}
+
+/// The URL a message names for a request to `request_url`, being that URL or
+/// `otherwise`, in the form [`redact_with`] gives for the license keys `keys`.
+fn shown_url(request_url: &str, keys: &[String], otherwise: &str) -> String {
+    let shown = redact_with(request_url, keys);
+    let decoded = percent_decode(&shown.replace('+', "%2B"));
+    let found = keys
+        .iter()
+        .map(|key| key.trim())
+        .any(|key| !key.is_empty() && decoded.contains(key));
+    if found {
+        redact_with(otherwise, keys).into_owned()
+    } else {
+        shown.into_owned()
+    }
 }
 
 /// The message of a failed request and each of its causes, without the URL
@@ -1836,6 +1966,9 @@ fn status_error(status: reqwest::StatusCode, url: &str, engine: &str) -> DataUpd
 /// ignoring case.
 const PRODUCT_PARAMETER: &str = "Product";
 
+/// The query parameter that carries the license keys, separated by `|`.
+const LICENSE_KEYS_PARAMETER: &str = "LicenseKeys";
+
 /// The name of the list of URIs in a 300 answer, matched by exact case.
 const AVAILABLE_URIS: &str = "AvailableUris";
 
@@ -1887,6 +2020,23 @@ fn url_product(url: &str) -> Option<String> {
         .into_iter()
         .find(|(name, value)| name.eq_ignore_ascii_case(PRODUCT_PARAMETER) && !value.is_empty())
         .map(|(_, value)| value)
+}
+
+/// Whether `url` is the Distributor's own and has no license key in its query.
+/// The Distributor serves nothing without a key.
+fn needs_license_key(url: &str) -> bool {
+    let (Ok(asked), Ok(own)) = (
+        reqwest::Url::parse(url),
+        reqwest::Url::parse(crate::DISTRIBUTOR_URL),
+    ) else {
+        return false;
+    };
+    asked.origin() == own.origin()
+        && asked.path().eq_ignore_ascii_case(own.path())
+        && !asked.query_pairs().any(|(name, value)| {
+            name.eq_ignore_ascii_case(LICENSE_KEYS_PARAMETER)
+                && value.split('|').any(|key| !key.trim().is_empty())
+        })
 }
 
 /// `url` with `Product=<product>` as the last parameter of its query,
@@ -2077,29 +2227,31 @@ mod tests {
         let service = DataUpdateService::new();
         let service_weak = Arc::downgrade(&service.inner);
         let limit = Duration::from_secs(60);
+        let (asked, waits) = std::sync::mpsc::channel();
 
         let waiting = std::thread::spawn(move || {
             let stop = || {
-                service_weak
+                let stopping = service_weak
                     .upgrade()
-                    .is_none_or(|service| service.shutting_down())
+                    .is_none_or(|service| service.shutting_down());
+                let _ = asked.send(stopping);
+                stopping
             };
-            assert!(!stop(), "the service is still alive when the wait starts");
-            let started = Instant::now();
-            let opened = wait_until_readable(&path, limit, Duration::from_millis(50), &stop);
-            (opened, started.elapsed())
+            wait_until_readable(&path, limit, Duration::from_millis(50), &stop)
         });
 
-        // Let the wait get going, then drop the service, which sets
-        // shutting_down before any watcher is dropped.
-        std::thread::sleep(Duration::from_millis(200));
+        // Drop the service once the wait has asked and been told to carry
+        // on, which sets shutting_down before any watcher is dropped.
+        let first = waits.recv().expect("the wait never asked");
+        assert!(!first, "the service is still alive when the wait starts");
         drop(service);
 
-        let (opened, took) = waiting.join().unwrap();
+        let opened = waiting.join().unwrap();
         assert!(!opened, "a file that is not there never opens");
-        assert!(
-            took < Duration::from_secs(10),
-            "the wait took {took:?}, so dropping the service did not end it"
+        assert_eq!(
+            waits.iter().filter(|stopping| *stopping).count(),
+            1,
+            "the wait did not end the first time it was told to"
         );
     }
 
@@ -2225,7 +2377,7 @@ mod tests {
         let delays: std::collections::BTreeSet<u64> = (0..200)
             .map(|_| {
                 let start = Instant::now();
-                DataUpdateService::poll_due(&data_file)
+                DataUpdateService::poll_due(&Clock::default(), &data_file)
                     .duration_since(start)
                     .as_secs()
             })
@@ -2400,38 +2552,52 @@ mod tests {
         (engine, shared)
     }
 
+    impl Clock {
+        /// Stop the clock at the time it is.
+        fn stop(&self) {
+            let now = self.read();
+            *self.stopped.lock().unwrap() = Some(now);
+        }
+
+        /// Move the stopped clock on.
+        fn advance(&self, by: Duration) {
+            let mut stopped = self.stopped.lock().unwrap();
+            let (now, today) = stopped.expect("the clock is not stopped");
+            *stopped = Some((now + by, today + chrono::TimeDelta::from_std(by).unwrap()));
+        }
+    }
+
     /// Answer one request to a URL on this machine with the status line
     /// `status` and `body`.
     fn answer_once(status: &'static str, body: &'static [u8]) -> (String, JoinHandle<()>) {
-        answer_once_after(Duration::ZERO, status, body)
+        answer_once_when(|| {}, status, body)
     }
 
-    /// Answer one request as [`answer_once`] does, `delay` after reading it.
-    fn answer_once_after(
-        delay: Duration,
+    /// Answer one request as [`answer_once`] does, moving the stopped clock
+    /// of `handle` on by [`SLOW_ANSWER`] first, so the poll takes that long.
+    fn answer_once_slowly(
+        handle: &ServiceHandle,
         status: &'static str,
         body: &'static [u8],
     ) -> (String, JoinHandle<()>) {
-        let (url, server, _read) = answer_once_after_telling(delay, status, body);
-        (url, server)
+        let inner = Arc::clone(&handle.inner);
+        answer_once_when(move || inner.clock.advance(SLOW_ANSWER), status, body)
     }
 
-    /// Answer one request as [`answer_once_after`] does, and send the time
-    /// the request was read to the receiver returned.
-    fn answer_once_after_telling(
-        delay: Duration,
+    /// Answer one request as [`answer_once`] does, once `before` returns,
+    /// which is called when the request has been read.
+    fn answer_once_when(
+        before: impl FnOnce() + Send + 'static,
         status: &'static str,
         body: &'static [u8],
-    ) -> (String, JoinHandle<()>, std::sync::mpsc::Receiver<Instant>) {
+    ) -> (String, JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/datafile", listener.local_addr().unwrap());
-        let (read, told) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0u8; 4096];
             let _ = Read::read(&mut stream, &mut request);
-            let _ = read.send(Instant::now());
-            std::thread::sleep(delay);
+            before();
             let head = format!(
                 "{status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -2439,7 +2605,7 @@ mod tests {
             Write::write_all(&mut stream, head.as_bytes()).unwrap();
             Write::write_all(&mut stream, body).unwrap();
         });
-        (url, server, told)
+        (url, server)
     }
 
     /// A scheduler handle with no registrations, for a test to add its own.
@@ -2450,6 +2616,14 @@ mod tests {
         }
     }
 
+    /// An [`empty_handle`] whose clock is stopped, so time passes only when
+    /// a test moves it on.
+    fn stopped_handle() -> ServiceHandle {
+        let handle = empty_handle();
+        handle.inner.clock.stop();
+        handle
+    }
+
     /// Add a registration for `engine`'s data file whose poll is due now.
     fn add_due(
         handle: &ServiceHandle,
@@ -2458,7 +2632,7 @@ mod tests {
         let registration = Arc::new(Registration {
             engine: Arc::downgrade(engine),
             data_file: Arc::clone(&engine.data_files()[0]),
-            next_poll: Mutex::new(Some(Instant::now())),
+            next_poll: Mutex::new(Some(handle.inner.clock.now())),
             watcher: Mutex::new(None),
         });
         handle
@@ -2533,8 +2707,8 @@ mod tests {
         );
     }
 
-    /// How long the slow server in the tests below takes to answer, longer
-    /// than [`SHORT_INTERVAL`].
+    /// How long the slow server in the tests below takes to answer, by the
+    /// stopped clock, longer than [`SHORT_INTERVAL`].
     const SLOW_ANSWER: Duration = Duration::from_secs(2);
 
     /// A polling interval shorter than [`SLOW_ANSWER`].
@@ -2545,13 +2719,13 @@ mod tests {
     /// again at once.
     #[test]
     fn a_slow_poll_that_applies_nothing_waits_one_interval_after_it_ends() {
-        let (url, server) = answer_once_after(SLOW_ANSWER, "HTTP/1.1 304 Not Modified", b"");
+        let handle = stopped_handle();
+        let (url, server) = answer_once_slowly(&handle, "HTTP/1.1 304 Not Modified", b"");
         let (engine, shared) = dated_engine_every(&url, true, SHORT_INTERVAL.as_secs());
-        let handle = empty_handle();
         let registration = add_due(&handle, &shared);
 
         let sleep = handle.run_due_polls();
-        let ended = Instant::now();
+        let ended = handle.inner.clock.now();
         server.join().unwrap();
 
         assert_eq!(
@@ -2560,13 +2734,13 @@ mod tests {
             "an update was applied"
         );
         let wait = next_poll_after(&registration, ended);
-        assert!(
-            wait > SHORT_INTERVAL / 2 && wait <= SHORT_INTERVAL,
-            "the next poll is due {wait:?} after the poll ended, not one interval"
+        assert_eq!(
+            wait, SHORT_INTERVAL,
+            "the next poll is not due one interval after the poll ended"
         );
-        assert!(
-            sleep > SHORT_INTERVAL / 2 && sleep <= SHORT_INTERVAL,
-            "the scheduler sleeps {sleep:?} after the poll, not one interval"
+        assert_eq!(
+            sleep, SHORT_INTERVAL,
+            "the scheduler does not sleep one interval after the poll"
         );
     }
 
@@ -2575,23 +2749,23 @@ mod tests {
     /// round began has passed.
     #[test]
     fn a_poll_that_comes_due_during_a_slow_poll_runs_in_the_same_round() {
-        let (slow_url, slow_server) =
-            answer_once_after(SLOW_ANSWER, "HTTP/1.1 304 Not Modified", b"");
+        let handle = stopped_handle();
+        let (slow_url, slow_server) = answer_once_slowly(&handle, "HTTP/1.1 304 Not Modified", b"");
         let (_slow_engine, slow) = dated_engine(&slow_url, true);
         let (url, server) = answer_once("HTTP/1.1 304 Not Modified", b"");
         let (_engine, shared) = dated_engine(&url, true);
-        let handle = empty_handle();
         add_due(&handle, &slow);
         let registration = add_due(&handle, &shared);
-        *registration.next_poll.lock().unwrap() = Some(Instant::now() + SLOW_ANSWER / 2);
+        *registration.next_poll.lock().unwrap() = Some(handle.inner.clock.now() + SLOW_ANSWER / 2);
 
         handle.run_due_polls();
         slow_server.join().unwrap();
 
-        let wait = next_poll_after(&registration, Instant::now());
-        assert!(
-            wait > Duration::from_secs(POLL_SECONDS) - SLOW_TEST,
-            "the poll that came due was not run, the next is due after {wait:?}"
+        let wait = next_poll_after(&registration, handle.inner.clock.now());
+        assert_eq!(
+            wait,
+            Duration::from_secs(POLL_SECONDS),
+            "the poll that came due was not run"
         );
         server.join().unwrap();
     }
@@ -2600,24 +2774,21 @@ mod tests {
     /// counted from when the slow poll ended.
     #[test]
     fn the_sleep_after_a_slow_poll_ends_when_the_next_poll_is_due() {
-        let (slow_url, slow_server) =
-            answer_once_after(SLOW_ANSWER, "HTTP/1.1 304 Not Modified", b"");
+        let handle = stopped_handle();
+        let (slow_url, slow_server) = answer_once_slowly(&handle, "HTTP/1.1 304 Not Modified", b"");
         let (_slow_engine, slow) = dated_engine(&slow_url, true);
         let (_engine, shared) = dated_engine("http://127.0.0.1:9/unused", true);
-        let handle = empty_handle();
         add_due(&handle, &slow);
         let registration = add_due(&handle, &shared);
-        let due = Instant::now() + SLOW_ANSWER + SHORT_INTERVAL;
+        let due = handle.inner.clock.now() + SLOW_ANSWER + SHORT_INTERVAL;
         *registration.next_poll.lock().unwrap() = Some(due);
 
         let sleep = handle.run_due_polls();
-        let ended = Instant::now();
         slow_server.join().unwrap();
 
-        let until_due = due.saturating_duration_since(ended);
-        assert!(
-            sleep <= until_due + SHORT_INTERVAL / 2,
-            "the scheduler sleeps {sleep:?} when the next poll is due in {until_due:?}"
+        assert_eq!(
+            sleep, SHORT_INTERVAL,
+            "the scheduler does not sleep until the next poll is due"
         );
     }
 
@@ -2626,24 +2797,21 @@ mod tests {
     /// the end of the round rather than from when that file was seen.
     #[test]
     fn the_sleep_ends_when_a_file_seen_before_a_slow_poll_is_due() {
+        let handle = stopped_handle();
         let (_engine, shared) = dated_engine("http://127.0.0.1:9/unused", true);
-        let (slow_url, slow_server) =
-            answer_once_after(SLOW_ANSWER, "HTTP/1.1 304 Not Modified", b"");
+        let (slow_url, slow_server) = answer_once_slowly(&handle, "HTTP/1.1 304 Not Modified", b"");
         let (_slow_engine, slow) = dated_engine(&slow_url, true);
-        let handle = empty_handle();
         let registration = add_due(&handle, &shared);
         add_due(&handle, &slow);
-        let due = Instant::now() + SLOW_ANSWER + SHORT_INTERVAL;
+        let due = handle.inner.clock.now() + SLOW_ANSWER + SHORT_INTERVAL;
         *registration.next_poll.lock().unwrap() = Some(due);
 
         let sleep = handle.run_due_polls();
-        let ended = Instant::now();
         slow_server.join().unwrap();
 
-        let until_due = due.saturating_duration_since(ended);
-        assert!(
-            sleep <= until_due + SHORT_INTERVAL / 2 && sleep + SHORT_INTERVAL / 2 >= until_due,
-            "the scheduler sleeps {sleep:?} when the next poll is due in {until_due:?}"
+        assert_eq!(
+            sleep, SHORT_INTERVAL,
+            "the scheduler does not sleep until the next poll is due"
         );
     }
 
@@ -2659,6 +2827,20 @@ mod tests {
     #[test]
     fn with_no_poll_scheduled_the_sleep_is_one_hour() {
         assert_eq!(sleep_until(None, Instant::now()), ONE_HOUR);
+    }
+
+    /// A data file is watched through its folder.
+    #[test]
+    fn the_folder_watched_for_a_data_file() {
+        for (path, folder) in [
+            ("data.hash", "."),
+            ("./data.hash", "."),
+            ("folder/data.hash", "folder"),
+            ("../data.hash", ".."),
+            ("/data.hash", "/"),
+        ] {
+            assert_eq!(watched_folder(Path::new(path)), Path::new(folder), "{path}");
+        }
     }
 
     /// A poll further away than the longest sleep is slept towards for the
@@ -2685,12 +2867,8 @@ mod tests {
         assert_eq!(sleep_until(Some(now + ahead), now), ahead);
     }
 
-    /// A polling interval longer than [`SLOW_ANSWER`], so a file registered
-    /// as a slow poll starts comes due after that poll has ended.
-    const LONG_INTERVAL: Duration = Duration::from_secs(3);
-
-    /// How long a test waits for a poll it expects.
-    const POLL_WAIT: Duration = Duration::from_secs(10);
+    /// How long a test waits for a poll it expects, so it only ends a hang.
+    const POLL_WAIT: Duration = Duration::from_secs(60);
 
     /// A file registered while another file's slow poll runs has its first
     /// poll when it is due. The slow poll applies new data, so the round
@@ -2698,35 +2876,55 @@ mod tests {
     /// registration sends during that round must not be lost.
     #[test]
     fn a_file_registered_during_a_slow_round_is_polled_when_due() {
-        let (slow_url, slow_server, slow_read) =
-            answer_once_after_telling(SLOW_ANSWER, "HTTP/1.1 200 OK", b"new data");
+        let (read, slow_read) = std::sync::mpsc::channel();
+        let (answer, held) = std::sync::mpsc::channel::<()>();
+        let (slow_url, slow_server) = answer_once_when(
+            move || {
+                let _ = read.send(());
+                let _ = held.recv_timeout(POLL_WAIT);
+            },
+            "HTTP/1.1 200 OK",
+            b"new data",
+        );
         let (_slow_engine, slow) = dated_engine_every(&slow_url, true, SHORT_INTERVAL.as_secs());
-        let (url, server, read) =
-            answer_once_after_telling(Duration::ZERO, "HTTP/1.1 304 Not Modified", b"");
-        let (_engine, shared) = dated_engine_every(&url, true, LONG_INTERVAL.as_secs());
         let service = DataUpdateService::new();
+        let (read, polled) = std::sync::mpsc::channel();
+        let inner = Arc::downgrade(&service.inner);
+        let (url, server) = answer_once_when(
+            move || {
+                let _ = read.send(inner.upgrade().map(|inner| inner.clock.now()));
+            },
+            "HTTP/1.1 304 Not Modified",
+            b"",
+        );
+        let (_engine, shared) = dated_engine_every(&url, true, SHORT_INTERVAL.as_secs());
         service
             .register(Arc::clone(&slow), Arc::clone(&slow.data_files()[0]))
             .unwrap();
-
         slow_read
             .recv_timeout(POLL_WAIT)
             .expect("the slow poll did not start");
-        let due = Instant::now() + LONG_INTERVAL;
+
+        // The slow poll is held, so the file is registered during its round.
+        // The clock is stopped, so that file is not yet due when the round
+        // ends.
+        let clock = &service.inner.clock;
+        clock.stop();
+        let due = clock.now() + SHORT_INTERVAL;
         service
             .register(Arc::clone(&shared), Arc::clone(&shared.data_files()[0]))
             .unwrap();
-        let polled = read.recv_timeout(POLL_WAIT);
-        drop(service);
+        answer.send(()).unwrap();
         slow_server.join().unwrap();
+        let early = polled.recv_timeout(SHORT_INTERVAL / 2);
+        clock.advance(SHORT_INTERVAL);
+        let polled = polled.recv_timeout(POLL_WAIT);
+        drop(service);
 
-        let polled = polled.unwrap_or_else(|_| {
-            panic!("the file registered during the round was not polled within {POLL_WAIT:?}")
-        });
-        assert!(
-            polled + SHORT_INTERVAL / 2 >= due && polled <= due + SHORT_INTERVAL,
-            "the first poll ran {:?} from when it was due",
-            polled.max(due) - polled.min(due)
+        assert!(early.is_err(), "the first poll ran before it was due");
+        assert_eq!(
+            polled.expect("the file registered during the round was not polled"),
+            Some(due)
         );
         server.join().unwrap();
     }
@@ -2765,38 +2963,15 @@ mod tests {
         drop(service);
     }
 
-    /// A programmatic update of a data file on disk whose automatic updates
-    /// are off refreshes the engine from that file, sends no request to the
-    /// update URL and schedules no poll.
+    /// A programmatic update with automatic updates off requests the update
+    /// URL and schedules no poll.
     #[test]
     fn a_programmatic_update_schedules_no_poll_when_automatic_updates_are_off() {
-        let path = temp_path("no-poll.hash");
-        std::fs::write(&path, b"version 1").unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}/datafile", listener.local_addr().unwrap());
-        let data_file = Arc::new(AspectEngineDataFile::new(
-            crate::DataFileConfiguration::builder(&path)
-                .data_update_url(url)
-                .automatic_updates_enabled(false)
-                .file_system_watcher_enabled(false)
-                .decompress_content(false)
-                .build(),
-        ));
-        let engine = Arc::new(DatedEngine {
-            filter: fiftyone_pipeline_core::EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
-            data_files: vec![Arc::clone(&data_file)],
-            refreshes: std::sync::atomic::AtomicUsize::new(0),
-        });
-        let shared: Arc<dyn OnPremiseAspectEngine> = engine.clone();
+        let (url, server) = answer_once("HTTP/1.1 200 OK", b"new data");
+        let (engine, shared) = dated_engine(&url, false);
         let service = DataUpdateService::new();
-        service.register(Arc::clone(&shared), data_file).unwrap();
-        let built = std::fs::metadata(&path).unwrap().modified().unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(built + NEWER)
+        service
+            .register(Arc::clone(&shared), Arc::clone(&shared.data_files()[0]))
             .unwrap();
 
         let status = service.check_for_update(&shared, None);
@@ -2805,11 +2980,8 @@ mod tests {
             status.map_err(|error| error.to_string()),
             Ok(AutoUpdateStatus::Success)
         );
+        server.join().unwrap();
         assert_eq!(engine.refreshes.load(Ordering::SeqCst), 1);
-        assert!(
-            listener.accept().is_err(),
-            "a request was sent to the update URL"
-        );
         assert!(
             only_registration(&service)
                 .next_poll
@@ -2818,8 +2990,35 @@ mod tests {
                 .is_none(),
             "a poll was scheduled"
         );
-        drop(service);
-        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Only the Distributor's own URL needs a license key, and one in its
+    /// query, in whatever case its name is, is enough.
+    #[test]
+    fn only_the_distributors_url_without_a_key_needs_one() {
+        let own = crate::DISTRIBUTOR_URL;
+        for url in [
+            own.to_owned(),
+            format!("{own}?Type=HashV41"),
+            format!("{own}?LicenseKeys=&Download=True"),
+            format!("{own}?LicenseKeys=%20|"),
+            format!("{own}#?LicenseKeys=KEY"),
+            own.replace("https://distributor", "HTTPS://Distributor"),
+            own.replace(".com/", ".com:443/"),
+        ] {
+            assert!(needs_license_key(&url), "{url}");
+        }
+        for url in [
+            format!("{own}?LicenseKeys=KEY"),
+            format!("{own}?Type=HashV41&licensekeys=|KEY"),
+            own.replace("https:", "http:"),
+            own.replace("distributor.", "distributor.example."),
+            format!("{own}/other"),
+            "https://example.com/api/v2/download".to_owned(),
+            "not a URL".to_owned(),
+        ] {
+            assert!(!needs_license_key(&url), "{url}");
+        }
     }
 
     /// How long a test waits for something it expects of a watcher.
@@ -3258,6 +3457,177 @@ mod tests {
             "a later check refreshes from the file the watcher could not apply"
         );
         assert_eq!(engine.refreshes.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Keeps a file that exists from opening for reading until it is
+    /// dropped. Permissions 000 on Linux and macOS, and a handle open with no
+    /// sharing on Windows.
+    struct Unreadable {
+        #[cfg(unix)]
+        path: PathBuf,
+        #[cfg(windows)]
+        _held: std::fs::File,
+    }
+
+    impl Unreadable {
+        /// `None` when the file still opens, as it does for root, so the
+        /// test cannot reach the wait.
+        fn new(path: &Path) -> Option<Self> {
+            #[cfg(unix)]
+            let unreadable = {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+                Unreadable {
+                    path: path.to_owned(),
+                }
+            };
+            #[cfg(windows)]
+            let unreadable = {
+                use std::os::windows::fs::OpenOptionsExt;
+                Unreadable {
+                    _held: std::fs::File::options()
+                        .read(true)
+                        .share_mode(0)
+                        .open(path)
+                        .unwrap(),
+                }
+            };
+            if std::fs::File::open(path).is_ok() {
+                return None;
+            }
+            Some(unreadable)
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+
+    /// A watched data file newer than the one applied, in a folder of its
+    /// own, with an engine whose refresh works and counts.
+    fn newer_watched_file(
+        name: &str,
+    ) -> (
+        PathBuf,
+        PathBuf,
+        DateTime<Utc>,
+        Arc<AspectEngineDataFile>,
+        Arc<FailsUntilAllowed>,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "fiftyone-update-service-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("device.dat");
+        std::fs::write(&path, b"version 1").unwrap();
+        let built = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let data_file = Arc::new(AspectEngineDataFile::new(
+            crate::DataFileConfiguration::builder(&path)
+                .file_system_watcher_enabled(true)
+                .build(),
+        ));
+        data_file.set_last_applied_modified(DateTime::<Utc>::from(built));
+        let engine = Arc::new(FailsUntilAllowed {
+            filter: fiftyone_pipeline_core::EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+            data_files: vec![Arc::clone(&data_file)],
+            allowed: std::sync::atomic::AtomicBool::new(true),
+            refreshes: std::sync::atomic::AtomicUsize::new(0),
+        });
+        std::fs::write(&path, b"version 2").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(built + NEWER)
+            .unwrap();
+        (dir, path, DateTime::<Utc>::from(built), data_file, engine)
+    }
+
+    /// A watched file that exists but does not open within the limit gives
+    /// a timeout, applies nothing and records nothing as applied, so a
+    /// programmatic check refreshes from it once it opens.
+    #[test]
+    fn a_watched_file_that_never_opens_times_out_and_a_later_check_applies_it() {
+        let (dir, path, built, data_file, engine) = newer_watched_file("watched-timeout");
+        let as_engine: Arc<dyn OnPremiseAspectEngine> = engine.clone();
+        let Some(unreadable) = Unreadable::new(&path) else {
+            eprintln!("skipped: the file still opens for this user, so it cannot time out");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+
+        let limit = Duration::from_millis(300);
+        let started = Instant::now();
+        let watched = ServiceHandle::refresh_from_watched_file_within(
+            &as_engine,
+            &data_file,
+            &|| false,
+            limit,
+            Duration::from_millis(50),
+        );
+        let took = started.elapsed();
+        assert_eq!(watched.unwrap(), AutoUpdateStatus::Timeout);
+        assert!(took >= limit, "the wait ended after {took:?}");
+        assert_eq!(engine.refreshes.load(Ordering::SeqCst), 0);
+        assert_eq!(data_file.last_applied_modified(), Some(built));
+
+        drop(unreadable);
+        let checked = DataUpdateService::refresh_if_newer(&as_engine, &data_file, &path);
+        assert_eq!(
+            checked.unwrap(),
+            AutoUpdateStatus::Success,
+            "a later check refreshes from the file the watcher could not open"
+        );
+        assert_eq!(engine.refreshes.load(Ordering::SeqCst), 1);
+        assert!(data_file.last_applied_modified() > Some(built));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A wait for a watched file that the stop closure ends gives
+    /// NotNeeded, long before the limit, and applies nothing.
+    #[test]
+    fn a_stopped_wait_for_a_watched_file_is_not_needed() {
+        let (dir, path, built, data_file, engine) = newer_watched_file("watched-stopped");
+        let as_engine: Arc<dyn OnPremiseAspectEngine> = engine.clone();
+        let Some(unreadable) = Unreadable::new(&path) else {
+            eprintln!("skipped: the file still opens for this user, so it is not waited for");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopper = {
+            let stopped = Arc::clone(&stopped);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                stopped.store(true, Ordering::SeqCst);
+            })
+        };
+        let started = Instant::now();
+        let watched = ServiceHandle::refresh_from_watched_file_within(
+            &as_engine,
+            &data_file,
+            &|| stopped.load(Ordering::SeqCst),
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+        );
+        let took = started.elapsed();
+        stopper.join().unwrap();
+        assert_eq!(watched.unwrap(), AutoUpdateStatus::NotNeeded);
+        assert!(
+            took < Duration::from_secs(10),
+            "the wait took {took:?}, so the stop closure did not end it"
+        );
+        assert_eq!(engine.refreshes.load(Ordering::SeqCst), 0);
+        assert_eq!(data_file.last_applied_modified(), Some(built));
+        drop(unreadable);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

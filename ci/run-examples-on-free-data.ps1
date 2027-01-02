@@ -29,13 +29,19 @@ checks each of them is there instead, and a missing one fails the step before
 the examples are built. So no example downloads a data file in CI either.
 
 A cloud example given no resource key must say so, give the link to create
-one, end with the "Find out more" section and exit 0. The cloud web examples
-and the 51Did creator context demo do that without starting their server, so
-they run here as the console examples do. No resource key is set for any of
-them here, so none sends a request to the cloud service.
+one, end with the "Find out more" section and exit 0. The cloud web examples,
+the 51Did creator context demo and the Human Confidence gate do that without
+starting their server, so they run here as the console examples do. No
+resource key is set for any of them here, so none sends a request to the cloud
+service.
 
-The usage-sharing example is not run, because it sends what it holds to the
-usage sharing service when it ends.
+The Human Confidence JA4 gate starts with no key, and answers its own pages
+without the cloud service. It prints its links on the console, so they are
+checked there and not in the page.
+
+The usage-sharing example sends what it holds when it ends, so it is run with
+a proxy address that nothing listens on. Nothing reaches the usage sharing
+service, and the example must still end as the others do.
 
 Each example's output is printed in a group, and the lines about the
 Enterprise data file and any download are printed outside the groups so the
@@ -58,6 +64,11 @@ param (
     [switch]$Published
 )
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "start-to-files.ps1")
+
+# A proxy address that nothing listens on, so what an example sends over HTTPS
+# stays on this machine.
+$NoNetwork = @{ HTTPS_PROXY = "http://127.0.0.1:9"; NO_PROXY = "" }
 
 # The console examples, each run once with no arguments.
 $Console = @(
@@ -80,7 +91,11 @@ $Console = @(
     @{ Package = "pipeline-examples"; Bin = "derived-property"; NoDataFile = $true },
     @{ Package = "pipeline-examples"; Bin = "ss-simple"; NoDataFile = $true },
     @{ Package = "pipeline-examples"; Bin = "ss-onprem"; NoDataFile = $true },
-    @{ Package = "pipeline-examples"; Bin = "ss-cloud"; NoDataFile = $true }
+    @{ Package = "pipeline-examples"; Bin = "ss-cloud"; NoDataFile = $true },
+    @{
+        Package = "pipeline-examples"; Bin = "usage-sharing"; NoDataFile = $true
+        Environment = $NoNetwork
+    }
 )
 
 # The cloud examples, each run once with no arguments and no key. The web
@@ -113,10 +128,15 @@ $Cloud += @{
 $Cloud += @{
     Package = "human-confidence-examples"; Bin = "human-confidence-web"; NoDataFile = $true; NoKey = $true
 }
+$Cloud += @{
+    Package = "human-confidence-gate-examples"; Bin = "human-confidence-gate"; NoDataFile = $true; NoKey = $true
+}
 
 # The web examples that need no key, each started, asked for its page and
 # stopped. Each reads its port from _51DEGREES_EXAMPLE_HTTP_PORTS, except
-# ss-clientside, which takes the address to listen on as its argument.
+# ss-clientside, which takes the address to listen on as its argument. Page is
+# the page to ask for, when it is not the root, and ConsoleLinks marks an
+# example that prints its links on the console.
 $Web = @(
     @{ Package = "device-detection-examples"; Bin = "dd-web-getting-started-onprem"; Port = 5301 },
     @{ Package = "ip-intelligence-examples"; Bin = "ipi-web-getting-started-onprem"; Port = 5302 },
@@ -124,6 +144,10 @@ $Web = @(
     @{
         Package = "pipeline-examples"; Bin = "ss-clientside"; Port = 5304
         AddressArgument = $true; NoDataFile = $true
+    },
+    @{
+        Package = "human-confidence-gate-examples"; Bin = "human-confidence-ja4-gate"; Port = 5305
+        Page = "challenge"; ConsoleLinks = $true; NoDataFile = $true
     }
 )
 
@@ -167,13 +191,13 @@ function Get-Exe([string]$Bin) {
 }
 
 # Start an example with its output going to files, and return the process.
-function Start-Example([string]$Bin, [string]$Argument) {
+function Start-Example([string]$Bin, [string]$Argument, [hashtable]$Environment = @{}) {
     $arguments = @{}
-    if ($Argument) { $arguments.ArgumentList = $Argument }
-    $process = Start-Process -FilePath (Get-Exe $Bin) -PassThru -NoNewWindow `
-        -WorkingDirectory $Examples @arguments `
-        -RedirectStandardOutput (Join-Path $Logs "$Bin.out.txt") `
-        -RedirectStandardError (Join-Path $Logs "$Bin.err.txt")
+    if ($Argument) { $arguments.Arguments = $Argument }
+    $process = Start-ToFiles -FilePath (Get-Exe $Bin) `
+        -WorkingDirectory $Examples @arguments -Environment $Environment `
+        -Output (Join-Path $Logs "$Bin.out.txt") `
+        -Errors (Join-Path $Logs "$Bin.err.txt")
     # Reading the handle now keeps the exit code readable once it exits.
     $null = $process.Handle
     return $process
@@ -323,15 +347,10 @@ function Test-Output($Example, [string]$Text) {
 function Invoke-Console($Example) {
     $bin = $Example.Bin
     Write-Host "Running $bin"
-    $process = Start-Example $bin
+    $environment = if ($Example.Environment) { $Example.Environment } else { @{} }
+    $process = Start-Example $bin "" $environment
     $finished = $process.WaitForExit($TimeoutSeconds * 1000)
-    if ($finished) {
-        # Only a wait with no time limit also waits for the output to reach
-        # its file, which on Linux PowerShell copies there line by line.
-        $process.WaitForExit()
-    } else {
-        Stop-Tree $process
-    }
+    if (-not $finished) { Stop-Tree $process }
     # What the example printed is shown even when it ran out of time, so the
     # log says what it was doing.
     $text = Get-Content -Raw (Join-Path $Logs "$bin.out.txt")
@@ -352,7 +371,7 @@ function Invoke-Console($Example) {
 
 function Invoke-Web($Example) {
     $bin = $Example.Bin
-    $url = "http://127.0.0.1:$($Example.Port)/"
+    $url = "http://127.0.0.1:$($Example.Port)/$($Example.Page)"
     Write-Host "Starting $bin on $url"
     ${env:_51DEGREES_EXAMPLE_HTTP_PORTS} = "$($Example.Port)"
     $argument = if ($Example.AddressArgument) { "127.0.0.1:$($Example.Port)" } else { "" }
@@ -378,8 +397,15 @@ function Invoke-Web($Example) {
             $failures.Add("$bin $state")
             $page = ""
         }
-        Show-Output $bin $page
-        if ($page) { Test-Output $Example $page }
+        $text = $page
+        if ($page -and $Example.ConsoleLinks) {
+            # Stopped first, so its output file is complete and free to read.
+            Stop-Tree $process
+            $text = Get-Content -Raw (Join-Path $Logs "$bin.out.txt")
+            if ($null -eq $text) { $text = "" }
+        }
+        Show-Output $bin $text
+        if ($page) { Test-Output $Example $text }
     } finally {
         Stop-Tree $process
         Remove-Item Env:_51DEGREES_EXAMPLE_HTTP_PORTS -ErrorAction SilentlyContinue

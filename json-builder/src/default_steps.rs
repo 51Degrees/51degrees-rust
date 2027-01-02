@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -39,7 +39,7 @@ use crate::constants::{
     MAX_JAVASCRIPT_ITERATIONS, NULL_REASON_SUFFIX, WARNINGS_KEY,
 };
 use crate::element::JsonBuilderElement;
-use crate::steps::{JsonBuilderContext, JsonBuilderSteps};
+use crate::steps::{listed_properties, JsonBuilderContext, JsonBuilderSteps};
 use crate::text::{write_indented, NEW_LINE};
 use crate::value::{JsonObject, JsonValue};
 
@@ -130,6 +130,39 @@ pub fn get_values<S: JsonBuilderSteps + ?Sized>(
     values
 }
 
+/// The Human Confidence Property, whose value the page may hold only while
+/// it is sealed.
+const HUMAN_CONFIDENCE: &str = "derived.humanconfidence";
+
+/// The Human Confidence source Property, which the page never holds.
+const HUMAN_CONFIDENCE_SOURCE: &str = "derived.humanconfidencesource";
+
+/// Whether the page's JSON leaves out this Property. The page only ever
+/// holds a sealed HumanConfidence, which it sends to its own server to
+/// redeem. A level, `High`, `Medium`, or `Low`, comes only from that server,
+/// so HumanConfidence is kept only where it is a sealed result, and
+/// HumanConfidenceSource is left out wherever it has a value.
+fn withheld_from_the_page(
+    complete_name: &str,
+    value: &Result<PropertyValue, NoValueError>,
+) -> bool {
+    match complete_name {
+        HUMAN_CONFIDENCE => !matches!(value, Ok(PropertyValue::String(text)) if is_sealed(text)),
+        HUMAN_CONFIDENCE_SOURCE => value.is_ok(),
+        _ => false,
+    }
+}
+
+/// Whether `text` is a sealed result, being text that is not blank and,
+/// once trimmed, none of `High`, `Medium`, and `Low` in any letter case.
+fn is_sealed(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && !["High", "Medium", "Low"]
+            .iter()
+            .any(|level| text.eq_ignore_ascii_case(level))
+}
+
 /// The default of [`JsonBuilderSteps::add_json_values_for_property`].
 pub fn add_json_values_for_property<S: JsonBuilderSteps + ?Sized>(
     steps: &S,
@@ -142,6 +175,9 @@ pub fn add_json_values_for_property<S: JsonBuilderSteps + ?Sized>(
 ) {
     let name = name.to_lowercase();
     let complete_name = format!("{}.{name}", data_path.to_lowercase());
+    if withheld_from_the_page(&complete_name, &value) {
+        return;
+    }
     let config = context.config();
 
     match value {
@@ -202,19 +238,20 @@ pub fn add_json_values_for_property<S: JsonBuilderSteps + ?Sized>(
 /// The default of [`JsonBuilderSteps::get_javascript_properties`].
 ///
 /// The paths are listed in the order of the pipeline's flow elements, then
-/// in the order each element lists its properties, and each path once.
+/// in the order each element lists its properties, and each path once. Where
+/// an element's data holds the list it was made from (see
+/// [`ElementData::source_properties`]), that list comes before the element's.
 pub fn get_javascript_properties<S: JsonBuilderSteps + ?Sized>(
     _steps: &S,
     context: &JsonBuilderContext<'_>,
     available_properties: &[String],
 ) -> Vec<String> {
     let mut paths = IndexSet::new();
-    for flow_element in context.data().pipeline().flow_elements() {
+    let data = context.data();
+    for flow_element in data.pipeline().flow_elements() {
         let element_key = flow_element.data_key().to_lowercase();
-        let javascript = flow_element
-            .properties()
-            .iter()
-            .filter(|p| p.available && p.value_type == PropertyValueType::JavaScript);
+        let javascript = listed_properties(data, &**flow_element)
+            .filter(|p| p.value_type == PropertyValueType::JavaScript);
         for property in javascript {
             let path = format!("{element_key}.{}", property.name.to_lowercase());
             if available_properties.contains(&path) {
@@ -229,24 +266,27 @@ pub fn get_javascript_properties<S: JsonBuilderSteps + ?Sized>(
 ///
 /// Each error is written as its message alone, without the words naming
 /// its kind, as .NET and Java write it (see
-/// [`fiftyone_pipeline_core::Error::message`]).
+/// [`fiftyone_pipeline_core::Error::message`]), as
+/// [`fiftyone_pipeline_core::FlowData::written_error`] gives it. The errors
+/// in the flow data stay as they are.
 pub fn add_errors<S: JsonBuilderSteps + ?Sized>(
     _steps: &S,
     context: &JsonBuilderContext<'_>,
     all_properties: &mut JsonObject,
 ) {
-    let errors: Vec<JsonValue> = context
-        .data()
+    let data = context.data();
+    let errors: Vec<JsonValue> = data
         .errors()
         .iter()
-        .map(|error| JsonValue::String(error.source.message().into_owned()))
+        .map(|error| JsonValue::String(data.written_error(&error.source).message().into_owned()))
         .collect();
     if !errors.is_empty() {
         all_properties.insert(ERRORS_KEY, JsonValue::Array(errors));
     }
 }
 
-/// The default of [`JsonBuilderSteps::add_warnings`].
+/// The default of [`JsonBuilderSteps::add_warnings`]. Each warning is written
+/// as [`fiftyone_pipeline_core::FlowData::error_log_text`] gives it.
 pub fn add_warnings<S: JsonBuilderSteps + ?Sized>(
     _steps: &S,
     context: &JsonBuilderContext<'_>,
@@ -269,7 +309,7 @@ pub fn add_warnings<S: JsonBuilderSteps + ?Sized>(
     messages.extend(
         warnings
             .iter()
-            .map(|warning| JsonValue::String(warning.message.clone())),
+            .map(|warning| JsonValue::String(context.data().error_log_text(&warning.message))),
     );
     all_properties.insert(WARNINGS_KEY, JsonValue::Array(messages));
 }

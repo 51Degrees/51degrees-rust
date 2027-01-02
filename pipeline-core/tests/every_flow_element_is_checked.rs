@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -56,6 +56,12 @@ const CHECKED: &[(&str, &str, &str, &str)] = &[
         "cloud-request-engine/src/engine.rs",
         "CloudRequestEngine",
         "cloud-request-engine/tests/mock_client.rs",
+        READ_ONLY_TEST,
+    ),
+    (
+        "cloud-request-engine/src/browser_derived.rs",
+        "BrowserDerivedCloudEngine",
+        "cloud-request-engine/tests/browser_derived_cloud.rs",
         READ_ONLY_TEST,
     ),
     (
@@ -179,12 +185,6 @@ const CHECKED: &[(&str, &str, &str, &str)] = &[
         READ_ONLY_TEST,
     ),
     (
-        "examples/fodid-examples/src/bin/fodid-web-creator-context.rs",
-        "BrowserTests",
-        "examples/fodid-examples/src/bin/fodid-web-creator-context.rs",
-        READ_ONLY_TEST,
-    ),
-    (
         "examples/pipeline-examples/src/bin/caching.rs",
         "CachedStarSignEngine",
         "examples/pipeline-examples/src/bin/caching.rs",
@@ -210,7 +210,7 @@ const CHECKED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "examples/pipeline-examples/src/bin/ss-cloud.rs",
-        "StubCloudRequestEngine",
+        "StarSignRequestEngine",
         "examples/pipeline-examples/src/bin/ss-cloud.rs",
         READ_ONLY_TEST,
     ),

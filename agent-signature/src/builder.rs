@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -23,30 +23,37 @@
 //! The builder for the agent signature element.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use fiftyone_pipeline_core::{Error, Result};
 
 use crate::constants::{
     DEFAULT_ALLOW_INLINE_DIRECTORY, DEFAULT_ALLOW_LEGACY_SIGNATURE_AGENT, DEFAULT_CACHE_LIFETIME,
-    DEFAULT_CACHE_SIZE, DEFAULT_CLOCK_SKEW, DEFAULT_FETCH_TIMEOUT, DEFAULT_MAX_LIFETIME,
-    DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_NEGATIVE_CACHE_LIFETIME, DEFAULT_TRUST_FORWARDED_EVIDENCE,
-    DEFAULT_WAIT_BUDGET, MAXIMUM_PERIOD,
+    DEFAULT_CACHE_SIZE, DEFAULT_CLOCK_SKEW, DEFAULT_FETCH_TIMEOUT, DEFAULT_MAXIMUM_FETCHES,
+    DEFAULT_MAXIMUM_FETCHES_PER_SECOND, DEFAULT_MAX_LIFETIME, DEFAULT_MAX_RESPONSE_BYTES,
+    DEFAULT_NEGATIVE_CACHE_LIFETIME, DEFAULT_TRUST_FORWARDED_EVIDENCE, DEFAULT_WAIT_BUDGET,
+    MAXIMUM_PERIOD, MOST_FETCHES,
 };
 use crate::element::AgentSignatureElement;
 use crate::fetcher::{is_https_without_user_info, Fetcher};
 use crate::http::HttpClient;
-use crate::Clock;
+use crate::scheme::{HTTP, HTTPS};
+use crate::sites::FetchLimits;
+use crate::{Clock, Timer};
 
 /// What a build with no client and no built-in one says, for a caller of
 /// the builder in code.
 const NO_CLIENT: &str = "The agent signature element needs an HTTP client. Turn on the \
                          reqwest-client feature or supply one with set_http_client.";
 
+/// What a build with a number of fetches out of range says.
+pub(crate) const FETCHES_OUT_OF_RANGE: &str = "The number of fetches must be from 1 to 10000.";
+
 /// The settings an element runs with, once the builder has checked them.
 pub(crate) struct Settings {
     pub(crate) clock: Clock,
+    pub(crate) timer: Timer,
     pub(crate) cache_size: usize,
     pub(crate) cache_lifetime: Duration,
     pub(crate) negative_cache_lifetime: Duration,
@@ -57,8 +64,10 @@ pub(crate) struct Settings {
     pub(crate) allow_legacy_signature_agent: bool,
     pub(crate) allow_inline_directory: bool,
     pub(crate) trust_forwarded_evidence: bool,
+    pub(crate) fixed_scheme: Option<&'static str>,
     pub(crate) registries: Vec<String>,
     pub(crate) reachability_check_url: Option<String>,
+    pub(crate) fetch_limits: FetchLimits,
 }
 
 /// Builds an [`AgentSignatureElement`].
@@ -84,10 +93,14 @@ pub struct AgentSignatureElementBuilder {
     allow_legacy_signature_agent: bool,
     allow_inline_directory: bool,
     trust_forwarded_evidence: bool,
+    fixed_scheme: Option<String>,
     max_response_bytes: usize,
+    maximum_fetches: usize,
+    maximum_fetches_per_second: usize,
     registries: Vec<String>,
     reachability_check_url: Option<String>,
     clock: Clock,
+    timer: Timer,
 }
 
 impl Default for AgentSignatureElementBuilder {
@@ -105,10 +118,14 @@ impl Default for AgentSignatureElementBuilder {
             allow_legacy_signature_agent: DEFAULT_ALLOW_LEGACY_SIGNATURE_AGENT,
             allow_inline_directory: DEFAULT_ALLOW_INLINE_DIRECTORY,
             trust_forwarded_evidence: DEFAULT_TRUST_FORWARDED_EVIDENCE,
+            fixed_scheme: None,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            maximum_fetches: DEFAULT_MAXIMUM_FETCHES,
+            maximum_fetches_per_second: DEFAULT_MAXIMUM_FETCHES_PER_SECOND,
             registries: Vec::new(),
             reachability_check_url: None,
             clock: Arc::new(Utc::now),
+            timer: Arc::new(Instant::now),
         }
     }
 }
@@ -124,6 +141,11 @@ impl AgentSignatureElementBuilder {
     /// one decides whether it follows redirects, and a document that arrives
     /// from any address other than the one asked for is refused whichever
     /// they decide. The client the element makes for itself follows none.
+    ///
+    /// The element still refuses an address written as an IP address before
+    /// it calls the client. A client supplied here resolves names itself, so
+    /// it must apply the same rule to the addresses it connects to, as
+    /// `ReqwestClient` does, or send the fetches through a proxy that does.
     pub fn set_http_client(mut self, client: Arc<dyn HttpClient>) -> Self {
         self.http_client = Some(client);
         self
@@ -157,9 +179,10 @@ impl AgentSignatureElementBuilder {
         self
     }
 
-    /// How long a request waits for a key directory fetch before it reports
-    /// Timeout. Default 350 milliseconds. The fetch carries on after the
-    /// budget runs out, so a later request finds the result.
+    /// How long a request waits in all, across every key directory and
+    /// registry card it needs, before it reports Timeout for a directory
+    /// still being fetched. Default 350 milliseconds. The fetch carries on
+    /// after the budget runs out, so a later request finds the result.
     pub fn set_wait_budget(mut self, wait_budget: Duration) -> Self {
         self.wait_budget = wait_budget;
         self
@@ -188,13 +211,20 @@ impl AgentSignatureElementBuilder {
 
     /// Add the address of a registry of agent cards. More than one may be
     /// added. Each must be HTTPS with no user information, or building the
-    /// element fails. The registries are read once for the life of the
-    /// element, so a registry or card that cannot be fetched then is not
-    /// tried again until the element is built again. Only the card
-    /// properties are affected.
+    /// element fails. An address that was added before is left out. A registry
+    /// at an address the element doesn't connect to isn't read, and a warning
+    /// says so.
+    ///
+    /// A registry, and each card it lists, is kept for one hour from the end
+    /// of its own fetch. The next signature that names a key directory or a
+    /// `jwks_uri` then starts a new read in the background. Until that read has
+    /// a card, the one from the read before is used in its own hour. A
+    /// registry or card that cannot be fetched is tried again at the next read.
+    /// Where two registries have a card for the same keys, the first one added
+    /// counts, once it has its card. Only the card properties are affected.
     pub fn set_registry(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
-        if !url.is_empty() {
+        if !url.is_empty() && !self.registries.contains(&url) {
             self.registries.push(url);
         }
         self
@@ -204,13 +234,24 @@ impl AgentSignatureElementBuilder {
     /// request that was signed. Default false. Turning it on adds to the
     /// evidence the element accepts the eight names it reads, under
     /// `query.`, such as `query.signature` and `query.request-path`, and no
-    /// other `query.` key. A request holding `query.signature` or
-    /// `query.signature-input` is then read wholly from the `query.` keys.
-    /// Only a service that knows it receives evidence forwarded by a
-    /// caller's own pipeline may turn this on, because forwarded evidence
-    /// and a typed query string cannot be told apart once they have arrived.
+    /// other `query.` key. The `query.` keys are then read where
+    /// `query.signature` or `query.signature-input` holds something, and the
+    /// request's own headers where both are blank or missing.
+    ///
+    /// With it on, the scheme a gateway gives in `Forwarded`,
+    /// `X-Origin-Proto`, or `X-Forwarded-Proto` counts too. Turn it on only
+    /// in a service of your own that only your own servers can call.
     pub fn set_trust_forwarded_evidence(mut self, trust: bool) -> Self {
         self.trust_forwarded_evidence = trust;
+        self
+    }
+
+    /// The scheme of every request to the site, `http` or `https`. Any other
+    /// value is refused when the element is built. Default none, which takes
+    /// the scheme from the evidence of each request. Set it to `https` for a
+    /// site whose gateway takes HTTPS and calls it over HTTP.
+    pub fn set_fixed_scheme(mut self, scheme: impl Into<String>) -> Self {
+        self.fixed_scheme = Some(scheme.into());
         self
     }
 
@@ -247,13 +288,42 @@ impl AgentSignatureElementBuilder {
         self
     }
 
-    /// The clock the element reads the time from, so the tests can move it.
+    /// The most key directory and agent card fetches that run at once. Default
+    /// 256. Must be from 1 to 10,000. Each takes a thread and a connection
+    /// while it runs. Once this many are running, a new one takes the place of
+    /// an older one or doesn't start. A request whose fetch doesn't start, or
+    /// is ended, reports Unverified, and a later request for the same agent
+    /// tries again. An agent whose key directory is held needs no fetch. An HTTP
+    /// client of your own can have up to twice as many requests at once.
+    pub fn set_maximum_fetches(mut self, maximum: usize) -> Self {
+        self.maximum_fetches = maximum;
+        self
+    }
+
+    /// The most key directory and agent card fetches that start in a second.
+    /// Default 128. Must be from 1 to 10,000. As many as
+    /// [`AgentSignatureElementBuilder::set_maximum_fetches`] allows may start
+    /// together before this applies. A request whose fetch doesn't start
+    /// reports Unverified, and a later request for the same agent tries again.
+    pub fn set_maximum_fetches_per_second(mut self, maximum: usize) -> Self {
+        self.maximum_fetches_per_second = maximum;
+        self
+    }
+
+    /// The system's clock, so the tests can move it.
     #[cfg(test)]
     pub(crate) fn set_clock(
         mut self,
         clock: impl Fn() -> chrono::DateTime<Utc> + Send + Sync + 'static,
     ) -> Self {
         self.clock = Arc::new(clock);
+        self
+    }
+
+    /// The clock that never goes back, so the tests can move it.
+    #[cfg(test)]
+    pub(crate) fn set_timer(mut self, timer: Timer) -> Self {
+        self.timer = timer;
         self
     }
 
@@ -291,6 +361,21 @@ impl AgentSignatureElementBuilder {
                 "The response limit must allow at least one byte to be read.",
             ));
         }
+        for maximum in [self.maximum_fetches, self.maximum_fetches_per_second] {
+            if !(1..=MOST_FETCHES).contains(&maximum) {
+                return Err(Error::configuration(FETCHES_OUT_OF_RANGE));
+            }
+        }
+        let fixed_scheme = match self.fixed_scheme.as_deref() {
+            None => None,
+            Some(HTTP) => Some(HTTP),
+            Some(HTTPS) => Some(HTTPS),
+            Some(_) => {
+                return Err(Error::configuration(
+                    "The fixed scheme must be 'http' or 'https', in lower case, or left out.",
+                ))
+            }
+        };
         // A registry read over plain HTTP would let anyone on the network
         // path add a card naming a real agent's keys.
         if let Some(registry) = self
@@ -303,17 +388,25 @@ impl AgentSignatureElementBuilder {
                  information."
             )));
         }
-        let client = match self.http_client {
-            Some(client) => client,
-            None => default_client(self.no_client_message)?,
+        // The built-in client for the registries is another one, so their host
+        // name lookups take none of the places of those for key directories.
+        let (client, registry_client) = match self.http_client {
+            Some(client) => (Arc::clone(&client), client),
+            None => {
+                let client = default_client(self.no_client_message)?;
+                let registry_client = if self.registries.is_empty() {
+                    Arc::clone(&client)
+                } else {
+                    default_client(self.no_client_message)?
+                };
+                (client, registry_client)
+            }
         };
-        let fetcher = Arc::new(Fetcher::new(
-            client,
-            Arc::clone(&self.clock),
-            self.max_response_bytes,
-        ));
+        let fetcher = Fetcher::new(client, self.max_response_bytes);
+        let fetcher = Arc::new(fetcher.with_timer(Arc::clone(&self.timer)));
         let settings = Settings {
             clock: self.clock,
+            timer: self.timer,
             cache_size: self.cache_size,
             cache_lifetime: self.cache_lifetime,
             negative_cache_lifetime: self.negative_cache_lifetime,
@@ -324,10 +417,19 @@ impl AgentSignatureElementBuilder {
             allow_legacy_signature_agent: self.allow_legacy_signature_agent,
             allow_inline_directory: self.allow_inline_directory,
             trust_forwarded_evidence: self.trust_forwarded_evidence,
+            fixed_scheme,
             registries: self.registries,
             reachability_check_url: self.reachability_check_url,
+            fetch_limits: FetchLimits {
+                running: self.maximum_fetches,
+                per_second: self.maximum_fetches_per_second,
+            },
         };
-        Ok(AgentSignatureElement::new(settings, fetcher))
+        Ok(AgentSignatureElement::new(
+            settings,
+            fetcher,
+            registry_client,
+        ))
     }
 }
 

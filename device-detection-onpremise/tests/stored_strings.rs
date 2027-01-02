@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -36,7 +36,7 @@ use fiftyone_device_detection_onpremise::{
 };
 use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
 use fiftyone_native::PerformanceProfile;
-use fiftyone_pipeline_core::{Evidence, FlowData, Pipeline};
+use fiftyone_pipeline_core::{ElementData, Evidence, FlowData, Pipeline};
 
 /// A representative mobile Safari on iPhone User-Agent.
 const MOBILE_USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) \
@@ -105,6 +105,8 @@ fn each_value_is_given_as_the_string_the_data_file_stores() {
     // The data file stores a Boolean as the text True or False.
     assert!(*device.is_mobile().value().unwrap());
     assert_eq!(stored.value_as_string("IsMobile").value().unwrap(), "True");
+    // The derived property element asks for it this way.
+    assert_eq!(device.stored_string("IsMobile").as_deref(), Some("True"));
     assert_eq!(
         stored.value_as_string("PlatformName").value().ok(),
         device.platform_name().value().ok()

@@ -8,6 +8,24 @@ This crate is part of the [51Degrees](https://51degrees.com/?utm_source=github&u
 device detection and IP intelligence, available both on-premise from a local
 data file and from the 51Degrees cloud.
 
+## When the service cannot be reached at start-up
+
+The engine asks the service for the evidence keys it accepts when it is built.
+If that fails for a transient reason, the engine is built anyway and asks again
+on the first request. A web integration adds only the evidence the pipeline
+accepts, so the evidence of a request that arrives before the list is known
+lacks values such as the User-Agent.
+
+`build_evidence` in `fiftyone-pipeline-web` marks evidence it builds before the
+list is known, read with `Evidence::keys_known`, and gives the whole web request
+with it, read with `Evidence::http_request`. For that evidence the engine also
+sends each value the service accepts that is in the web request and not in the
+evidence, by the same rules as the evidence. The evidence itself is not changed.
+
+For all other evidence the engine sends only the evidence. That includes
+evidence built with a filter of your own, so a value your filter leaves out is
+not sent.
+
 ## Human Confidence from a sealed result
 
 Where a page runs the 51Degrees browser tests, `HumanConfidence` reaches the
@@ -58,6 +76,28 @@ if let Some(properties) = human_confidence(&data) {
 
 With no License Key, or no transaction kept for the page, the sealed result is
 not sent, and they are `Medium` and no source. Such a request is never cached.
+
+Every entry the pipeline logs about an error or a warning of any element, the
+error that processing returns, the messages the JSON builder writes, and every
+message of an error the engine returns leave out the License Key, the sealed
+result, and the transaction. In a pipeline with no Cloud Request Engine, a
+`DerivedCloudEngine` leaves the sealed result and the transaction out of those
+texts. The error in the flow data of an element of your own stays as that
+element gave it. A transaction the request came with is left out in the same
+way as the page's. With several Cloud Request Engines in a pipeline, the
+License Key of each is left out, whichever is first. The value of a `license`
+parameter in a text is left out too, whether or not it is an engine's. The data
+key that names the element in an entry or an error is written as it is. An
+element of your own can change the pipeline's texts too, with
+`FlowElement::error_log_text`.
+
+The places of the License Key are found first, and a match of another value
+that overlaps one is left out of the search.
+
+A null reason in the cloud's answer leaves out the same values, and the rest of
+the answer leaves out the License Key alone. A request that carries a sealed
+result, a transaction, a challenge, or the id of a page whose transaction the
+engine knows is neither served from the response cache nor stored in it.
 
 ### On a page
 
@@ -128,8 +168,10 @@ engine.fetch(&mut data).await;
 data.process()?;
 ```
 
-`fetch` sends the evidence the flow data holds when it is called, so evidence
-that an element placed before the engine adds while processing is not sent.
+`fetch` sends the evidence the flow data holds when it is called, and the
+values of the web request [described above](#when-the-service-cannot-be-reached-at-start-up),
+so evidence that an element placed before the engine adds while processing is
+not sent.
 
 `wasm32-unknown-unknown` has no clock in its standard library, so the engine
 reads the time for its recovery mode through `web_time::Instant` from the

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -33,7 +33,7 @@
 //! where it leaves the Property out, as
 //! [Human Confidence](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md)
 //! asks. On a request that carries a sealed result, the two Properties are
-//! those [`human_confidence`](crate::human_confidence) gives.
+//! those [`human_confidence`](fn@crate::human_confidence) gives.
 
 use std::any::Any;
 use std::sync::{Arc, OnceLock};
@@ -52,6 +52,7 @@ use fiftyone_pipeline_engines::{
 };
 
 use crate::aspect::{aspect_response, aspect_values, AspectResponse, AspectValue};
+use crate::engine::sealed_error_log_text;
 use crate::human_confidence::{has_request_engine, human_confidence, SealedHumanConfidence};
 use crate::CloudRequestEngine;
 
@@ -240,7 +241,7 @@ struct Metadata {
 /// It reads the response of the [`CloudRequestEngine`] before it in the
 /// Pipeline, as each cloud aspect engine does. On a request that carries a
 /// sealed result, HumanConfidence and HumanConfidenceSource are those
-/// [`human_confidence`](crate::human_confidence) gives, so a read never
+/// [`human_confidence`](fn@crate::human_confidence) gives, so a read never
 /// fails for them and adds no error.
 ///
 /// ```
@@ -303,7 +304,9 @@ impl DerivedCloudEngine {
     }
 
     /// Read the `derived` product's metadata from the request engine, once
-    /// its discovery has completed. Makes no cloud request.
+    /// its discovery has completed. Makes no cloud request. Where a Resource
+    /// Key includes no such product, the call that finds that logs a warning,
+    /// so the missing product is logged once for the life of the engine.
     fn ensure_metadata(&self) {
         if self.metadata.get().is_some() {
             return;
@@ -349,11 +352,19 @@ impl DerivedCloudEngine {
                 aspect_properties.clone(),
             ))
         });
-        let _ = self.metadata.set(Metadata {
+        let product_missing = product.is_none() && missing.is_some();
+        let metadata = Metadata {
             properties,
             aspect_properties,
             missing,
-        });
+        };
+        if self.metadata.set(metadata).is_ok() && product_missing {
+            log::warn!(
+                "Aspect properties could not be loaded for {ENGINE_NAME} - \
+                 '{DERIVED_ELEMENT_DATA_KEY}'. The resource key does not include access to any \
+                 properties under '{DERIVED_ELEMENT_DATA_KEY}'."
+            );
+        }
     }
 
     /// The derived data for a request: the response's `derived` member, and
@@ -456,7 +467,7 @@ fn is_property_value(name: &str, value: &Value) -> bool {
 }
 
 /// A Value of the response as a [`PropertyValue`], or `None` for an object.
-fn property_value(value: &Value) -> Option<PropertyValue> {
+pub(crate) fn property_value(value: &Value) -> Option<PropertyValue> {
     match value {
         Value::Bool(value) => Some(PropertyValue::Bool(*value)),
         Value::Number(number) => number
@@ -504,6 +515,17 @@ impl FlowElement for DerivedCloudEngine {
     fn properties_loaded(&self) -> bool {
         self.ensure_metadata();
         self.has_loaded_properties()
+    }
+
+    /// The text without any sealed result or transaction in the evidence,
+    /// where the pipeline has no cloud request engine. One that is there
+    /// gives the text itself, finding the License Key first.
+    fn error_log_text(&self, text: String, data: &FlowData) -> String {
+        if has_request_engine(data) {
+            text
+        } else {
+            sealed_error_log_text(&text, data)
+        }
     }
 }
 

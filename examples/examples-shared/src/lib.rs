@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -70,6 +70,8 @@
 //! - [`PerformanceResults`] and [`json_output_path`]. The results model the
 //!   performance examples emit for the nightly performance graphs, and the
 //!   `--json-output` argument they take the path from.
+//! - [`resident_memory_bytes`] and [`format_memory`]. The memory the running
+//!   example holds, which the performance examples can report.
 //! - [`example_http_port`]. The port a web example listens on, the first
 //!   that `_51DEGREES_EXAMPLE_HTTP_PORTS` gives.
 //! - A set of sample evidence values (see the [`evidence`] module) covering the
@@ -88,6 +90,7 @@ mod enterprise;
 mod find_file;
 mod find_out_more;
 mod keys;
+mod memory;
 mod performance_results;
 mod ports;
 mod properties;
@@ -116,6 +119,7 @@ pub use keys::{
     resource_key_from_env, LICENSE_KEY_ENV_VAR, LIVE_TEST_BASIC_RESOURCE_KEY_ENV_VAR,
     LIVE_TEST_RESOURCE_KEY_ENV_VAR, RESOURCE_KEY_ENV_VAR,
 };
+pub use memory::{format_memory, resident_memory_bytes};
 pub use performance_results::{json_output_path, PerformanceResults, JSON_OUTPUT_FLAG};
 pub use ports::{example_http_port, EXAMPLE_HTTP_PORTS_ENV_VAR};
 pub use properties::{get_property_as_string, property_value_to_string, NO_VALUE_MARKER};

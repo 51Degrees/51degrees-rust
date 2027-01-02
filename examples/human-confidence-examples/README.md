@@ -45,11 +45,16 @@ The page shows three rows, one for each step.
    value wasn't redeemed, `HumanConfidence` is `Medium` and
    `HumanConfidenceSource` has no value, with a message that says why. A
    page id the server didn't give, or one already used, is not
-   redeemed. The example never redeems a sealed value itself.
+   redeemed. The example never redeems a sealed value itself. The server
+   writes the two Properties to its log and answers the page with no body,
+   so the page never holds the level. Anything done with the level, such
+   as a decision or an analytics value, is done on the server.
 
 At startup the server checks the cloud's `accessibleproperties` for the
-Resource Key. If the key doesn't include `HumanConfidence`, the console and
-the page say so and link to
+Resource Key. If the key doesn't include `HumanConfidence`, the server reads
+the property once through a Pipeline, and the console and the page show the
+package's message that says why it has no value. They also say the key doesn't
+include it and link to
 [contact us](https://51degrees.com/contact-us?utm_source=code&utm_medium=example&utm_campaign=51degrees-rust&utm_content=examples-human-confidence-examples-readme.md&utm_term=human-confidence).
 
 ## On your own page
@@ -153,11 +158,14 @@ tests don't check it.
 ## What you should see
 
 1. The first row shows the source the cloud gave, if any, and `sealed value`
-   in place of a level.
+   in place of a level. Where the cloud gives no value, the row shows the
+   cloud's reason, and where it leaves the property out, the package's
+   message.
 2. After a few seconds, the second row shows `Active`, or `Passive` where
    the tests couldn't run, and a sealed value.
-3. The third row shows the source the cloud gave, `Passive` or `Active`,
-   and the level the server read, or, where the sealed value wasn't
+3. The third row says the sealed value was read on the server. The
+   server's console shows the source the cloud gave, `Passive` or
+   `Active`, and the level it read, or, where the sealed value wasn't
    redeemed, `Medium` and the message that says why.
 
 If the second row shows `Passive`, the browser tests didn't run. The cloud
@@ -168,7 +176,10 @@ them. The sealed value is sent to the server and read all the same.
 
 Every call to the cloud is one use against the subscription behind the
 keys. A page load makes several, the server's passive call, the client
-script's calls, and the call that redeems the sealed value.
+script's calls, and the call that redeems the sealed value. With a Resource
+Key that doesn't include `HumanConfidence`, the server also asks for the
+property when it starts, after the Cloud Request Engine's two requests for
+what the key allows.
 
 ## Find out more
 

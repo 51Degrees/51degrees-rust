@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -641,6 +641,122 @@ fn nothing_is_made_before_the_store_opens_and_only_the_secret_until_a_write() {
     assert!(names.contains(&SECRET.to_owned()));
 }
 
+/// The bytes of a file as the specification's table lays them out, for the
+/// key `1`, with an expiry and a drop time. Each time is in nanoseconds.
+fn laid_out(times: [u64; 5], value_version: u16, value: &[u8]) -> Vec<u8> {
+    let [written, renewed, expires, drop_at, published] = times;
+    let mut bytes = b"51DF".to_vec();
+    bytes.push(1); // File format version.
+    bytes.extend_from_slice(&[1, 0, 0, 0]); // Length of the key.
+    bytes.extend_from_slice(b"1");
+    bytes.push(1); // Entry format version.
+    bytes.push(0b11); // An expiry and a drop time follow.
+    for time in [written, renewed, expires, drop_at, published] {
+        bytes.extend_from_slice(&time.to_le_bytes());
+    }
+    bytes.extend_from_slice(&value_version.to_le_bytes());
+    bytes.extend_from_slice(value);
+    bytes
+}
+
+#[test]
+fn a_file_matches_the_specified_layout_byte_for_byte_and_reads_back_from_it() {
+    const SECOND: u64 = 1_000_000_000;
+    const VALUE_VERSION: u16 = 0x0102;
+    let folder = Folder::new("layout");
+    let clock = TestClock::new();
+    let disk = open(&folder, &clock);
+    let published = UNIX_EPOCH + secs(500_000);
+    let store = EncodedStore::builder(Arc::clone(&disk), Versioned(VALUE_VERSION))
+        .published(move || published)
+        .clock(clock.shared())
+        .build();
+    // The test clock starts a million seconds after the epoch.
+    let entry = Entry {
+        value: "value".to_owned(),
+        written: clock.now() - secs(20),
+        expires: Some(clock.now() + secs(30)),
+        renewed: clock.now() - secs(10),
+    };
+    block_on(store.put(&1u32, &entry, Some(secs(60))));
+
+    let path = file_of(folder.path(), "1");
+    let times = [999_980, 999_990, 1_000_030, 1_000_060, 500_000].map(|at| at * SECOND);
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        laid_out(times, VALUE_VERSION, b"value")
+    );
+
+    // A file built from the layout, with other times and another value.
+    let times = [999_900, 999_950, 1_000_100, 1_000_200, 500_000].map(|at| at * SECOND);
+    fs::write(&path, laid_out(times, VALUE_VERSION, b"another")).unwrap();
+    let Lookup::Hit(read) = block_on(Store::<u32, String>::get(&store, &1)) else {
+        panic!("the file reads back");
+    };
+    assert_eq!(read.value, "another");
+    assert_eq!(read.written, UNIX_EPOCH + secs(999_900));
+    assert_eq!(read.renewed, UNIX_EPOCH + secs(999_950));
+    assert_eq!(read.expires, Some(UNIX_EPOCH + secs(1_000_100)));
+    clock.advance_secs(200);
+    assert!(matches!(
+        block_on(Store::<u32, String>::get(&store, &1)),
+        Lookup::Miss
+    ));
+}
+
+#[test]
+fn an_idle_entry_answers_as_absent_before_it_is_cleared() {
+    let folder = Folder::new("idle-read");
+    let clock = TestClock::new();
+    let disk = FileStore::builder(folder.path())
+        .time_to_idle(secs(60 * 60))
+        .clock(clock.shared())
+        .open_with_no_child()
+        .expect("opens");
+    put(&disk, &clock, "idle", b"a", None);
+    clock.advance_secs(1);
+    put(&disk, &clock, "used", b"b", None);
+
+    clock.advance_secs(60 * 60 - 1);
+    assert_eq!(value(&disk, "idle"), None);
+    // The read removed its file.
+    assert_eq!(disk.file_count(), 1);
+    assert_eq!(value(&disk, "used"), Some(b"b".to_vec()));
+}
+
+#[test]
+fn expired_and_idle_files_are_removed_when_the_store_opens() {
+    let folder = Folder::new("expired-open");
+    let clock = TestClock::new();
+    let open = || {
+        FileStore::builder(folder.path())
+            .time_to_idle(secs(60 * 60))
+            .clock(clock.shared())
+            .open_with_no_child()
+            .expect("opens")
+    };
+    let (idle, expired, kept) = {
+        let disk = open();
+        put(&disk, &clock, "idle", b"a", None);
+        clock.advance_secs(30 * 60);
+        put(&disk, &clock, "expired", b"b", Some(secs(60)));
+        put(&disk, &clock, "kept", b"c", None);
+        (
+            file_of(folder.path(), "idle"),
+            file_of(folder.path(), "expired"),
+            file_of(folder.path(), "kept"),
+        )
+    };
+
+    clock.advance_secs(30 * 60);
+    let disk = open();
+    assert!(!idle.exists());
+    assert!(!expired.exists());
+    assert!(kept.exists());
+    assert_eq!(disk.file_count(), 1);
+    assert_eq!(disk.held_bytes(), fs::metadata(&kept).unwrap().len());
+}
+
 #[test]
 fn every_file_sits_at_the_two_level_path_its_name_gives() {
     let folder = Folder::new("nested");
@@ -938,9 +1054,13 @@ fn temporary_files_left_behind_are_cleared_when_the_store_opens() {
     let recent_secret = folder.path().join(format!("{SECRET}.{now}-1-1.tmp"));
     // Not a name the store gives.
     let other = leaf.join("notes.tmp");
-    for path in [&crashed, &crashed_secret, &recent, &recent_secret, &other] {
+    for path in [&crashed, &recent, &other] {
         fs::write(path, b"part of a file").unwrap();
     }
+    // What the store writes in the root to check its permissions, whole and
+    // in part.
+    fs::write(&crashed_secret, b"probe").unwrap();
+    fs::write(&recent_secret, b"pro").unwrap();
 
     let disk = open(&folder, &clock);
     assert!(!crashed.exists());

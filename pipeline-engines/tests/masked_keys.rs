@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -27,7 +27,7 @@
 //! for the whole process.
 #![cfg(feature = "data-update")]
 
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -120,13 +120,14 @@ fn a_failed_update_from_a_url_carrying_a_licence_key_shows_only_its_masked_form(
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Trace);
 
-    // Nothing listens on a port once its listener is dropped.
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let url = format!(
         "http://{}/datafile?LicenseKeys={KEY}&Download=True",
-        listener.local_addr().unwrap()
+        client_end.local_addr().unwrap()
     );
-    drop(listener);
     let data_file = Arc::new(AspectEngineDataFile::new(
         DataFileConfiguration::memory_builder()
             .data_update_url(url)

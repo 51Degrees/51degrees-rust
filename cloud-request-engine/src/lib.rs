@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -40,21 +40,36 @@
 //!
 //! On [`fiftyone_pipeline_core::FlowElement::process`] the engine:
 //!
-//! 1. Takes every evidence value, whether or not the server lists its key as
+//! 1. Takes the evidence, whether or not the server lists its key as
 //!    accepted, apart from the reserved names `resource`, `license`, `licence`
-//!    and `values` and the web request key `server.http-request`, and strips
+//!    and `values`, the web request key `server.http-request`, and the keys the
+//!    [specification](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing)
+//!    lists as left out of the request. Those include the `Cookie`,
+//!    `Authorization`, `Proxy-Authorization`, and `Request-Method` headers, a
+//!    cookie whose name does not start `51D_`, `request-path` and
+//!    `request-query`, the keys in
+//!    [`fiftyone_pipeline_core::constants::EVIDENCE_NEVER_PASSED_ON`],
+//!    and, unless an element in the pipeline accepts the key, `id.email`,
+//!    `id.salt` and a query value whose name does not start `51D_`. Where the
+//!    service does not list them, `server.request-scheme` and the `Forwarded`,
+//!    `X-Origin-Proto`, and `X-Forwarded-Proto` headers are left out too. The
+//!    `Referer` header is sent as the address of a page alone, as
+//!    [`fiftyone_pipeline_core::passed_on_value`] gives it. It strips
 //!    each key's prefix following the evidence precedence rules, so
 //!    `query.user-agent` becomes `user-agent` and a query value beats a header
 //!    value of the same name in any letter case. Each name is sent as the
 //!    winning key spells it. The accepted evidence, resolved at build time
 //!    (see [discovery](#discovery)), is what the engine advertises to the
-//!    pipeline and what a stored response is found by. It also takes every
+//!    pipeline. It holds the keys of the service's list that a request can
+//!    carry. It also takes every
 //!    query or cookie value whose name starts with `51D_`, because a page's
 //!    scripts, such as the browser tests, send their answers under a name
 //!    that changes with each script and that the service cannot list. A web
 //!    integration adds only the evidence its pipeline accepts, so without
 //!    this the answers a server passes on from its JSON endpoint would never
-//!    reach the service.
+//!    reach the service. For evidence built before the accepted keys are
+//!    known, the engine also takes the accepted values that only the web
+//!    request holds (see [discovery](#discovery)).
 //! 2. POSTs the result as url-encoded form data (with the credential, and the
 //!    asked-for property list when there is one) to the `json` endpoint.
 //! 3. Stores the raw JSON response body in its [`CloudRequestData`] under the
@@ -124,6 +139,15 @@
 //! the missing discovery and fails until it succeeds, so a cloud outage at
 //! start-up cannot stop the application starting.
 //!
+//! A web integration adds only the evidence the pipeline accepts, so evidence
+//! built before the keys are known lacks values such as the User-Agent. The
+//! integration marks that evidence
+//! ([`fiftyone_pipeline_core::Evidence::keys_known`]), and for it the engine
+//! also sends each accepted value that is in the web request the evidence
+//! carries ([`fiftyone_pipeline_core::Evidence::http_request`]) and not in the
+//! evidence itself. It leaves the evidence unchanged. For all other evidence,
+//! such as that built with a filter of your own, it sends only the evidence.
+//!
 //! The accessible-properties request carries the resource key and, when one is
 //! set, the license key, because the cloud adds the products the license grants
 //! to those of the resource key. An engine holding a license key and no resource
@@ -192,8 +216,15 @@
 //! the sealed result is not sent and the Properties are `Medium` and no
 //! source. Every read gives the same Properties and makes no request, such
 //! a request is neither stored in nor served from the response cache, and
-//! the sealed result, the transaction and the License Key are never logged
-//! and are masked in every error message and warning.
+//! the sealed result, the transaction, and the License Key are left out of
+//! every error message and warning of the engine, and out of every entry the
+//! pipeline logs about an error or a warning of any element, the error that
+//! processing returns, and the messages the JSON builder writes. A match of the
+//! sealed result or the transaction that overlaps the License Key, or a run
+//! of 12 or more `*`, isn't left out, and the License Key or the run is. With
+//! several engines in a pipeline, the License Keys of all of them are found
+//! first, with the value of any `license` parameter in the text. The data key
+//! that names the element in an entry or an error is written as it is.
 //!
 //! On a page, naming `HumanConfidence` makes the client script run the
 //! 51Degrees browser tests and send their answers with one more request, so
@@ -226,6 +257,16 @@
 //! [`DerivedCloudEngineBuilder::cloud_request_engine`], nothing is redeemed:
 //! a request that carries a sealed result gives `Medium` and no source, and
 //! any other request gives both Properties no value with the reason.
+//!
+//! ## The browser tests as Element Data
+//!
+//! Add a [`BrowserDerivedCloudEngine`] after the engine to get the
+//! `browserderived` member of the response as [`BrowserDerivedData`], under
+//! [`BROWSER_DERIVED_DATA_KEY`]. The browser tests are the Properties in it
+//! that have the JavaScript type in the accessible Properties metadata.
+//! Each test is held as a JavaScript value. In a web Pipeline the JSON
+//! Builder lists the tests, and the package's own client script runs them
+//! and sends the answers with its next request.
 //!
 //! ## Testing
 //!
@@ -290,6 +331,7 @@
 #![warn(missing_docs)]
 
 pub mod aspect;
+mod browser_derived;
 #[cfg(all(feature = "cloudflare", target_arch = "wasm32", target_os = "unknown"))]
 pub mod cloudflare;
 pub mod configuration;
@@ -299,12 +341,17 @@ mod derived;
 mod engine;
 mod http;
 mod human_confidence;
+mod json;
 mod properties;
 mod recovery;
 mod response;
 mod state;
 mod transaction;
 
+pub use browser_derived::{
+    BrowserDerivedCloudEngine, BrowserDerivedCloudEngineBuilder, BrowserDerivedData,
+    BROWSER_DERIVED_DATA_KEY, BROWSER_DERIVED_ELEMENT_DATA_KEY,
+};
 pub use constants::{
     CLOUD_ENDPOINT_VARIABLE, CLOUD_URI_DEFAULT, ELEMENT_DATA_KEY, EVIDENCE_KEYS_FILENAME,
     FAILURES_TO_ENTER_RECOVERY_DEFAULT, FAILURES_WINDOW_SECONDS_DEFAULT, JSON_RESPONSE_KEY,

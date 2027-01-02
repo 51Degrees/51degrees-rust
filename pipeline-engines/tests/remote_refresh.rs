@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -25,9 +25,8 @@
 //! These exercise the remote-poll path (download, MD5 verify, gzip decompress,
 //! write to disk and refresh the engine) without reaching the real 51Degrees
 //! distributor, by spinning up a [`tiny_http`] server that serves a known
-//! payload. A data file on disk has automatic updates on, because a
-//! programmatic check polls its URL only then. The first scheduled poll is
-//! an interval away, after each test ends.
+//! payload. The first scheduled poll is an interval away, after each test
+//! ends.
 //!
 //! Gated on the `data-update` feature, which compiles the service this test
 //! drives. Without it the service (and its reqwest/notify dependencies) is not
@@ -35,7 +34,7 @@
 #![cfg(feature = "data-update")]
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -209,7 +208,6 @@ fn remote_update_downloads_verifies_decompresses_and_refreshes() {
         .unwrap();
 
     // Programmatic trigger.
-    let before = Utc::now();
     let status = service.check_for_update(&engine_dyn, None).unwrap();
     assert_eq!(status, AutoUpdateStatus::Success);
 
@@ -217,12 +215,8 @@ fn remote_update_downloads_verifies_decompresses_and_refreshes() {
     assert!(refresh_count.load(Ordering::SeqCst) >= 1);
     assert_eq!(std::fs::read(&path).unwrap(), new_contents);
     assert_eq!(*disk.lock().unwrap(), new_contents);
-    // The engine records no publish date, so the time of the update is kept.
-    let published = data_file.data_published().expect("a publish date");
-    assert!(
-        before <= published && published <= Utc::now(),
-        "{published}"
-    );
+    // The engine records no publish date, so none is known.
+    assert_eq!(data_file.data_published(), None);
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -281,24 +275,17 @@ fn start_not_modified_server() -> (String, std::thread::JoinHandle<Option<String
     (url, handle)
 }
 
-/// `If-Modified-Since` carries the publish date the data holds, or the data
-/// file's modified time when the data holds none, as the specification
-/// allows. A memory data source with no publish date sends no date.
+/// `If-Modified-Since` carries the publish date of the data the engine has,
+/// and isn't sent when that date isn't known.
 #[test]
-fn if_modified_since_is_the_publish_date_or_the_file_modified_time() {
+fn if_modified_since_is_the_publish_date_or_is_not_sent() {
     let dir = std::env::temp_dir().join(format!("fiftyone-dut-ims-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("device.dat");
     std::fs::write(&path, b"current data").unwrap();
-    let modified = DateTime::<Utc>::from(std::fs::metadata(&path).unwrap().modified().unwrap());
     let published = Utc.with_ymd_and_hms(2001, 2, 3, 0, 0, 0).unwrap();
     let cases = [
-        (
-            "a file with no publish date",
-            Some(&path),
-            None,
-            Some(modified),
-        ),
+        ("a file with no publish date", Some(&path), None, None),
         (
             "a file with a publish date",
             Some(&path),
@@ -409,14 +396,23 @@ fn engine_polling(url: &str, dir: &std::path::Path) -> Arc<dyn OnPremiseAspectEn
     Arc::new(TestEngine::new(Arc::new(AspectEngineDataFile::new(config))))
 }
 
-/// A poll that cannot connect fails with a message that names the configured
+/// The URL a message names for a request [`engine_polling`] makes to `url`.
+fn shown_request(url: &str) -> String {
+    format!("{url}?LicenseKeys=********************LOGS&Download=True")
+}
+
+/// A poll that cannot connect fails with a message that names the request's
 /// URL and the cause, and not the licence key the request carried.
 #[test]
 fn a_failed_connection_keeps_the_licence_key_out_of_the_error() {
-    // Nothing listens on a port once its listener is dropped.
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/api/v2/download", listener.local_addr().unwrap());
-    drop(listener);
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let url = format!(
+        "http://{}/api/v2/download",
+        client_end.local_addr().unwrap()
+    );
     let dir = std::env::temp_dir().join(format!("fiftyone-dut-key-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let engine = engine_polling(&url, &dir);
@@ -427,7 +423,7 @@ fn a_failed_connection_keeps_the_licence_key_out_of_the_error() {
     let message = error.to_string();
     assert_eq!(error.status, AutoUpdateStatus::HttpsError, "{message}");
     assert!(!message.contains(LICENCE_KEY), "{message}");
-    assert!(message.contains(&url), "{message}");
+    assert!(message.contains(&shown_request(&url)), "{message}");
     assert!(message.contains("error sending request: "), "{message}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -462,7 +458,7 @@ fn assert_access_error(error: &fiftyone_pipeline_engines::DataUpdateError, url: 
 }
 
 /// A download whose body ends early fails with a message that names the
-/// configured URL, and not the licence key the request carried.
+/// request's URL, and not the licence key the request carried.
 #[test]
 fn a_failed_download_keeps_the_licence_key_out_of_the_error() {
     let (url, server) = serve_cut_short();
@@ -475,7 +471,7 @@ fn a_failed_download_keeps_the_licence_key_out_of_the_error() {
         .expect_err("the body ends early");
     server.join().unwrap();
     let message = error.to_string();
-    assert_access_error(&error, &url);
+    assert_access_error(&error, &shown_request(&url));
     assert!(!message.contains(LICENCE_KEY), "{message}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -635,11 +631,14 @@ fn a_failed_update_leaves_no_temporary_file() {
 /// waiting for the rest of the data file, and leaves no temporary file.
 #[test]
 fn dropping_the_service_stops_a_download_in_progress() {
-    // A server that sends one byte every tenth of a second, so the whole of
-    // its body takes 30 seconds.
+    // A server that sends one byte every tenth of a second, until all of its
+    // body is sent or the connection is closed.
     const BODY_BYTES: usize = 300;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/datafile", listener.local_addr().unwrap());
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&sent);
+    let (began, downloading) = std::sync::mpsc::channel();
     // Not joined, so the test cannot wait on a server the scheduler never
     // reached. It ends when its next write finds the connection closed.
     std::thread::spawn(move || {
@@ -654,6 +653,8 @@ fn dropping_the_service_stops_a_download_in_progress() {
             if stream.write_all(b"5").and_then(|_| stream.flush()).is_err() {
                 return;
             }
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = began.send(());
         }
     });
 
@@ -675,19 +676,22 @@ fn dropping_the_service_stops_a_download_in_progress() {
     let engine: Arc<dyn OnPremiseAspectEngine> = Arc::new(TestEngine::new(Arc::clone(&data_file)));
     let service = DataUpdateService::new();
     service.register(Arc::clone(&engine), data_file).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    // The first byte is sent, so the download is in progress.
+    downloading
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the server sent nothing");
 
-    let dropping = std::time::Instant::now();
+    let before = sent.load(Ordering::SeqCst);
     drop(service);
-    let waited = dropping.elapsed();
+    let more = sent.load(Ordering::SeqCst) - before;
 
     let left: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        waited < std::time::Duration::from_secs(5),
-        "dropping the service waited {waited:?} for the download"
+        more < 50,
+        "the server sent {more} more bytes while the service was dropped"
     );
     assert_eq!(left, ["device.dat"]);
     assert_eq!(std::fs::read(&path).unwrap(), b"version 1");

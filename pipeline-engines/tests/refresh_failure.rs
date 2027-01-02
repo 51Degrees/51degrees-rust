@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -34,7 +34,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,10 @@ const PANIC: &str = "a callback that panics";
 /// What a refresh of [`FailingEngine`] that panics says.
 const REFRESH_PANIC: &str = "a refresh that panics";
 
+/// What a read of a file's published date by [`FailingEngine`] that panics
+/// says.
+const DATE_PANIC: &str = "a date that panics";
+
 /// The start of the record logged for a refresh from memory that failed.
 const APPLYING: &str = "ERROR Error during check for data update. An error occurred when \
                         applying a data update to engine 'FailingEngine'.";
@@ -88,8 +92,8 @@ const OLDER: Duration = Duration::from_secs(60);
 /// How much newer than it was a file is made to be.
 const NEWER: Duration = Duration::from_secs(60);
 
-/// The start of the record logged for a callback that panicked, which names
-/// the engine by its type as the errors table does.
+/// The start of the record logged for a callback, or a check, that panicked,
+/// which names the engine by its type as the errors table does.
 const PANIC_RECORD: &str =
     "ERROR An unhandled error occurred while checking for automatic updates for engine \
      'FailingEngine'.";
@@ -132,6 +136,8 @@ struct FailingEngine {
     panics: Mutex<usize>,
     failures: Mutex<usize>,
     refreshes: AtomicUsize,
+    /// Whether the next read of a file's published date panics.
+    date_panics: AtomicBool,
 }
 
 impl FailingEngine {
@@ -200,6 +206,16 @@ impl OnPremiseAspectEngine for FailingEngine {
     fn refresh_from_memory(&self, _identifier: Option<&str>, _data: &[u8]) -> Result<()> {
         self.attempt()
     }
+    fn published_from_file(
+        &self,
+        _identifier: Option<&str>,
+        _path: &Path,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        if self.date_panics.swap(false, Ordering::SeqCst) {
+            panic!("{DATE_PANIC}");
+        }
+        None
+    }
 }
 
 /// A [`FailingEngine`] for `configuration` whose first `failures` refreshes
@@ -225,6 +241,7 @@ fn panicking(
         panics: Mutex::new(panics),
         failures: Mutex::new(failures),
         refreshes: AtomicUsize::new(0),
+        date_panics: AtomicBool::new(false),
     });
     let shared: Arc<dyn OnPremiseAspectEngine> = engine.clone();
     (engine, shared)
@@ -554,8 +571,8 @@ fn the_update_on_start_up() {
             // not about the hash, so the check that warns is off.
             .verify_md5(false)
             .update_on_startup(true)
-            // On, so the programmatic check polls the URL. The first
-            // scheduled poll is an interval away, after the test ends.
+            // The first scheduled poll is an interval away, after the test
+            // ends.
             .automatic_updates_enabled(true)
             .decompress_content(false)
             .build(),
@@ -744,35 +761,51 @@ fn a_watched_file_that_is_not_newer(dir: &Path) {
         .unwrap();
     std::thread::sleep(WATCHER_START);
 
-    std::fs::write(&path, b"version 2").unwrap();
+    // Each copy is written beside the file and renamed over it, so every
+    // event sees the whole copy with the modified time it is given.
+    let first = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let applied = first + NEWER;
+    let put_in_place = |version: &[u8], modified| {
+        let copy = dir.join("not-newer.tmp");
+        std::fs::write(&copy, version).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&copy)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        std::fs::rename(&copy, &path).unwrap();
+    };
+    put_in_place(b"version 2", applied);
     wait_for(&reports, |statuses| {
         statuses.contains(&AutoUpdateStatus::Success)
     });
-    let applied = std::fs::metadata(&path).unwrap().modified().unwrap();
-    std::thread::sleep(WATCHER_START);
-    let before = statuses(&reports).len();
+    let applied_at = statuses(&reports)
+        .iter()
+        .position(|status| *status == AutoUpdateStatus::Success)
+        .expect("the newer copy was not applied");
 
-    // The older copy is written beside the file and renamed over it, so no
-    // event can see a newer modified time.
-    let older = dir.join("not-newer.tmp");
-    std::fs::write(&older, b"version 0").unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&older)
-        .unwrap()
-        .set_modified(applied - OLDER)
-        .unwrap();
-    std::fs::rename(&older, &path).unwrap();
-    wait_for(&reports, |statuses| statuses.len() > before);
+    put_in_place(b"version 0", applied - OLDER);
+    wait_for(&reports, |statuses| {
+        statuses[applied_at..].contains(&AutoUpdateStatus::NotNeeded)
+    });
     drop(service);
 
-    let statuses = statuses(&reports);
+    // Any further event for the newer copy is in progress while that copy is
+    // in place. Every event that finds the older one needs no update.
+    let statuses = statuses(&reports).split_off(applied_at + 1);
+    let older = statuses
+        .iter()
+        .position(|status| *status == AutoUpdateStatus::NotNeeded)
+        .unwrap_or_else(|| panic!("the change to an older file was not reported: {statuses:?}"));
     assert!(
-        statuses.len() > before,
-        "the change to an older file was not reported: {statuses:?}"
+        statuses[..older]
+            .iter()
+            .all(|status| *status == AutoUpdateStatus::InProgress),
+        "{statuses:?}"
     );
     assert!(
-        statuses[before..]
+        statuses[older..]
             .iter()
             .all(|status| *status == AutoUpdateStatus::NotNeeded),
         "{statuses:?}"
@@ -862,6 +895,53 @@ fn a_refresh_that_panics_after_a_change(dir: &Path) {
     assert_panic_logged("a watched file", APPLYING_AFTER_TRIES);
 }
 
+/// A check of a watched file that panics outside its refresh is logged and
+/// reported, and a file written after it is applied.
+fn a_check_of_a_watched_file_that_panics(dir: &Path) {
+    let path = dir.join("date.dat");
+    std::fs::write(&path, b"version 1").unwrap();
+    let (engine, shared) = panicking(DataFileConfiguration::builder(&path).build(), 0, 0);
+    let service = DataUpdateService::new();
+    let reports = reports(&service, &data_file(&shared));
+    service
+        .register(Arc::clone(&shared), data_file(&shared))
+        .unwrap();
+    assert_eq!(take(), Vec::<String>::new(), "before the change");
+    engine.date_panics.store(true, Ordering::SeqCst);
+    std::thread::sleep(WATCHER_START);
+    std::fs::write(&path, b"version 2").unwrap();
+    wait_for(&reports, |statuses| {
+        statuses.contains(&AutoUpdateStatus::UnknownError)
+    });
+    std::thread::sleep(NEXT_WRITE);
+    let before = statuses(&reports).len();
+    std::fs::write(&path, b"version 3").unwrap();
+    wait_for(&reports, |statuses| {
+        statuses[before..].contains(&AutoUpdateStatus::Success)
+    });
+    drop(service);
+    let after = statuses(&reports).split_off(before);
+    assert!(
+        after.contains(&AutoUpdateStatus::Success),
+        "the later file: {after:?}"
+    );
+    let statuses: Vec<AutoUpdateStatus> = statuses(&reports)
+        .into_iter()
+        .filter(|status| !refreshed_nothing(*status))
+        .collect();
+    assert_eq!(
+        statuses.first(),
+        Some(&AutoUpdateStatus::UnknownError),
+        "{statuses:?}"
+    );
+    let logged = take();
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(
+        logged[0].starts_with(&format!("{PANIC_RECORD} Error detail: {DATE_PANIC}")),
+        "{logged:?}"
+    );
+}
+
 /// What a callback was told, as whether a check started or ended and
 /// whether it named the data file expected.
 type Told = Arc<Mutex<Vec<(&'static str, bool)>>>;
@@ -945,6 +1025,7 @@ fn a_refresh_that_fails_is_logged_and_reported_as_a_failure() {
     a_watched_file_that_is_not_newer(&dir);
     a_refresh_that_panics_in_a_poll();
     a_refresh_that_panics_after_a_change(&dir);
+    a_check_of_a_watched_file_that_panics(&dir);
     a_check_is_told_when_it_starts(&dir);
     a_callback_that_panics_on_a_programmatic_check(&dir);
 

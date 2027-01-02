@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -37,10 +37,9 @@
 //!
 //! # Start-up scan
 //!
-//! Scanning the pipeline metadata for `SetHeader*` properties is done once for
-//! each pipeline and kept, because a pipeline's property set is fixed for its
-//! lifetime. One element can be in several pipelines, so each keeps its own
-//! list, as the
+//! Scanning the pipeline metadata for `SetHeader*` properties is done for each
+//! pipeline until every element has its properties, and then kept. One element
+//! can be in several pipelines, so each keeps its own list, as the
 //! [multi-pipeline elements specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/advanced-features/multi-pipeline-elements.md)
 //! requires. On each request the element reads the kept list without taking a
 //! lock, and reads the relevant element-data values.
@@ -140,7 +139,7 @@ struct PipelineProperties {
     /// Weak, so the entry does not keep the pipeline alive, and so the
     /// pipeline's address is not reused while the entry exists.
     pipeline: Weak<Pipeline>,
-    /// The first non-empty scan of the pipeline.
+    /// The first non-empty scan made with every element's properties loaded.
     properties: OnceLock<Box<[SetHeaderProperty]>>,
 }
 
@@ -156,14 +155,20 @@ impl PipelineProperties {
         std::ptr::eq(self.pipeline.as_ptr(), Arc::as_ptr(pipeline))
     }
 
-    /// The kept scan, or a new one, kept if it is not empty. An empty scan is
-    /// retried on the next request.
+    /// The kept scan, or a new one, kept if it is not empty and every element
+    /// had its properties before it. Otherwise the next request scans again.
     fn properties(&self, data: &FlowData) -> Cow<'_, [SetHeaderProperty]> {
         if let Some(properties) = self.properties.get() {
             return Cow::Borrowed(properties);
         }
+        // Asked before the scan, which then reads the lists this is about.
+        let loaded = data
+            .pipeline()
+            .flow_elements()
+            .iter()
+            .all(|element| element.properties_loaded());
         let scanned = SetHeadersElement::scan(data);
-        if scanned.is_empty() {
+        if scanned.is_empty() || !loaded {
             return Cow::Owned(scanned);
         }
         Cow::Borrowed(self.properties.get_or_init(|| scanned.into()))
@@ -174,11 +179,10 @@ impl PipelineProperties {
 ///
 /// The element uses no evidence and takes no configuration. It scans the
 /// pipeline's element properties for the `SetHeader` naming convention and
-/// keeps the first non-empty result for each pipeline. Keeping only a non-empty
-/// scan matters for cloud engines, which discover their property metadata
-/// lazily on their first process, so a request that reaches this element before
-/// that discovery has completed does not freeze an empty set for the life of
-/// the pipeline.
+/// keeps the first non-empty result for each pipeline once every element says
+/// its properties are loaded (see [`FlowElement::properties_loaded`]). Cloud
+/// engines discover their property metadata lazily on their first process, and
+/// until then each request scans the pipeline again.
 pub struct SetHeadersElement {
     filter: EvidenceKeyFilterWhitelist,
     properties: Vec<PropertyMetaData>,

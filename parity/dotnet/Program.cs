@@ -188,12 +188,12 @@ namespace FiftyOne.Parity
                 .Build();
             var pipeline = new PipelineBuilder(loggerFactory)
                 .AddFlowElement(new SequenceElementBuilder(loggerFactory).Build())
-                .AddFlowElement(shareUsage)
-                .AddFlowElement(customShareUsage)
                 .AddFlowElement(device)
                 .AddFlowElement(ip)
                 .AddFlowElement(json)
                 .AddFlowElement(javascript)
+                .AddFlowElement(customShareUsage)
+                .AddFlowElement(shareUsage)
                 .SetSuppressProcessExceptions(true)
                 .Build();
             // Sequence, the values element and the two builders, for the

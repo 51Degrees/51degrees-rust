@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -25,7 +25,7 @@
 //!
 //! The middleware processes the pipeline once per request and stores the result
 //! so a downstream handler can read it without reprocessing. A
-//! [`fiftyone_pipeline_core::FlowData`] is `Send + Sync` but not `Clone`, and
+//! [`fiftyone_pipeline_core::FlowData`] is `Send`, not `Sync` or `Clone`, and
 //! axum request extensions require a `Clone + Send + Sync` value, so the flow
 //! data is shared through an `Arc`. A flow data is not safe to use from two
 //! threads at once, and clones of the handle can reach two threads, so the

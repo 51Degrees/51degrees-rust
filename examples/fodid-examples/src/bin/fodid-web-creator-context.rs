@@ -32,9 +32,10 @@
 //! 1. Create. The browser calls the cloud `json` endpoint, which issues a
 //!    51Did for the calling connection.
 //! 2. Verify. The browser calls `verify-full`, so the cloud observes the
-//!    browser's live connection. The answer is only an encrypted `result`
-//!    that the browser can neither read nor forge, with the signature
-//!    outcome and the creator context verdict sealed inside it.
+//!    browser's live connection. The answer is only an encrypted
+//!    `sealedResult` that the browser can neither read nor forge, with the
+//!    signature outcome and the creator context verdict sealed inside it. The
+//!    page reads `result` where the answer has no `sealedResult`.
 //! 3. Redeem. The page hands the encrypted result to this server, which
 //!    parses the 51Did, checks its signature offline against the cloud's
 //!    public key for its date, then calls `redeem` with the 51Did, the
@@ -51,6 +52,9 @@
 //! both verification steps by the cloud. A production server would also
 //! remember the value it issued and reject a redemption carrying any other,
 //! which this demo keeps out of scope.
+//!
+//! The server's own use of the pipeline's answer is shown at `/identifiers`,
+//! which reads the 51Dids of the request and decodes them on another thread.
 //!
 //! What a run costs. Every call the page or this server makes to the cloud is
 //! one use against the subscription behind the resource key. A browser
@@ -70,29 +74,25 @@
 //! @snippet fodid-web-creator-context.rs example
 
 use std::net::SocketAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use anyhow::Context;
 use axum::body::{to_bytes, Body};
 use axum::extract::{OriginalUri, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
-use axum::middleware::{from_fn, Next};
+use axum::middleware::{from_fn, from_fn_with_state, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use examples_web_shared::serve_css;
-use fiftyone_cloud_request_engine::aspect::{
-    aspect_response, aspect_values, AspectResponse, AspectValue,
-};
-use fiftyone_cloud_request_engine::CloudRequestEngine;
-use fiftyone_fodid_cloud::FodIdCloudEngine;
-use fiftyone_pipeline_core::{
-    EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, MapElementData,
-    PropertyMetaData, PropertyValue, PropertyValueType, TypedKey,
-};
+use fiftyone_cloud_request_engine::{BrowserDerivedCloudEngine, CloudRequestEngine};
+use fiftyone_fodid_cloud::{FodIdCloudEngine, FodIdData, FODID_DATA_KEY};
+use fiftyone_pipeline_core::FlowElement;
 use fiftyone_pipeline_engines_fiftyone::ShareUsageElement;
 use fiftyone_pipeline_web::{WebIntegrationOptions, WebPipeline};
-use fiftyone_pipeline_web_axum::{javascript_handler, json_handler, FiftyOneState};
+use fiftyone_pipeline_web_axum::{
+    fiftyone_middleware, javascript_handler, json_handler, FiftyOneResult, FiftyOneState,
+};
 use fodid::FodId;
 use fodid_client::{DidClient, Error as ClientError, RedeemResult, SignatureOutcome};
 use serde::Deserialize;
@@ -289,8 +289,8 @@ pub fn app_with_proxy(client: DidClient, proxy: anyhow::Result<Router>) -> Route
 /// server rather than calling it directly: the client script, and the callback
 /// the script sends its evidence to.
 ///
-/// Only the two endpoint handlers are mounted, not the per-request middleware
-/// the web integration usually adds, because the demo's own page, stylesheet
+/// The per-request middleware the web integration usually adds to every route
+/// is on [`IDENTIFIERS_ROUTE`] only, because the demo's own page, stylesheet
 /// and redeem routes have no use for a result and running the pipeline for
 /// each of them would call the service on every request.
 fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
@@ -304,8 +304,13 @@ fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
     // The browser tests reach the page as JavaScript Properties of
     // browserderived. Where the call requests HumanConfidence, the service
     // makes the 51Did only on the call that carries their answers, so without
-    // this element the page never runs them and gets no 51Did on this route.
-    let browser_tests = BrowserTests::new(request_engine.clone());
+    // this engine the page never runs them and gets no 51Did on this route.
+    // The device detection web example leaves this engine out, but this page
+    // needs a new 51Did on every view, so a call back on each view is expected.
+    let browser_tests = BrowserDerivedCloudEngine::builder()
+        .cloud_request_engine(request_engine.clone())
+        .build()
+        .context("building the browserderived engine")?;
     let identifiers = FodIdCloudEngine::builder()
         .cloud_request_engine(request_engine.clone())
         .build()
@@ -318,11 +323,7 @@ fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
         Arc::new(browser_tests),
         Arc::new(identifiers),
     ];
-    // A flow data is not safe to use from two threads at once. The two
-    // handlers create one flow data for each request and use it on a single
-    // task only. A handler that hands work to another thread or task reads
-    // the values it needs from the flow data first and passes those, never
-    // the flow data.
+    // Each request has one flow data of its own.
     let options = WebIntegrationOptions::default();
     let javascript_route = options.javascript_endpoint.clone();
     let json_route = options.json_endpoint.clone();
@@ -331,114 +332,65 @@ fn proxy_router(resource_key: &str, endpoint: &str) -> anyhow::Result<Router> {
     Ok(Router::new()
         .route(&javascript_route, get(javascript_handler))
         .route(&json_route, post(json_handler))
+        .route(
+            IDENTIFIERS_ROUTE,
+            get(show_identifiers).layer(from_fn_with_state(state.clone(), fiftyone_middleware)),
+        )
         .with_state(state)
         .layer(from_fn(strip_visitor_transport)))
 }
 
-/// The data key of the browser tests in the service's response.
-const BROWSER_TESTS_KEY: &str = "browserderived";
-
-/// Gives the browserderived member of the service's response to the
-/// pipeline, so the JSON and JavaScript the web crates build carry the
-/// browser tests for the client script to run. Each test is a Property the
-/// service lists with the JavaScript type.
-struct BrowserTests {
-    request_engine: Arc<CloudRequestEngine>,
-    evidence_filter: EvidenceKeyFilterWhitelist,
-    properties: OnceLock<Vec<PropertyMetaData>>,
-}
-
-impl BrowserTests {
-    fn new(request_engine: Arc<CloudRequestEngine>) -> Self {
-        Self {
-            request_engine,
-            // It reads the request engine's response, not evidence.
-            evidence_filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
-            properties: OnceLock::new(),
-        }
-    }
-
-    /// The browserderived Properties the service lists for the Resource
-    /// Key, read once the request engine has fetched them.
-    fn load_properties(&self) {
-        if self.properties.get().is_some() {
-            return;
-        }
-        let Ok(products) = self.request_engine.public_properties() else {
-            return;
-        };
-        let properties = products
-            .products
-            .iter()
-            .filter(|(name, _)| name.eq_ignore_ascii_case(BROWSER_TESTS_KEY))
-            .flat_map(|(_, product)| product.properties.iter())
-            .filter(|property| property.value_type.eq_ignore_ascii_case("javascript"))
-            .map(|property| {
-                PropertyMetaData::new(
-                    property.name.clone(),
-                    BROWSER_TESTS_KEY,
-                    PropertyValueType::JavaScript,
-                )
-                .with_delay_execution(property.delay_execution)
-            })
-            .collect();
-        let _ = self.properties.set(properties);
-    }
-
-    fn is_test(&self, name: &str) -> bool {
-        self.properties
-            .get()
-            .is_some_and(|all| all.iter().any(|p| p.name.eq_ignore_ascii_case(name)))
-    }
-}
-
-impl FlowElement for BrowserTests {
-    fn process(&self, data: &mut FlowData) -> fiftyone_pipeline_core::Result<()> {
-        self.load_properties();
-        let mut tests = MapElementData::new();
-        match aspect_response(data, BROWSER_TESTS_KEY, "BrowserTests")? {
-            AspectResponse::Portion(portion) => {
-                for (name, value) in aspect_values(&portion) {
-                    if let AspectValue::Value(serde_json::Value::String(script)) = value {
-                        if self.is_test(name) {
-                            tests.insert(name, PropertyValue::JavaScript(script.clone()));
-                        }
-                    }
-                }
-            }
-            // The call to the service failed, which the request engine has
-            // already reported, so it is recorded as the other cloud engines
-            // record it.
-            AspectResponse::NoResponse => CloudRequestEngine::record_not_processed(
-                data,
-                "BrowserTests",
-                BROWSER_TESTS_KEY,
-                module_path!(),
-            ),
-        }
-        data.get_or_add(TypedKey::<MapElementData>::new(BROWSER_TESTS_KEY), || tests)?;
-        Ok(())
-    }
-
-    fn data_key(&self) -> &str {
-        BROWSER_TESTS_KEY
-    }
-
-    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
-        &self.evidence_filter
-    }
-
-    fn properties(&self) -> &[PropertyMetaData] {
-        self.properties.get().map_or(&[], Vec::as_slice)
-    }
-
-    fn properties_loaded(&self) -> bool {
-        self.load_properties();
-        self.properties.get().is_some()
-    }
-}
+/// The route that answers with what this server read from the 51Dids of the
+/// request.
+const IDENTIFIERS_ROUTE: &str = "/identifiers";
 
 // [example]
+/// Answers with the type, domain and date of each 51Did the pipeline gave for
+/// this request, or the message that says why there is none.
+///
+/// The 51Dids are decoded on another thread. A flow data is not safe to use
+/// from two threads at once, so their values are copied out of it first.
+async fn show_identifiers(result: FiftyOneResult) -> Response {
+    let values = result.get(FODID_DATA_KEY, |ids| {
+        [
+            ("IdProbGlobal", ids.id_prob_global()),
+            ("IdProbLic", ids.id_prob_lic()),
+            ("IdRandGlobal", ids.id_rand_global()),
+            ("IdRandLic", ids.id_rand_lic()),
+        ]
+    });
+    let Some(values) = values else {
+        return gateway_error("the service gave no 51Did data for this request");
+    };
+    let decoded = tokio::task::spawn_blocking(move || {
+        let mut body = serde_json::Map::new();
+        for (name, value) in &values {
+            let entry = match value.value() {
+                Ok(base64) => match FodId::from_base64(base64) {
+                    Ok(fod_id) => serde_json::json!({
+                        // The variant's name, for display only.
+                        "type": format!("{:?}", fod_id.id_type()),
+                        "domain": fod_id.domain(),
+                        "date": fod_id.date().to_rfc3339(),
+                    }),
+                    Err(error) => serde_json::json!({ "error": error.to_string() }),
+                },
+                Err(no_value) => serde_json::json!({ "noValue": no_value.message }),
+            };
+            body.insert((*name).to_owned(), entry);
+        }
+        serde_json::Value::Object(body)
+    })
+    .await;
+    match decoded {
+        Ok(body) => json_response(StatusCode::OK, body),
+        Err(error) => errors_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("decoding the 51Dids did not complete: {error}"),
+        ),
+    }
+}
+
 /// Serve the demo over TCP until interrupted.
 pub async fn run(options: Options) -> anyhow::Result<()> {
     // The second route the page offers. Building it stands up and tears down a
@@ -749,6 +701,10 @@ mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
     use axum::http::{HeaderValue, Request};
+    use fiftyone_fodid_cloud::{FodIdDataBase, FODID_ELEMENT_DATA_KEY};
+    use fiftyone_pipeline_core::{
+        EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, Pipeline, PropertyMetaData,
+    };
     use fodid::{Creator, Crypto};
     use fodid_client::{DidHttpClient, DidHttpRequest, DidHttpResponse, LocalBoxFuture};
     use tower::ServiceExt;
@@ -995,6 +951,82 @@ mod tests {
         assert_ne!(first, second);
     }
 
+    /// Puts 51Did data in the flow data as the cloud engine does, or nothing
+    /// when it has no 51Did.
+    struct FixedIdentifiers {
+        filter: EvidenceKeyFilterWhitelist,
+        id_prob_global: Option<String>,
+    }
+
+    impl FlowElement for FixedIdentifiers {
+        fn process(&self, data: &mut FlowData) -> Result<(), fiftyone_pipeline_core::Error> {
+            if let Some(id) = &self.id_prob_global {
+                data.get_or_add(FODID_DATA_KEY, || {
+                    FodIdDataBase::new().set("IdProbGlobal", id.clone())
+                })?;
+            }
+            Ok(())
+        }
+        fn data_key(&self) -> &str {
+            FODID_ELEMENT_DATA_KEY
+        }
+        fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+            &self.filter
+        }
+        fn properties(&self) -> &[PropertyMetaData] {
+            &[]
+        }
+    }
+
+    /// The result of a request whose pipeline gives this 51Did, if any.
+    fn result_with(id_prob_global: Option<String>) -> FiftyOneResult {
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(FixedIdentifiers {
+                filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
+                id_prob_global,
+            }))
+            .build()
+            .unwrap();
+        let mut data = pipeline.create_flow_data();
+        data.process().unwrap();
+        FiftyOneResult::new(data)
+    }
+
+    /// The handler reads the 51Dids from the flow data and answers with what
+    /// the other thread decoded, and with the message of one with no value.
+    #[tokio::test]
+    async fn identifiers_are_decoded_on_another_thread() {
+        let (fod_id, _) = signed_51did();
+        let result = result_with(Some(fod_id.as_base64().unwrap()));
+        let response = show_identifiers(result).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["IdProbGlobal"]["type"], "Probabilistic");
+        assert_eq!(body["IdProbGlobal"]["domain"], "51degrees.com");
+        assert!(body["IdRandGlobal"]["noValue"].is_string(), "{body}");
+    }
+
+    /// A request the service gave no 51Did data for is an error that says so.
+    #[tokio::test]
+    async fn identifiers_without_51did_data_answer_502() {
+        let response = show_identifiers(result_with(None)).await;
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+
+    /// The page and its shell commands take the sealed result from
+    /// `sealedResult`, or from `result` where the answer has no
+    /// `sealedResult`, and send the page's challenge to `verify-full` under
+    /// both of its names.
+    #[test]
+    fn the_page_uses_both_names_of_the_sealed_result_and_the_transaction() {
+        assert!(PAGE.contains("verified.sealedResult || verified.result"));
+        assert!(PAGE.contains("\\\"(sealedResult|result)\\\":"));
+        assert!(PAGE.contains("if ($V.sealedResult) { $V.sealedResult } else { $V.result }"));
+        let both = "\"?challenge=\" + CHALLENGE + \"&transaction=\" + CHALLENGE";
+        assert_eq!(PAGE.matches(both).count(), 2);
+        assert_eq!(PAGE.matches("\"?challenge=\"").count(), 2);
+    }
+
     /// The route through this server is optional. When it cannot be built the
     /// demo still serves the page, which then offers the direct route only.
     #[tokio::test]
@@ -1117,72 +1149,6 @@ mod tests {
             json["error"].as_str().is_some_and(|m| !m.is_empty()),
             "the error names the fault, got: {body}"
         );
-    }
-
-    /// A cloud that lists one browser test for the Resource Key and answers
-    /// every call with that test's script under browserderived.
-    struct BrowserTestsCloud;
-
-    impl fiftyone_cloud_request_engine::CloudHttpClient for BrowserTestsCloud {
-        fn send(
-            &self,
-            request: &fiftyone_cloud_request_engine::CloudHttpRequest,
-        ) -> Result<fiftyone_cloud_request_engine::CloudHttpResponse, String> {
-            let body = if request.url.contains("accessibleproperties") {
-                r#"{ "Products": { "browserderived": { "DataTier": "CloudV4",
-                    "Properties": [ { "Name": "BrowserTest", "Type": "JavaScript",
-                    "Category": "Browser tests" } ] } } }"#
-            } else if request.url.contains("evidencekeys") {
-                r#"["header.user-agent"]"#
-            } else {
-                r#"{ "browserderived": { "browsertest": "void 0;" },
-                    "javascriptProperties": [ "browserderived.browsertest" ] }"#
-            };
-            Ok(fiftyone_cloud_request_engine::CloudHttpResponse {
-                status: 200,
-                body: body.to_owned(),
-                retry_after: None,
-            })
-        }
-    }
-
-    /// Once processing has finished, BrowserTests' Element Data can't be
-    /// written, as the thread-safety specification's Element Data section
-    /// requires.
-    #[test]
-    fn its_element_data_is_read_only_once_processed() {
-        let request_engine = Arc::new(
-            CloudRequestEngine::builder()
-                .resource_key(RESOURCE_KEY)
-                .http_client(Arc::new(BrowserTestsCloud))
-                .build()
-                .expect("the request engine builds"),
-        );
-        let browser_tests = Arc::new(BrowserTests::new(request_engine.clone()));
-        let pipeline = fiftyone_pipeline_core::Pipeline::builder()
-            .add_element(request_engine)
-            .add_element(browser_tests)
-            .build()
-            .expect("the pipeline builds");
-        let mut data = pipeline.create_flow_data_with(
-            fiftyone_pipeline_core::Evidence::builder()
-                .add("header.user-agent", "test")
-                .build(),
-        );
-        data.process().expect("processing succeeds");
-        let key = TypedKey::<MapElementData>::new(BROWSER_TESTS_KEY);
-        let tests = data.get(key).expect("the browser tests' data");
-        assert_eq!(
-            tests.get_value("browsertest"),
-            Some(&PropertyValue::JavaScript("void 0;".to_owned()))
-        );
-        match data.get_or_add(key, MapElementData::new) {
-            Err(fiftyone_pipeline_core::Error::PipelineConfiguration { message }) => {
-                assert!(message.contains("cannot be written"), "{message}")
-            }
-            Err(other) => panic!("not a configuration error: {other}"),
-            Ok(_) => panic!("the browser tests' data was written after processing"),
-        }
     }
 
     #[tokio::test]

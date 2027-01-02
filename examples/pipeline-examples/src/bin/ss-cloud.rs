@@ -24,7 +24,10 @@
 //! service.
 
 use std::any::Any;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use fiftyone_pipeline_core::{
@@ -33,7 +36,8 @@ use fiftyone_pipeline_core::{
     TypedKey,
 };
 use pipeline_examples::star_sign::{
-    StarSignData, STAR_SIGN_DATA_KEY, STAR_SIGN_PROPERTY, UNKNOWN_STAR_SIGN,
+    parse_day_month, star_sign_for, StarSignData, STAR_SIGNS, STAR_SIGN_DATA_KEY,
+    STAR_SIGN_PROPERTY, UNKNOWN_STAR_SIGN,
 };
 
 /// The links the example's output ends with.
@@ -49,15 +53,6 @@ const DATE_OF_BIRTH_EVIDENCE: &str = "date-of-birth";
 
 /// The data key the request engine stores the raw cloud response under.
 const CLOUD_RESPONSE_DATA_KEY: &str = "cloud-response";
-
-/// The resource key the example would authenticate the cloud request with. A
-/// real deployment reads this from `_51DEGREES_RESOURCE_KEY`; the example stubs
-/// the call, so the value is illustrative only.
-const EXAMPLE_RESOURCE_KEY: &str = "!!YOUR_RESOURCE_KEY!!";
-
-/// The endpoint the example would call. Documented for realism; the example does
-/// not actually reach the network.
-const EXAMPLE_ENDPOINT: &str = "https://cloud.51degrees.com/api/v4/";
 
 /// The element data the request engine produces: the raw JSON payload returned by
 /// the remote service.
@@ -98,37 +93,35 @@ impl ElementData for CloudResponseData {
     }
 }
 
-/// A stand-in for the shared cloud request engine.
+/// The request engine: sends the date of birth to the star sign service over
+/// HTTP and stores the JSON it answers.
 ///
-/// In production this is the real `fiftyone_pipeline_cloud_request_engine`
-/// `CloudRequestEngine`, configured with a resource key and an endpoint, which
-/// posts the flow data's evidence to the 51Degrees cloud and stores the JSON
-/// response in the flow data. Here it calls a local function in place of the HTTP
-/// request so the example runs offline; the boundary it sits on (evidence in,
-/// JSON out) is identical.
-struct StubCloudRequestEngine {
+/// For the 51Degrees cloud this element is the shared `CloudRequestEngine` of
+/// `fiftyone_cloud_request_engine`, built with a resource key and an
+/// endpoint. The 51Degrees cloud has no star sign, so this example has a
+/// service and a request engine of its own. What goes in is evidence and what
+/// comes out is JSON, as with the shared engine.
+struct StarSignRequestEngine {
     filter: EvidenceKeyFilterWhitelist,
     properties: Vec<PropertyMetaData>,
-    resource_key: String,
-    endpoint: String,
+    service: SocketAddr,
 }
 
-impl StubCloudRequestEngine {
-    fn new(resource_key: impl Into<String>, endpoint: impl Into<String>) -> Self {
-        StubCloudRequestEngine {
+impl StarSignRequestEngine {
+    fn new(service: SocketAddr) -> Self {
+        StarSignRequestEngine {
             filter: EvidenceKeyFilterWhitelist::new([DATE_OF_BIRTH_EVIDENCE]),
             properties: vec![PropertyMetaData::new(
                 "json",
                 CLOUD_RESPONSE_DATA_KEY,
                 PropertyValueType::String,
             )],
-            resource_key: resource_key.into(),
-            endpoint: endpoint.into(),
+            service,
         }
     }
 }
 
-impl FlowElement for StubCloudRequestEngine {
+impl FlowElement for StarSignRequestEngine {
     fn process(&self, data: &mut FlowData) -> Result<(), fiftyone_pipeline_core::Error> {
         let date = data
             .evidence()
@@ -136,11 +129,16 @@ impl FlowElement for StubCloudRequestEngine {
             .unwrap_or_default()
             .to_owned();
 
-        // This is where the real CloudRequestEngine performs a synchronous HTTP
-        // POST to `self.endpoint`, authenticated with `self.resource_key`,
-        // sending the request evidence and receiving a JSON document. We call a
-        // local stub instead so the example needs no network or key.
-        let json = call_remote_star_sign_service(&self.resource_key, &self.endpoint, &date);
+        // Send the evidence and wait for the JSON answer. A service that cannot
+        // be reached, or that answers with an error, fails the process call.
+        let json = request_star_sign(self.service, &date).map_err(|error| {
+            fiftyone_pipeline_core::Error::CloudRequest {
+                // No status, because there is no answer to read one from.
+                status_code: 0,
+                retry_after_seconds: None,
+                message: format!("the star sign service at {}: {error}", self.service),
+            }
+        })?;
 
         data.get_or_add(CloudResponseData::KEY, || CloudResponseData::new(json))?;
         Ok(())
@@ -210,26 +208,96 @@ impl FlowElement for StarSignCloudEngine {
     }
 }
 
-/// Stand-in for the remote star-sign web service.
-///
-/// In place of an HTTP call this computes the sign locally (reusing the shared
-/// table) and formats it as the kind of JSON document the cloud would return. The
-/// resource key and endpoint are accepted only so the signature matches the real
-/// request, and to show where they would be used.
-fn call_remote_star_sign_service(_resource_key: &str, _endpoint: &str, date: &str) -> String {
-    let sign = pipeline_examples::star_sign::parse_day_month(date)
-        .and_then(|(month, day)| {
-            pipeline_examples::star_sign::star_sign_for(
-                &pipeline_examples::star_sign::STAR_SIGNS,
-                month,
-                day,
-            )
-        })
-        .unwrap_or(UNKNOWN_STAR_SIGN);
-    format!("{{\"starsign\":{{\"starsign\":\"{sign}\"}}}}")
+/// The longest that either end waits for the other.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Set how long a read from, or a write to, the other end may take.
+fn with_timeouts(stream: TcpStream) -> io::Result<TcpStream> {
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    Ok(stream)
 }
 
-/// Pull the `starsign` value out of the stubbed JSON document. A real cloud
+/// Ask the service for the sign of a birth date, as an HTTP POST, and return the
+/// JSON it answers.
+///
+/// An application uses an HTTP client crate here. This request is written out
+/// by hand so the example adds no dependency.
+fn request_star_sign(service: SocketAddr, date: &str) -> io::Result<String> {
+    let mut stream = with_timeouts(TcpStream::connect_timeout(&service, TIMEOUT)?)?;
+    write!(
+        stream,
+        "POST /starsign HTTP/1.1\r\nHost: {service}\r\nContent-Type: text/plain\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{date}",
+        date.len()
+    )?;
+    let (status, body) = read_message(&stream)?;
+    if status.split(' ').nth(1) != Some("200") {
+        return Err(io::Error::other(format!("it answered '{status}'")));
+    }
+    Ok(body)
+}
+
+/// Read one HTTP message, a request or an answer, as its first line and its
+/// body.
+fn read_message(stream: &TcpStream) -> io::Result<(String, String)> {
+    let mut reader = BufReader::new(stream);
+    let mut first = String::new();
+    reader.read_line(&mut first)?;
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().map_err(io::Error::other)?;
+            }
+        }
+    }
+    let mut body = String::new();
+    reader.take(length).read_to_string(&mut body)?;
+    Ok((first.trim_end().to_owned(), body))
+}
+
+/// Start the star sign service, a small web service on a free port of this
+/// machine, and return its address. It runs until the process ends.
+fn start_star_sign_service() -> io::Result<SocketAddr> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            // A connection that breaks off ends that request only.
+            let _ = with_timeouts(stream).and_then(answer_star_sign);
+        }
+    });
+    Ok(address)
+}
+
+/// The service's side of one request. It works the sign out from the shared
+/// table and answers in the shape the cloud uses, each element's properties
+/// under its data key.
+fn answer_star_sign(stream: TcpStream) -> io::Result<()> {
+    let (_, date) = read_message(&stream)?;
+    let sign = parse_day_month(&date)
+        .and_then(|(month, day)| star_sign_for(&STAR_SIGNS, month, day))
+        .unwrap_or(UNKNOWN_STAR_SIGN);
+    write_answer(stream, sign)
+}
+
+/// Write the service's JSON answer.
+fn write_answer(mut stream: TcpStream, sign: &str) -> io::Result<()> {
+    let json = format!("{{\"starsign\":{{\"starsign\":\"{sign}\"}}}}");
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{json}",
+        json.len()
+    )
+}
+
+/// Pull the `starsign` value out of the service's JSON document. A real cloud
 /// engine parses the full JSON with serde; this does a minimal extraction so the
 /// example carries no extra parsing machinery.
 fn extract_star_sign_from_json(json: &str) -> Option<String> {
@@ -244,31 +312,30 @@ fn extract_star_sign_from_json(json: &str) -> Option<String> {
 pub struct ExampleOptions {
     /// The birth date as a `dd/mm/yyyy` string.
     pub date_of_birth: String,
-    /// The resource key the request engine would authenticate with.
-    pub resource_key: String,
-    /// The cloud endpoint the request engine would call.
-    pub endpoint: String,
+    /// The address of the star sign service. With none, the run starts the
+    /// example's own service on this machine.
+    pub service: Option<SocketAddr>,
 }
 
 impl Default for ExampleOptions {
     fn default() -> Self {
         ExampleOptions {
             date_of_birth: "18/12/1992".to_owned(),
-            resource_key: EXAMPLE_RESOURCE_KEY.to_owned(),
-            endpoint: EXAMPLE_ENDPOINT.to_owned(),
+            service: None,
         }
     }
 }
 
 /// Run the example: build a two-element cloud-shaped pipeline (request engine
-/// then aspect engine), process a birth date and read the sign the "cloud"
+/// then aspect engine), process a birth date and read the sign the service
 /// returned.
 pub fn run(options: &ExampleOptions) -> Result<()> {
+    let service = match options.service {
+        Some(address) => address,
+        None => start_star_sign_service()?,
+    };
     let pipeline: Arc<Pipeline> = Pipeline::builder()
-        .add_element(Arc::new(StubCloudRequestEngine::new(
-            options.resource_key.clone(),
-            options.endpoint.clone(),
-        )))
+        .add_element(Arc::new(StarSignRequestEngine::new(service)))
         .add_element(Arc::new(StarSignCloudEngine::new()))
         .build()?;
 
@@ -285,7 +352,8 @@ pub fn run(options: &ExampleOptions) -> Result<()> {
         .unwrap_or(UNKNOWN_STAR_SIGN)
         .to_owned();
     println!(
-        "With a date of birth of {}, your star sign is {sign} (via the cloud).",
+        "With a date of birth of {}, your star sign is {sign} (from the star \
+         sign service at http://{service}/).",
         options.date_of_birth
     );
     Ok(())
@@ -296,17 +364,6 @@ fn main() -> Result<()> {
     let mut options = ExampleOptions::default();
     if let Some(date) = std::env::args().nth(1) {
         options.date_of_birth = date;
-    }
-    // A real cloud example would read the resource key and the endpoint from the
-    // environment, so this one does the same. A host other than
-    // cloud.51degrees.com is an on premise web server or a privately hosted
-    // 51Degrees cloud (see examples_shared::CLOUD_ENDPOINT_ENV_VAR), normalised
-    // to end in one slash as the cloud request engine does.
-    if let Some(key) = examples_shared::resource_key_from_env() {
-        options.resource_key = key;
-    }
-    if let Some(endpoint) = examples_shared::cloud_endpoint_from_env() {
-        options.endpoint = format!("{}/", endpoint.trim_end_matches('/'));
     }
     let result = run(&options);
     examples_shared::print_find_out_more(FIND_OUT_MORE, pipeline_examples::REPOSITORIES);
@@ -322,13 +379,35 @@ mod tests {
         run(&ExampleOptions::default()).expect("the cloud example should run");
     }
 
+    /// The sign comes from the service, so there is none when the service
+    /// cannot be reached.
+    #[test]
+    fn a_service_that_cannot_be_reached_is_an_error() {
+        // The client end of an open connection holds its port, so nothing else
+        // can listen on it and a connection to it is refused.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let options = ExampleOptions {
+            service: Some(client_end.local_addr().unwrap()),
+            ..ExampleOptions::default()
+        };
+        assert!(run(&options).is_err(), "a sign came from nowhere");
+    }
+
+    /// The sign is the one the service answers, here one the shared table
+    /// doesn't hold.
     #[test]
     fn surfaces_the_cloud_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let service = listener.local_addr().unwrap();
+        let served = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let request = read_message(&stream).unwrap();
+            write_answer(stream, "Ophiuchus").unwrap();
+            request
+        });
         let pipeline = Pipeline::builder()
-            .add_element(Arc::new(StubCloudRequestEngine::new(
-                EXAMPLE_RESOURCE_KEY,
-                EXAMPLE_ENDPOINT,
-            )))
+            .add_element(Arc::new(StarSignRequestEngine::new(service)))
             .add_element(Arc::new(StarSignCloudEngine::new()))
             .build()
             .unwrap();
@@ -341,19 +420,20 @@ mod tests {
         assert_eq!(
             data.get(StarSignCloudEngine::KEY)
                 .and_then(StarSignData::star_sign),
-            Some("Sagittarius")
+            Some("Ophiuchus")
         );
+        let (request_line, date) = served.join().unwrap();
+        assert_eq!(request_line, "POST /starsign HTTP/1.1");
+        assert_eq!(date, "18/12/1992");
     }
 
     /// Element data is read only once its element has finished, as the
     /// thread-safety specification's Element Data section requires.
     #[test]
     fn its_element_data_is_read_only_once_processed() {
+        let service = start_star_sign_service().unwrap();
         let pipeline = Pipeline::builder()
-            .add_element(Arc::new(StubCloudRequestEngine::new(
-                EXAMPLE_RESOURCE_KEY,
-                EXAMPLE_ENDPOINT,
-            )))
+            .add_element(Arc::new(StarSignRequestEngine::new(service)))
             .add_element(Arc::new(StarSignCloudEngine::new()))
             .build()
             .unwrap();
@@ -402,14 +482,12 @@ mod tests {
  *
  * The two elements
  * ----------------
- *   1. The cloud request engine (`StubCloudRequestEngine`). It collects the
- *      relevant evidence, sends it to the cloud and stores the raw JSON response
- *      in the flow data. In production this is the shared
- *      `fiftyone_pipeline_cloud_request_engine::CloudRequestEngine`, built with a
- *      resource key and an endpoint. To keep the example offline and key-free,
- *      this stub calls a local function (`call_remote_star_sign_service`) that
- *      returns the same JSON the cloud would. The evidence-in, JSON-out boundary
- *      is identical to the real engine.
+ *   1. The request engine (`StarSignRequestEngine`). It collects the relevant
+ *      evidence, sends it to the service over HTTP and stores the raw JSON
+ *      response in the flow data. For the 51Degrees cloud this is the shared
+ *      `fiftyone_cloud_request_engine::CloudRequestEngine`, built with a resource
+ *      key and an endpoint. What goes in is evidence and what comes out is JSON,
+ *      in both.
  *
  *   2. The aspect engine (`StarSignCloudEngine`). It reads the JSON the request
  *      engine fetched and surfaces just the `starsign` property. It does no
@@ -424,11 +502,12 @@ mod tests {
  * one round trip, and the request engine alone owns retries, caching and error
  * handling.
  *
- * Configuration
- * -------------
- * A real run reads the resource key from `_51DEGREES_RESOURCE_KEY` (the example's
- * `main` does this) and points the engine at the 51Degrees cloud endpoint. The
- * stub ignores both, but accepts them so the wiring matches production.
+ * The service
+ * -----------
+ * The 51Degrees cloud has no star sign, so the example starts a small web
+ * service of its own on this machine (`start_star_sign_service`) and calls that.
+ * It needs no resource key and reads no settings. A service that cannot be reached
+ * is an error from `process`, not an unknown sign.
  *
  * Usage sharing
  * -------------
@@ -440,5 +519,6 @@ mod tests {
  * ----------
  *   cargo run -p pipeline-examples --bin ss-cloud [dd/mm/yyyy]
  *
- * With no argument it uses 18/12/1992 and prints "Sagittarius (via the cloud)".
+ * With no argument it uses 18/12/1992 and prints "Sagittarius", with the address
+ * of the service that gave it.
  * ------------------------------------------------------------------------- */

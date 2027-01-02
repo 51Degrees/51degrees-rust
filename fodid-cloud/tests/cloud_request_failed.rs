@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -28,8 +28,8 @@ use std::sync::{Arc, Mutex};
 use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
 };
-use fiftyone_fodid_cloud::FodIdCloudEngine;
-use fiftyone_pipeline_core::{Evidence, Pipeline};
+use fiftyone_fodid_cloud::{FodIdCloudEngine, FodIdData, FODID_DATA_KEY};
+use fiftyone_pipeline_core::{ElementData, Evidence, FlowData, Pipeline};
 
 /// Records from the 51Did and request engines at info level or above, each
 /// as its target and "LEVEL message".
@@ -84,13 +84,8 @@ impl CloudHttpClient for DataDownCloud {
     }
 }
 
-/// The line that says the 51Did engine did not process is logged under the
-/// engine's own module, as .NET logs it through the engine's own logger, so
-/// a log filter on this crate shows it.
-#[test]
-fn a_failed_request_logs_that_the_51did_engine_did_not_process() {
-    let _ = log::set_logger(&LOGGER);
-    log::set_max_level(log::LevelFilter::Info);
+/// The flow data of one request to [`DataDownCloud`].
+fn processed() -> FlowData {
     let request_engine = Arc::new(
         CloudRequestEngine::builder()
             .resource_key("test-resource-key")
@@ -113,6 +108,34 @@ fn a_failed_request_logs_that_the_51did_engine_did_not_process() {
         .build();
     let mut data = pipeline.create_flow_data_with(evidence);
     data.process().expect("errors are suppressed");
+    data
+}
+
+/// Every read of a 51Did after a failed request says that the request
+/// failed.
+#[test]
+fn a_51did_has_no_value_because_the_request_failed() {
+    const REASON: &str = "Property 'IdProbGlobal' not found in data for element 'fodid'. \
+         This is because an upstream cloud request failed, so no data was available to \
+         populate the property.";
+    let data = processed();
+    let fodid = data.get(FODID_DATA_KEY).expect("the 51Did data");
+    assert_eq!(fodid.id_prob_global().no_value_message(), Some(REASON));
+    assert_eq!(
+        fodid.id_prob_global_fod_id().no_value_message(),
+        Some(REASON)
+    );
+    assert_eq!(fodid.get("IdProbGlobal").unwrap_err().message, REASON);
+}
+
+/// The line that says the 51Did engine did not process is logged under the
+/// engine's own module, as .NET logs it through the engine's own logger, so
+/// a log filter on this crate shows it.
+#[test]
+fn a_failed_request_logs_that_the_51did_engine_did_not_process() {
+    let _ = log::set_logger(&LOGGER);
+    log::set_max_level(log::LevelFilter::Info);
+    processed();
 
     let logged = std::mem::take(&mut *LOGGED.lock().unwrap());
     let expected = (

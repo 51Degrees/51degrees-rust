@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -283,11 +283,16 @@ fn asn_refresh_round_trips() {
 
     // A lookup works before the refresh.
     assert_resolves_to_cloudflare(engine.clone(), CLOUDFLARE_IPV4);
+    let keys_version = engine.evidence_key_filter().keys_version();
 
     // Refresh reloads the data file in place and hot-swaps it.
     engine
         .refresh(None)
         .expect("refresh from the on-disk file succeeds");
+    assert!(
+        engine.evidence_key_filter().keys_version() > keys_version,
+        "a refresh gives the evidence keys a new version"
+    );
 
     // The same lookup still works after the swap, proving the reloaded data set
     // is live.

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -81,8 +81,9 @@
 //! (for example `/app/51Degrees.core.js`) still routes correctly.
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use fiftyone_javascript_builder::{JavaScriptBuilderElement, JAVASCRIPT_BUILDER_ELEMENT_DATA_KEY};
 use fiftyone_json_builder::{JsonBuilderElement, JSON_BUILDER_ELEMENT_DATA_KEY};
@@ -265,8 +266,10 @@ impl WebPipeline {
     /// While an element is still learning the evidence it accepts, as the cloud
     /// request engine is after a transient discovery failure, this is the list
     /// collected when the pipeline was built. Once every element's filter is
-    /// complete the list is collected again and kept. A copy taken earlier does
-    /// not change, so serve the endpoints with
+    /// complete the list is collected again and kept, until a filter gives a
+    /// new [`fiftyone_pipeline_core::EvidenceKeyFilter::keys_version`], as an
+    /// on-premise engine's does after a data file refresh. A copy taken earlier
+    /// does not change, so serve the endpoints with
     /// [`WebPipeline::endpoint_options`] rather than a copy.
     pub fn vary_whitelist(&self) -> &EvidenceKeyFilterWhitelist {
         self.vary.whitelist()
@@ -474,47 +477,95 @@ fn given_builder<T: Any + Send + Sync>(element: &Arc<dyn FlowElement>) -> Option
 /// The cloud request engine specification says a consumer must not keep
 /// accepted evidence obtained before discovery completed, so until every
 /// element reports its filter complete the list collected at build is given
-/// out. The first call after that collects the list again and keeps it.
+/// out. The first call after that collects the list again, as does the first
+/// after a filter replaces its keys.
 pub(crate) struct VaryList {
     elements: Vec<Arc<dyn FlowElement>>,
-    at_build: EvidenceKeyFilterWhitelist,
-    complete: OnceLock<EvidenceKeyFilterWhitelist>,
+    lists: KeptList,
+    /// The sum of the filters' key versions the newest list was collected at,
+    /// or `None` while it is the one collected at build. Held while a list is
+    /// collected.
+    collected_at: Mutex<Option<u64>>,
+}
+
+/// Every distinct `Vary` list so far, oldest first. A list is lent for as
+/// long as the pipeline lives, so one that is replaced is kept. One is added
+/// only when its keys differ from the newest.
+struct KeptList {
+    list: EvidenceKeyFilterWhitelist,
+    next: OnceLock<Box<KeptList>>,
+}
+
+impl KeptList {
+    fn new(list: EvidenceKeyFilterWhitelist) -> Self {
+        KeptList {
+            list,
+            next: OnceLock::new(),
+        }
+    }
+
+    fn newest(&self) -> &KeptList {
+        let mut kept = self;
+        while let Some(next) = kept.next.get() {
+            kept = next;
+        }
+        kept
+    }
+
+    /// Make `list` the newest, unless the newest has the same keys. The caller
+    /// makes one call at a time.
+    fn replace(&self, list: EvidenceKeyFilterWhitelist) {
+        fn keys(list: &EvidenceKeyFilterWhitelist) -> BTreeSet<&str> {
+            list.whitelist().map(|(key, _)| key).collect()
+        }
+        let newest = self.newest();
+        if keys(&newest.list) != keys(&list) {
+            let _ = newest.next.set(Box::new(KeptList::new(list)));
+        }
+    }
 }
 
 impl VaryList {
     fn new(elements: Vec<Arc<dyn FlowElement>>) -> Self {
-        let at_build = collect_vary_whitelist(&elements);
+        let lists = KeptList::new(collect_vary_whitelist(&elements));
         VaryList {
             elements,
-            at_build,
-            complete: OnceLock::new(),
+            lists,
+            collected_at: Mutex::new(None),
         }
     }
 
-    /// The complete list once every element's filter is complete, otherwise
-    /// the list collected at build.
+    /// The list of the keys the filters accept now once every element's filter
+    /// is complete, otherwise the list collected at build.
     pub(crate) fn whitelist(&self) -> &EvidenceKeyFilterWhitelist {
-        if let Some(complete) = self.complete.get() {
-            return complete;
+        let mut collected_at = self
+            .collected_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Read before the keys are, so keys replaced meanwhile are collected
+        // by the next call.
+        let version = self.elements.iter().fold(0u64, |sum, element| {
+            sum.wrapping_add(element.evidence_key_filter().keys_version())
+        });
+        let collect = match *collected_at {
+            Some(collected) => collected != version,
+            None => self
+                .elements
+                .iter()
+                .all(|element| element.is_evidence_key_filter_complete()),
+        };
+        if collect {
+            self.lists.replace(collect_vary_whitelist(&self.elements));
+            *collected_at = Some(version);
         }
-        if self
-            .elements
-            .iter()
-            .all(|element| element.is_evidence_key_filter_complete())
-        {
-            return self
-                .complete
-                .get_or_init(|| collect_vary_whitelist(&self.elements));
-        }
-        &self.at_build
+        &self.lists.newest().list
     }
 }
 
 impl fmt::Debug for VaryList {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VaryList")
-            .field("at_build", &self.at_build)
-            .field("complete", &self.complete.get())
+            .field("newest", &self.lists.newest().list)
             .finish_non_exhaustive()
     }
 }
@@ -528,14 +579,16 @@ impl fmt::Debug for VaryList {
 /// contribute the headers their data files define and the JavaScript builder
 /// the host and protocol headers. A filter that decides key by key and has no
 /// list is probed with the fixed set of headers the 51Degrees elements are
-/// known to accept, so such an element still names the common headers.
+/// known to accept, so such an element still names the common headers. Either
+/// kind can add headers through
+/// [`fiftyone_pipeline_core::EvidenceKeyFilter::unlisted_vary_keys`].
 fn collect_vary_whitelist(elements: &[Arc<dyn FlowElement>]) -> EvidenceKeyFilterWhitelist {
     let header_prefix = format!("{EVIDENCE_HTTP_HEADER_PREFIX}.");
     let mut keys: Vec<String> = Vec::new();
 
     for element in elements {
         let filter = element.evidence_key_filter();
-        let named: Vec<String> = match filter.named_keys() {
+        let mut named: Vec<String> = match filter.named_keys() {
             Some(named) => named
                 .into_iter()
                 .filter(|key| key.starts_with(&header_prefix))
@@ -546,6 +599,7 @@ fn collect_vary_whitelist(elements: &[Arc<dyn FlowElement>]) -> EvidenceKeyFilte
                 .map(|candidate| (*candidate).to_owned())
                 .collect(),
         };
+        named.extend(filter.unlisted_vary_keys());
         for key in named {
             if !keys.iter().any(|k| k == &key) {
                 keys.push(key);

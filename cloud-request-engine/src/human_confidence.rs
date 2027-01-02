@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -232,8 +232,7 @@ pub(crate) const TRANSACTION_FIELD: &str = "transaction";
 pub enum HumanConfidence {
     /// High confidence.
     High,
-    /// Medium confidence, which is also the Value of every sealed result
-    /// that was not redeemed.
+    /// Medium confidence.
     Medium,
     /// Low confidence.
     Low,

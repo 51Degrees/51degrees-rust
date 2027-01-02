@@ -13,14 +13,19 @@ BeforeDiscovery {
         'fiftyone-device-detection-cloud'
         'fiftyone-device-detection-onpremise'
         'fiftyone-device-detection'
+        'fiftyone-device-detection-property-keyed'
+        'fiftyone-device-detection-robots-txt'
     )
     # Crates whose tests read files outside the crate's folder, which a
     # packaged crate does not have, so a test run from the package would fail.
     # The JavaScript builder's performance test reads
     # .github/workflows/nightly-performance.yml and
     # ci/run-performance-tests.ps1.
+    # The agent signature tests use the test-helpers crate, which is not
+    # published.
     $script:TestsReadOutside = @(
         'fiftyone-javascript-builder'
+        'fiftyone-agent-signature'
     )
 }
 

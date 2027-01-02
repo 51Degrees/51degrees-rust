@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -48,6 +48,8 @@
 //!   lands under the same keys as a GET,
 //! - the client IP address becomes `server.client-ip`,
 //! - the request protocol (`http` or `https`) becomes `header.protocol`,
+//! - the scheme of the connection becomes `server.request-scheme`, where the
+//!   adapter supplies it,
 //! - where the adapter supplies the request line, the method, the path and the
 //!   query string become `server.request-method`, `server.request-path` and
 //!   `server.request-query`, exactly as the request line carried them.
@@ -59,13 +61,16 @@
 //! Every candidate key is also given, whether or not the filter includes it,
 //! in the web request the evidence carries as `server.http-request`, read
 //! with [`fiftyone_pipeline_core::Evidence::http_request`]. No element accepts
-//! that, so it changes no cache key, ETag or `Vary` header, and the usage
-//! sharing element reads it to share headers no other element accepts.
+//! that, so it changes no ETag or `Vary` header. The usage sharing element
+//! reads it to share headers no other element accepts. A cloud request engine
+//! reads it for the values the evidence lacks, where the evidence was built
+//! before the engine had the cloud service's list of accepted keys.
 
 use fiftyone_pipeline_core::constants::{
     EVIDENCE_CLIENT_IP_KEY, EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_HEADER_PREFIX,
     EVIDENCE_PROTOCOL_KEY, EVIDENCE_QUERY_PREFIX, EVIDENCE_REQUEST_METHOD_KEY,
-    EVIDENCE_REQUEST_PATH_KEY, EVIDENCE_REQUEST_QUERY_KEY, EVIDENCE_SEPARATOR,
+    EVIDENCE_REQUEST_PATH_KEY, EVIDENCE_REQUEST_QUERY_KEY, EVIDENCE_REQUEST_SCHEME_KEY,
+    EVIDENCE_SEPARATOR,
 };
 use fiftyone_pipeline_core::{Evidence, EvidenceBuilder, EvidenceKeyFilter};
 
@@ -86,6 +91,12 @@ pub trait RequestData {
     /// either as one pair for each line or as a single joined value.
     /// [`build_evidence`] makes the pairs of one name, ignoring case, into
     /// one value of every line in order.
+    ///
+    /// The `host` is the authority of the request target without its user
+    /// part where the target has one, and the Host header otherwise. A target
+    /// that starts with `http:` or `https:` and names no host gives no `host`.
+    /// The implementation chooses it, as only the implementation sees the
+    /// target.
     fn headers(&self) -> Vec<(String, String)>;
 
     /// The request cookies as `(name, value)` pairs. Empty if there are none.
@@ -121,6 +132,16 @@ pub trait RequestData {
         } else {
             "http".to_owned()
         }
+    }
+
+    /// The scheme of the connection the request came over, `"http"` or
+    /// `"https"`, or an empty string where the server does not say which.
+    ///
+    /// Take it from the server or framework, never from a header or from the
+    /// request target. The default returns `None`, which leaves
+    /// `server.request-scheme` out of the evidence.
+    fn connection_scheme(&self) -> Option<String> {
+        None
     }
 
     /// The value of the request `Origin` header, if present.
@@ -196,7 +217,12 @@ fn prefixed(prefix: &str, field: &str) -> String {
 /// evidence contains exactly the keys some element in the pipeline can use and
 /// nothing more. Every key, whether or not the filter includes it, is also in
 /// the web request the evidence carries as `server.http-request`, read with
-/// [`Evidence::http_request`].
+/// [`Evidence::http_request`]. Where the filter does not know its keys yet
+/// ([`EvidenceKeyFilter::keys_known`]), the evidence says so, and a cloud
+/// request engine takes the values it accepts from that web request. It takes
+/// none where you give a filter of your own. With a filter that leaves out a
+/// key the pipeline accepts, [`crate::serve_javascript`] and
+/// [`crate::serve_json`] let no response to a request with that key be cached.
 ///
 /// # Ordering and conflicts
 ///
@@ -208,7 +234,8 @@ fn prefixed(prefix: &str, field: &str) -> String {
 /// requires. The key keeps the spelling of the first line.
 ///
 /// Sources are added in the order headers, cookies, query parameters, form
-/// parameters, then the client IP, the protocol and the request line. Because
+/// parameters, then the client IP, the protocol, the scheme of the connection,
+/// and the request line. Because
 /// form parameters share the `query.` prefix with query-string parameters, a
 /// form field overwrites a query field of the same name (last-writer-wins).
 /// The [`Evidence`] itself lowercases keys, so matching downstream is
@@ -242,7 +269,8 @@ fn prefixed(prefix: &str, field: &str) -> String {
 /// assert_eq!(request.get("server.client-ip"), Some("1.2.3.4"));
 /// ```
 pub fn build_evidence(request: &dyn RequestData, filter: &dyn EvidenceKeyFilter) -> Evidence {
-    let mut accepted = EvidenceBuilder::new();
+    // Asked first, because the filter can learn its keys while this runs.
+    let mut accepted = EvidenceBuilder::new().keys_known(filter.keys_known());
     let mut whole = EvidenceBuilder::new();
     for (key, value) in request_entries(request) {
         // The filter is queried with the lowercased key because evidence keys
@@ -280,6 +308,12 @@ fn request_entries(request: &dyn RequestData) -> Vec<(String, String)> {
     // JavaScript builder can construct an absolute callback URL even when no
     // explicit protocol header was sent.
     entries.push((EVIDENCE_PROTOCOL_KEY.to_owned(), request.protocol()));
+
+    // An empty value says that the server cannot tell the scheme, so it is
+    // kept.
+    if let Some(scheme) = request.connection_scheme() {
+        entries.push((EVIDENCE_REQUEST_SCHEME_KEY.to_owned(), scheme));
+    }
 
     // The request line goes in whole or not at all, with the query empty
     // where the target has none, so that a missing key always means the
@@ -415,6 +449,42 @@ mod tests {
                 ("header.User-Agent".to_owned(), "agent".to_owned()),
             ]
         );
+    }
+
+    /// An empty line of `Signature` or `Signature-Input` keeps its comma in
+    /// the one value, wherever it is, as RFC 9110 section 5.2 joins every
+    /// line.
+    #[test]
+    fn an_empty_signature_header_line_keeps_its_comma() {
+        for (name, one, two) in [
+            ("Signature", "sig1=:AAAA:", "sig2=:BBBB:"),
+            (
+                "Signature-Input",
+                "sig1=(\"@authority\")",
+                "sig2=(\"@path\")",
+            ),
+        ] {
+            let joined = [
+                vec![one, two],
+                vec!["", one],
+                vec![one, "", two],
+                vec![one, ""],
+                vec!["", ""],
+            ]
+            .map(|lines| {
+                let request = Headers(lines.into_iter().map(|line| (name, line)).collect());
+                header_entries(&request)
+            });
+            let expected = [
+                format!("{one}, {two}"),
+                format!(", {one}"),
+                format!("{one}, , {two}"),
+                format!("{one}, "),
+                ", ".to_owned(),
+            ]
+            .map(|value| vec![(format!("header.{name}"), value)]);
+            assert_eq!(joined, expected);
+        }
     }
 
     /// Cookie lines are joined with a semicolon and a space, which is how

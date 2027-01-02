@@ -62,7 +62,7 @@ above fails on a call that passes a secret any other way.
 | `_51DEGREES_RESOURCE_KEY_BASIC` | A Resource Key on the basic tier, which the 51Did live tests also run with, and which the Human Confidence examples' test on the staging cloud expects to get no `HumanConfidenceSource`. |
 | `_51DEGREES_RESOURCE_KEY_51DID` | The Resource Key for the 51Did live tests and the 51Did demo page check. |
 | `_51DEGREES_LICENSE_KEY_51DID` | The License Key of the account `_51DEGREES_RESOURCE_KEY_51DID` belongs to. The fodid consent string test also sends it alone. |
-| `_51DEGREES_LICENSE_KEY_BESPOKE` | A License Key valid for Human Confidence. The step that runs the cloud examples' tests sets `_51DEGREES_LICENSE_KEY` from it, for the Human Confidence tests of a server's call. |
+| `_51DEGREES_LICENSE_KEY_BESPOKE` | A License Key valid for Human Confidence. The step that runs the cloud examples' tests sets `_51DEGREES_LICENSE_KEY` from it, for the Human Confidence tests of a server's call. The step that runs the live cloud tests sets it the same way, for the cloud request engine's test of a License Key sent without a Resource Key. |
 
 ## Settings of the tests and the release scripts
 
@@ -119,7 +119,9 @@ that ends with `*` stands for every name that starts that way.
 | `RUSTDOCFLAGS` | Cargo |
 | `GITHUB_*` | GitHub Actions |
 | `RUNNER_*` | GitHub Actions |
+| `CI` | GitHub Actions, which sets it on every runner |
 | `GH_TOKEN` | The GitHub command line tool |
+| `GH_REPO` | The GitHub command line tool, naming the repository it acts on |
 | `PATH` | The operating system |
 | `ProgramFiles` | Windows |
 | `PSModulePath` | PowerShell |

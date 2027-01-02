@@ -38,6 +38,9 @@ ahash.workspace = true
 fiftyone-cloud-request-engine = { version = "4.5.2", path = "../cloud-request-engine", default-features = false }
 # The browser test pass-through test gives the engine a response cache.
 fiftyone-caching = { path = "../caching" }
+# Used by the browser tests test to read the JSON that the endpoint serves
+# and the harness prints.
+serde_json.workspace = true
 
 [package.metadata.docs.rs]
 # Build the documentation on docs.rs with every feature enabled, so the

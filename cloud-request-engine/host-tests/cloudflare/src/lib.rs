@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -31,7 +31,8 @@
 //!
 //! - `cloud`, the base endpoint the engine asks.
 //! - `data`, a data endpoint in place of the one under `cloud`, optional.
-//! - `timeout_ms`, the client's timeout in milliseconds, optional.
+//! - `data_timeout_ms`, the client's timeout for the data request in
+//!   milliseconds, optional. The other requests keep the default timeout.
 //!
 //! wasm32-unknown-unknown has no clock in its standard library, so a read
 //! of `std::time::Instant` there panics. The worker crate's panic hook
@@ -41,7 +42,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fiftyone_cloud_request_engine::cloudflare::FetchClient;
-use fiftyone_cloud_request_engine::CloudRequestEngine;
+use fiftyone_cloud_request_engine::{
+    AsyncCloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine, HttpMethod,
+    LocalBoxFuture,
+};
 use fiftyone_device_detection_cloud::DeviceDetectionCloudEngine;
 use fiftyone_device_detection_shared::{DeviceData, DEVICE_DATA_KEY};
 use fiftyone_pipeline_core::{Evidence, Pipeline};
@@ -61,11 +65,30 @@ const USER_AGENT: &str = "Mozilla/5.0 (example)";
 /// The client's timeout when the query string names none, in milliseconds.
 const TIMEOUT_DEFAULT_MS: u64 = 5000;
 
+/// Sends the data request, the only one the engine posts, with a timeout of
+/// its own.
+struct TimedClient {
+    data: FetchClient,
+    others: FetchClient,
+}
+
+impl AsyncCloudHttpClient for TimedClient {
+    fn send<'a>(
+        &'a self,
+        request: &'a CloudHttpRequest,
+    ) -> LocalBoxFuture<'a, std::result::Result<CloudHttpResponse, String>> {
+        match request.method {
+            HttpMethod::Post => self.data.send(request),
+            HttpMethod::Get => self.others.send(request),
+        }
+    }
+}
+
 /// What the Worker was asked to do, from the query string.
 struct Case {
     cloud: String,
     data: Option<String>,
-    timeout: Duration,
+    data_timeout: Duration,
 }
 
 impl Case {
@@ -76,13 +99,13 @@ impl Case {
                 .find(|(key, _)| key == name)
                 .map(|(_, value)| value.into_owned())
         };
-        let timeout_ms = param("timeout_ms")
+        let data_timeout_ms = param("data_timeout_ms")
             .and_then(|ms| ms.parse().ok())
             .unwrap_or(TIMEOUT_DEFAULT_MS);
         Ok(Case {
             cloud: param("cloud").ok_or("the query string names no cloud")?,
             data: param("data"),
-            timeout: Duration::from_millis(timeout_ms),
+            data_timeout: Duration::from_millis(data_timeout_ms),
         })
     }
 }
@@ -93,7 +116,10 @@ async fn run(case: Case) -> Value {
     let mut builder = CloudRequestEngine::builder()
         .resource_key(RESOURCE_KEY)
         .endpoint(case.cloud)
-        .async_http_client(Arc::new(FetchClient::new(case.timeout)));
+        .async_http_client(Arc::new(TimedClient {
+            data: FetchClient::new(case.data_timeout),
+            others: FetchClient::new(Duration::from_millis(TIMEOUT_DEFAULT_MS)),
+        }));
     if let Some(data) = case.data {
         builder = builder.data_endpoint(data);
     }

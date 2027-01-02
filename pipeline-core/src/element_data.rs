@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -51,6 +51,7 @@ use ahash::RandomState;
 
 use crate::ci_map::ci_get;
 use crate::error::NoValueError;
+use crate::property::PropertyMetaData;
 use crate::value::PropertyValue;
 
 /// The behavior every element-data type must provide.
@@ -189,6 +190,36 @@ pub trait ElementData: Any + Send {
     /// of another type counts as returning `None`, because only data of its
     /// own type shows that its type is `Sync`.
     fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        None
+    }
+
+    /// The property metadata of the data source this data was made from, or
+    /// `None` when the data does not hold it. Defaults to `None`.
+    ///
+    /// A flow element's [`crate::FlowElement::properties`] can change when its
+    /// data source is refreshed. The JSON builder reads this list as well as
+    /// the element's, so a refresh leaves the JSON of an earlier flow data as
+    /// it is, as the
+    /// [data updates specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/data-updates.md#aspect-engine-features)
+    /// requires. Data that returns `None` is written with the element's list
+    /// alone.
+    fn source_properties(&self) -> Option<&[PropertyMetaData]> {
+        None
+    }
+
+    /// The string the data stores for a property, for data that holds its
+    /// values as strings and parses each into the property's type, as the
+    /// [values stored as strings](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/value-types.md#values-stored-as-strings)
+    /// section of the specification describes. `None` when the property has
+    /// no value or is not one the data holds, when a value that is not a
+    /// string was set directly, and for data that stores no strings, which
+    /// is the default. The `values_as_string` method of an engine's data
+    /// gives the reason a property has no value as well.
+    ///
+    /// A Boolean property that stores `Unknown` reads as `false` through
+    /// [`ElementData::get`], and as `Unknown` here. Data that forwards
+    /// [`ElementData::get`] to other data should forward this too.
+    fn stored_string(&self, _name: &str) -> Option<String> {
         None
     }
 }

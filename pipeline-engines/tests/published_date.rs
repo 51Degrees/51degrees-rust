@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -201,8 +201,7 @@ fn download(
         .decompress_content(false)
         .verify_md5(false)
         .verify_modified_since(false)
-        // On, so a programmatic check polls the URL. The first scheduled
-        // poll is a day away, after the test ends.
+        // The first scheduled poll is a day away, after the test ends.
         .automatic_updates_enabled(true)
         .polling_interval_seconds(24 * 60 * 60)
         .max_randomisation_seconds(0)

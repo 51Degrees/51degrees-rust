@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -57,7 +57,7 @@ use crate::state::FiftyOneState;
 /// pieces carry their state ([`FiftyOneState`]) themselves, so they do not
 /// constrain it. The returned router is the input router with:
 ///
-/// - `GET <javascript_endpoint>` routed to the JavaScript handler,
+/// - `GET` and `HEAD <javascript_endpoint>` routed to the JavaScript handler,
 /// - `POST <json_endpoint>` routed to the JSON handler,
 /// - the [`fiftyone_middleware`] layered over everything.
 ///

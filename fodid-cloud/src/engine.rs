@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -26,6 +26,9 @@ use std::sync::Arc;
 
 use once_cell::sync::OnceCell;
 
+#[cfg(test)]
+use fiftyone_cloud_request_engine::aspect::aspect_portion;
+use fiftyone_cloud_request_engine::aspect::{aspect_response, AspectResponse};
 use fiftyone_cloud_request_engine::{CloudRequestEngine, LicensedProducts};
 use fiftyone_fodid_core::{
     default_aspect_property_metadata, default_property_metadata, FodIdDataBase, FodIdEngine,
@@ -37,11 +40,10 @@ use fiftyone_pipeline_core::{
 };
 use fiftyone_pipeline_engines::{
     default_missing_property_reason, AspectEngine, AspectPropertyMetaData, EngineDeployment,
-    MissingPropertyResult,
+    MissingPropertyResult, MissingPropertySource,
 };
-use serde_json::Value;
 
-use crate::dto::map_fodid_object;
+use crate::dto::map_fodid_portion;
 
 /// The engine's name in log records and messages.
 const ENGINE_NAME: &str = "FodIdCloudEngine";
@@ -79,14 +81,15 @@ const ENGINE_NAME: &str = "FodIdCloudEngine";
 ///
 /// The request engine never stores a response made for one visitor in its
 /// response cache, and never serves one from it. A response is made for one
-/// visitor when it carries a 51Did, the browser tests' script or a sealed
-/// HumanConfidence result, or when it answers a request that carries a
-/// session id, a sequence, a JA4, HTTP/2 settings or a sealed HumanConfidence
-/// result to redeem. The cloud creates the 51Did values afresh for each
-/// request that asks for them, so each visitor receives the 51Did created for
-/// their own request. A web pipeline adds a session id and sequence to every
-/// request unless its sequence element is turned off, so there the cache
-/// rarely answers.
+/// visitor when it carries a 51Did, a non-empty JavaScript Property of
+/// `browserderived` or a sealed HumanConfidence result. The same applies
+/// when it answers a request that carries a session id, a sequence, a JA4,
+/// HTTP/2 settings or a sealed HumanConfidence result to redeem. The cloud
+/// creates new 51Did values for every request that asks for them, and each
+/// visitor receives the 51Did created for their own request. The cache
+/// rarely answers in a web pipeline, because a web pipeline adds a session
+/// id and sequence to every request unless its sequence element is turned
+/// off.
 ///
 /// # Metadata
 ///
@@ -148,6 +151,8 @@ pub struct FodIdCloudEngine {
     properties: OnceCell<Vec<PropertyMetaData>>,
     /// The aspect view of the same metadata.
     aspect_properties: OnceCell<Vec<AspectPropertyMetaData>>,
+    /// Why a 51Did is missing from a response, given with a Resource Key.
+    missing: OnceCell<Arc<MissingPropertySource>>,
 
     /// The shared default core metadata, returned before discovery completes.
     default_properties: Vec<PropertyMetaData>,
@@ -228,10 +233,12 @@ impl FodIdCloudEngine {
         };
         match Self::derive_metadata(products) {
             Some((core, aspect)) => {
+                self.set_missing(&aspect);
                 let _ = self.aspect_properties.set(aspect);
                 let _ = self.properties.set(core);
             }
             None => {
+                self.set_missing(&[]);
                 let _ = self.aspect_properties.set(Vec::new());
                 if self.properties.set(Vec::new()).is_ok()
                     && self.request_engine.resource_key().is_some()
@@ -246,46 +253,51 @@ impl FodIdCloudEngine {
         }
     }
 
-    /// Read the upstream cloud JSON, slice out the `fodid` aspect and build the
-    /// element data from it, or `None` when the request engine left no
-    /// response.
-    ///
-    /// Returns an [`Error::PipelineConfiguration`] when there is no cloud
-    /// request data, which almost always means no [`CloudRequestEngine`] ran
-    /// before this engine.
-    fn build_data(&self, data: &FlowData) -> Result<Option<FodIdDataBase>> {
-        let cloud = data.get(CloudRequestEngine::DATA_KEY).ok_or_else(|| {
-            Error::configuration(
-                "No cloud request data is present. This is probably because there \
-                 is no 'CloudRequestEngine' before the 'FodIdCloudEngine' in the \
-                 pipeline. This engine cannot produce results until that is \
-                 corrected.",
-            )
-        })?;
-
-        // An empty or absent response means the request engine failed and has
-        // already recorded its own error.
-        match cloud.json_response() {
-            Some(json) if !json.is_empty() => self.parse_json(json).map(Some),
-            _ => Ok(None),
+    /// Set the reason for each 51Did missing from a response. The reasons
+    /// name a Resource Key, so a License Key alone sets none, as for the
+    /// other cloud engines.
+    fn set_missing(&self, properties: &[AspectPropertyMetaData]) {
+        if self.request_engine.resource_key().is_some() {
+            let _ = self.missing.set(Arc::new(MissingPropertySource::new(
+                FODID_ELEMENT_DATA_KEY,
+                ENGINE_NAME,
+                EngineDeployment::Cloud,
+                self.data_source_tier(),
+                properties.to_vec(),
+            )));
         }
     }
 
-    /// Parse a full cloud response body into the element data, slicing out the
-    /// `fodid` member. Split out from [`FodIdCloudEngine::build_data`] so it can
-    /// be unit tested without a live pipeline.
-    fn parse_json(&self, json: &str) -> Result<FodIdDataBase> {
-        let root: Value = serde_json::from_str(json).map_err(|e| {
-            Error::configuration(format!("failed to parse the cloud JSON response: {e}"))
-        })?;
-
-        // The aspect lives under the `fodid` member. An absent or non-object
-        // member yields empty data rather than an error, so a response that
-        // simply carried no identifier still produces a valid (empty) result.
-        match root.get(FODID_ELEMENT_DATA_KEY) {
-            Some(fodid) => Ok(map_fodid_object(fodid)),
-            None => Ok(FodIdDataBase::new()),
+    /// Take the `fodid` portion of the cloud response through the shared
+    /// Cloud Aspect Engine processing in
+    /// [`fiftyone_cloud_request_engine::aspect`] and build the element data
+    /// from it, or `None` when the request engine left no response.
+    ///
+    /// Returns an [`Error::PipelineConfiguration`] when there is no cloud
+    /// request data, which almost always means no [`CloudRequestEngine`] ran
+    /// before this engine. A response with no `fodid` portion gives empty
+    /// data and no error. The data gives the reason for each 51Did the
+    /// portion leaves out.
+    fn build_data(&self, data: &FlowData) -> Result<Option<FodIdDataBase>> {
+        match aspect_response(data, FODID_ELEMENT_DATA_KEY, ENGINE_NAME)? {
+            AspectResponse::Portion(portion) => {
+                let mut element = map_fodid_portion(&portion);
+                if let Some(missing) = self.missing.get() {
+                    element
+                        .base_mut()
+                        .add_missing_property_source(Arc::clone(missing));
+                }
+                Ok(Some(element))
+            }
+            AspectResponse::NoResponse => Ok(None),
         }
+    }
+
+    /// Build the element data from a whole cloud response body, as
+    /// [`FodIdCloudEngine::build_data`] does from a pipeline's response.
+    #[cfg(test)]
+    fn parse_json(&self, json: &str) -> Result<FodIdDataBase> {
+        aspect_portion(json, FODID_ELEMENT_DATA_KEY).map(|portion| map_fodid_portion(&portion))
     }
 }
 
@@ -301,7 +313,9 @@ impl FlowElement for FodIdCloudEngine {
                     FODID_ELEMENT_DATA_KEY,
                     module_path!(),
                 );
-                FodIdDataBase::new()
+                let mut element = FodIdDataBase::new();
+                element.base_mut().mark_cloud_request_failed();
+                element
             }
         };
         data.get_or_add(FODID_DATA_KEY, || element)?;
@@ -411,6 +425,7 @@ impl FodIdCloudEngineBuilder {
             evidence_filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
             properties: OnceCell::new(),
             aspect_properties: OnceCell::new(),
+            missing: OnceCell::new(),
             default_properties: default_property_metadata(),
             default_aspect_properties: default_aspect_property_metadata(),
         })

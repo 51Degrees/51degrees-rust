@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -27,7 +27,9 @@
 //! default for part of its work.
 
 use fiftyone_cloud_request_engine::{PAGE_EVIDENCE, SEALED_RESULT_EVIDENCE};
-use fiftyone_pipeline_core::constants::{EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR};
+use fiftyone_pipeline_core::constants::{
+    EVIDENCE_NEVER_PASSED_ON, EVIDENCE_QUERY_PREFIX, EVIDENCE_SEPARATOR,
+};
 use fiftyone_pipeline_engines_fiftyone::constants::{EVIDENCE_SEQUENCE, EVIDENCE_SESSIONID};
 use fiftyone_pipeline_engines_fiftyone::SequenceElement;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -58,21 +60,27 @@ fn url_encode(text: &str) -> String {
         .replace(' ', "+")
 }
 
-/// Every `query.` evidence value apart from the session id and sequence, and
-/// apart from a sealed Human Confidence result and the page id sent with it,
-/// which a package never puts into the JavaScript Builder's output, as
+/// Every `query.` evidence value whose key an element in the pipeline accepts,
+/// as [Process](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/javascript-builder.md#process)
+/// says, apart from the session id and sequence, the keys in
+/// [`EVIDENCE_NEVER_PASSED_ON`], and apart from a sealed Human
+/// Confidence result and the page id sent with it, which a package never puts
+/// into the JavaScript Builder's output, as
 /// [What a package never exposes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes)
 /// says. Each is named by the text after `query.` in the key as it was
 /// given, with the name and value encoded as .NET's `WebUtility.UrlEncode`
 /// encodes them, in the order the evidence was added, as .NET gives them.
 pub fn get_parameters(context: &JavaScriptBuilderContext<'_>) -> Vec<(String, String)> {
     let query_prefix = format!("{EVIDENCE_QUERY_PREFIX}{EVIDENCE_SEPARATOR}");
+    let accepted = context.data().evidence_key_filter();
     let mut parameters = Vec::new();
 
     for entry in context.data().evidence().entries() {
         // Evidence keys are lowercased, and so are the excluded keys.
         let key = entry.key();
         if !key.starts_with(&query_prefix)
+            || !accepted.include(key)
+            || EVIDENCE_NEVER_PASSED_ON.contains(&key)
             || key.eq_ignore_ascii_case(EVIDENCE_SESSIONID)
             || key.eq_ignore_ascii_case(EVIDENCE_SEQUENCE)
             || key.eq_ignore_ascii_case(SEALED_RESULT_EVIDENCE)
@@ -144,17 +152,58 @@ pub fn render_user_prompt(context: &JavaScriptBuilderContext<'_>) -> bool {
 mod tests {
     use super::*;
     use crate::element::JavaScriptBuilderElement;
-    use fiftyone_pipeline_core::{Evidence, FlowData, Pipeline};
+    use fiftyone_pipeline_core::{
+        Evidence, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
+        PropertyMetaData, Result,
+    };
     use std::sync::Arc;
 
-    /// Build a flow data carrying the supplied evidence on a pipeline whose
-    /// only element is the JavaScript builder, without processing it.
+    /// An element that accepts the keys its filter includes, and does nothing.
+    struct Accepting<F>(F);
+
+    impl<F: EvidenceKeyFilter + 'static> FlowElement for Accepting<F> {
+        fn process(&self, _data: &mut FlowData) -> Result<()> {
+            Ok(())
+        }
+        fn data_key(&self) -> &str {
+            "accepting"
+        }
+        fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+            &self.0
+        }
+        fn properties(&self) -> &[PropertyMetaData] {
+            &[]
+        }
+    }
+
+    /// Accepts every key.
+    struct EveryKey;
+
+    impl EvidenceKeyFilter for EveryKey {
+        fn include(&self, _key: &str) -> bool {
+            true
+        }
+    }
+
+    /// Build a flow data carrying the supplied evidence on a pipeline of the
+    /// JavaScript builder and an element that accepts every key, without
+    /// processing it.
     fn flow_data_with(pairs: &[(&str, &str)]) -> FlowData {
+        flow_data_accepting(EveryKey, pairs)
+    }
+
+    /// Build a flow data as [`flow_data_with`] does, where the other element
+    /// accepts the keys the filter includes.
+    fn flow_data_accepting(
+        filter: impl EvidenceKeyFilter + 'static,
+        pairs: &[(&str, &str)],
+    ) -> FlowData {
         let mut builder = Evidence::builder();
         for (key, value) in pairs {
             builder = builder.add(*key, *value);
         }
         let pipeline = Pipeline::builder()
+            .add_element(Arc::new(Accepting(filter)))
             .add_element(Arc::new(JavaScriptBuilderElement::new()))
             .build()
             .expect("pipeline builds");
@@ -234,6 +283,129 @@ mod tests {
         let context = JavaScriptBuilderContext::new(&element, &data);
         assert_eq!(get_session_id(&context), "");
         assert_eq!(get_sequence(&context), 1);
+    }
+
+    #[test]
+    fn parameters_are_the_query_values_the_pipeline_accepts() {
+        let element = JavaScriptBuilderElement::new();
+        let data = flow_data_accepting(
+            EvidenceKeyFilterWhitelist::new(["query.accepted", "query.sequence", "header.x-field"]),
+            &[
+                ("Query.Accepted", "kept"),
+                ("query.field", "left-out"),
+                ("query.51D_field", "left-out"),
+                ("query.sequence", "3"),
+                ("header.x-field", "a-header"),
+                ("query.fod-js-object-name", "named"),
+            ],
+        );
+        assert_eq!(
+            get_parameters(&JavaScriptBuilderContext::new(&element, &data)),
+            [
+                ("Accepted".to_owned(), "kept".to_owned()),
+                ("fod-js-object-name".to_owned(), "named".to_owned()),
+            ]
+        );
+    }
+
+    /// Eight query keys are left out in any letter case though an element
+    /// accepts every key, and a name that only starts or ends like one stays.
+    #[test]
+    fn parameters_leave_out_the_evidence_never_passed_on() {
+        // Every key is checked before the test fails, so it names each one.
+        let mut given = Vec::new();
+        let element = JavaScriptBuilderElement::new();
+        for key in [
+            "query.signature",
+            "query.signature-input",
+            "query.signature-agent",
+            "query.host",
+            "query.protocol",
+            "query.request-method",
+            "query.request-path",
+            "query.request-query",
+        ] {
+            for spelling in [key.to_owned(), key.to_uppercase()] {
+                given.extend(parameters(&[(&spelling, "value")]));
+            }
+            let data =
+                flow_data_accepting(EvidenceKeyFilterWhitelist::new([key]), &[(key, "value")]);
+            let context = JavaScriptBuilderContext::new(&element, &data);
+            given.extend(get_parameters(&context));
+        }
+        assert_eq!(given, []);
+        for name in ["hosts", "a.host", "signature-input-2", "request"] {
+            let key = format!("query.{name}");
+            assert_eq!(
+                parameters(&[(&key, "value")]),
+                [(name.to_owned(), "value".to_owned())]
+            );
+        }
+    }
+
+    /// Includes one key in one letter case.
+    struct OneSpelling(&'static str);
+
+    impl EvidenceKeyFilter for OneSpelling {
+        fn include(&self, key: &str) -> bool {
+            key == self.0
+        }
+    }
+
+    /// The filter is asked with the key in lower case, as evidence holds it,
+    /// and the parameter has the name as it was given.
+    #[test]
+    fn a_filter_that_heeds_letter_case_is_asked_in_lower_case() {
+        let element = JavaScriptBuilderElement::new();
+        for (accepted, expected) in [
+            (
+                "query.accepted",
+                vec![("Accepted".to_owned(), "kept".to_owned())],
+            ),
+            ("Query.Accepted", Vec::new()),
+        ] {
+            let data = flow_data_accepting(OneSpelling(accepted), &[("Query.Accepted", "kept")]);
+            assert_eq!(
+                get_parameters(&JavaScriptBuilderContext::new(&element, &data)),
+                expected,
+                "{accepted}"
+            );
+        }
+    }
+
+    /// It counts wherever that element is.
+    #[test]
+    fn a_key_any_element_accepts_is_a_parameter() {
+        for place in ["before the builder", "after the builder", "in a group"] {
+            let accepting: Arc<dyn FlowElement> =
+                Arc::new(Accepting(EvidenceKeyFilterWhitelist::new([
+                    "query.accepted",
+                ])));
+            let builder: Arc<dyn FlowElement> = Arc::new(JavaScriptBuilderElement::new());
+            let pipeline = match place {
+                "before the builder" => Pipeline::builder()
+                    .add_element(accepting)
+                    .add_element(builder),
+                "after the builder" => Pipeline::builder()
+                    .add_element(builder)
+                    .add_element(accepting),
+                _ => Pipeline::builder().add_parallel_elements([builder, accepting]),
+            }
+            .build()
+            .expect("pipeline builds");
+            let data = pipeline.create_flow_data_with(
+                Evidence::builder()
+                    .add("query.accepted", "kept")
+                    .add("query.field", "left-out")
+                    .build(),
+            );
+            let element = JavaScriptBuilderElement::new();
+            assert_eq!(
+                get_parameters(&JavaScriptBuilderContext::new(&element, &data)),
+                [("accepted".to_owned(), "kept".to_owned())],
+                "{place}"
+            );
+        }
     }
 
     #[test]

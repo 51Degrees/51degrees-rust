@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -32,9 +32,10 @@ use fodid_client::{
 };
 use stand_in::StandIn;
 
-const LICENSE_KEY: &str = "LK-test-0000-ABCD";
+// No run of four digits, as a port number in a message can hold one.
+const LICENSE_KEY: &str = "LK-test-fake-ABCD";
 const SEALED: &str = "c2VhbGVkLXRlc3QtdmFsdWU=";
-const TRANSACTION: &str = "txn-test-1234";
+const TRANSACTION: &str = "txn-test-fake";
 
 fn client(base: &str) -> HumanConfidenceClient {
     HumanConfidenceClient::builder(LICENSE_KEY)
@@ -87,6 +88,27 @@ fn assert_no_part(text: &str, secret: &str) {
     for part in characters.windows(4) {
         let part: String = part.iter().collect();
         assert!(!text.contains(&part), "'{part}' of a secret is in: {text}");
+    }
+}
+
+/// A null reason in the body leaves out what the call sent, and everything
+/// else in the body stays as it came.
+#[tokio::test]
+async fn a_null_reason_in_the_body_leaves_out_what_the_call_sent() {
+    let answer = |shown: [&str; 3]| {
+        format!(
+            r#"{{"status":"expired","other":"{SEALED}","humanConfidenceNullReason":"Not with {}, {}, or {}."}}"#,
+            shown[0], shown[1], shown[2]
+        )
+    };
+    let sent = answer([SEALED, TRANSACTION, LICENSE_KEY]);
+    for status in [200, 503] {
+        let cloud = StandIn::answering(status, &sent, &[]);
+        let result = client(&cloud.base)
+            .redeem(SEALED, Some(TRANSACTION))
+            .await
+            .expect("the redemption answers");
+        assert_eq!(result.body(), answer(["(hidden)"; 3]), "{status}");
     }
 }
 
@@ -216,12 +238,27 @@ async fn any_other_status_is_an_error_holding_no_secret() {
 }
 
 #[tokio::test]
+async fn each_part_of_a_license_key_setting_is_hidden_in_an_error() {
+    for status in [400, 500] {
+        let cloud = StandIn::answering(status, r#"{"errors":["Refused secondkey2."]}"#, &[]);
+        let error = HumanConfidenceClient::builder("FIRSTKEY1|SECONDKEY2")
+            .endpoint(&cloud.base)
+            .build()
+            .expect("the client builds")
+            .redeem(SEALED, Some(TRANSACTION))
+            .await
+            .expect_err("an error");
+        assert!(error.to_string().contains("Refused (hidden)."), "{error}");
+    }
+}
+
+#[tokio::test]
 async fn a_request_that_does_not_complete_is_an_error_holding_no_secret() {
-    // A port that was bound and let go, so nothing listens on it.
-    let base = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}/api/v4/", listener.local_addr().unwrap())
-    };
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let client_end = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let base = format!("http://{}/api/v4/", client_end.local_addr().unwrap());
     let error = client(&base)
         .redeem(SEALED, Some(TRANSACTION))
         .await

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -156,6 +156,53 @@ pub fn compare_keys(left: &str, right: &str) -> Ordering {
     lp.cmp(&rp).then_with(|| lk.cmp(rk))
 }
 
+/// The names of the credentials of the request.
+const CREDENTIAL_NAMES: [&str; 2] = ["authorization", "proxy-authorization"];
+
+/// The name of the address of the page before.
+const REFERER_NAME: &str = "referer";
+
+/// Whether `key` is `name`, as the whole key or after a `.`, without regard to
+/// case.
+fn is_key_or_ends_with(key: &str, name: &str) -> bool {
+    let Some(start) = key.len().checked_sub(name.len()) else {
+        return false;
+    };
+    let (rest, end) = key.as_bytes().split_at(start);
+    end.eq_ignore_ascii_case(name.as_bytes())
+        && (rest.is_empty() || rest.ends_with(constants::EVIDENCE_SEPARATOR.as_bytes()))
+}
+
+/// What the cloud request engine and usage sharing pass on of `value`, the
+/// value of the evidence `key`, or `None` where they leave it out.
+///
+/// The credentials of the request are left out. The address of the page before
+/// is passed on as the address of a page alone. Every other value is given
+/// back as it is. Keys are compared without regard to case. See
+/// [What is never shared](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/usage-sharing-element.md#what-is-never-shared).
+///
+/// ```
+/// use fiftyone_pipeline_core::passed_on_value;
+///
+/// assert_eq!(passed_on_value("header.authorization", "Basic YQ=="), None);
+/// assert_eq!(
+///     passed_on_value("header.referer", "https://example.com/a?b=1"),
+///     Some("https://example.com/a")
+/// );
+/// ```
+pub fn passed_on_value<'a>(key: &str, value: &'a str) -> Option<&'a str> {
+    if CREDENTIAL_NAMES
+        .iter()
+        .any(|name| is_key_or_ends_with(key, name))
+    {
+        return None;
+    }
+    if is_key_or_ends_with(key, REFERER_NAME) {
+        return value.split(['?', '#']).next();
+    }
+    Some(value)
+}
+
 /// One stored value, with the key as first spelled when that differs from
 /// the lowercase key the map holds it under.
 #[derive(Debug, Clone)]
@@ -199,6 +246,8 @@ pub struct Evidence {
     entries: EntryMap,
     /// The web request under [`constants::EVIDENCE_HTTP_REQUEST_KEY`].
     http_request: Option<Arc<Evidence>>,
+    /// True where the filter this was built with did not know its keys yet.
+    keys_unknown: bool,
 }
 
 impl Evidence {
@@ -213,6 +262,7 @@ impl Evidence {
         Evidence {
             entries: IndexMap::with_hasher(self.entries.hasher().clone()),
             http_request: None,
+            keys_unknown: false,
         }
     }
 
@@ -247,6 +297,14 @@ impl Evidence {
     /// it as an evidence value, whatever its filter names.
     pub fn http_request(&self) -> Option<&Evidence> {
         self.http_request.as_deref()
+    }
+
+    /// Whether the filter a web integration built this with knew the keys it
+    /// accepts, as [`EvidenceKeyFilter::keys_known`] says. Where false, the
+    /// evidence can lack values of the web request that an element accepts.
+    /// True for evidence no web integration built.
+    pub fn keys_known(&self) -> bool {
+        !self.keys_unknown
     }
 
     /// True if the store contains the given key (matched case-insensitively).
@@ -324,6 +382,7 @@ impl Evidence {
 pub struct EvidenceBuilder {
     entries: EntryMap,
     http_request: Option<Arc<Evidence>>,
+    keys_unknown: bool,
 }
 
 impl EvidenceBuilder {
@@ -332,6 +391,7 @@ impl EvidenceBuilder {
         EvidenceBuilder {
             entries: EntryMap::default(),
             http_request: None,
+            keys_unknown: false,
         }
     }
 
@@ -364,11 +424,20 @@ impl EvidenceBuilder {
         self
     }
 
+    /// Say whether the filter the evidence is built with knows the keys it
+    /// accepts, read back with [`Evidence::keys_known`]. True unless given.
+    /// Returns `self` for chaining.
+    pub fn keys_known(mut self, known: bool) -> Self {
+        self.keys_unknown = !known;
+        self
+    }
+
     /// Consume the builder and produce the immutable [`Evidence`].
     pub fn build(self) -> Evidence {
         Evidence {
             entries: self.entries,
             http_request: self.http_request,
+            keys_unknown: self.keys_unknown,
         }
     }
 }
@@ -455,6 +524,38 @@ pub trait EvidenceKeyFilter: Send + Sync {
     /// pattern.
     fn named_keys(&self) -> Option<Vec<String>> {
         None
+    }
+
+    /// A number that grows each time the filter replaces the keys it accepts,
+    /// as an on-premise engine's does when a data file is loaded. The default
+    /// is always 0, which suits a filter whose keys stay the same.
+    ///
+    /// A consumer that keeps the filter's keys, such as the web `Vary` list,
+    /// collects them again when this changes. A filter stores its new keys
+    /// before it gives the new number. A filter that wraps another forwards
+    /// this.
+    fn keys_version(&self) -> u64 {
+        0
+    }
+
+    /// Whether the filter knows the keys it accepts. The default is true. A
+    /// filter that has yet to learn them, as a cloud request engine's does
+    /// until the service has given its list, gives false. A web integration
+    /// then marks the evidence it builds (see [`Evidence::keys_known`]).
+    ///
+    /// A filter that wraps another and accepts the same keys forwards this.
+    /// One that leaves keys out does not, so that no element takes them from
+    /// the web request.
+    fn keys_known(&self) -> bool {
+        true
+    }
+
+    /// The `header.` keys, lowercased, that a `Vary` header names beside
+    /// those in [`EvidenceKeyFilter::named_keys`]. A filter gives here a
+    /// header that can change its element's result and that a caller should
+    /// not learn to send. The default is none.
+    fn unlisted_vary_keys(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -567,11 +668,70 @@ impl EvidenceKeyFilter for EvidenceKeyFilterAggregator {
         keys.dedup();
         Some(keys)
     }
+
+    /// True when every child knows its keys.
+    fn keys_known(&self) -> bool {
+        self.filters.iter().all(|filter| filter.keys_known())
+    }
+
+    /// The sum of the children's numbers, which grows when any of them does.
+    fn keys_version(&self) -> u64 {
+        self.filters
+            .iter()
+            .fold(0, |sum, filter| sum.wrapping_add(filter.keys_version()))
+    }
+
+    /// The union of the children's keys.
+    fn unlisted_vary_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .filters
+            .iter()
+            .flat_map(|filter| filter.unlisted_vary_keys())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The credentials are left out, the address of the page before is passed
+    /// on as the address of a page alone, and every other value is unchanged.
+    #[test]
+    fn the_value_passed_on_for_a_key() {
+        const PAGE: &str = "https://example.com/a";
+        for key in [
+            "header.authorization",
+            "Header.Authorization",
+            "header.proxy-authorization",
+            "HEADER.PROXY-AUTHORIZATION",
+            "server.header.authorization",
+        ] {
+            assert_eq!(passed_on_value(key, "Basic YQ=="), None, "{key}");
+        }
+        for key in ["header.x-authorization", "header.authorization-x", ""] {
+            assert_eq!(passed_on_value(key, "a?b"), Some("a?b"), "{key}");
+        }
+        for key in ["header.referer", "HEADER.Referer", "server.header.referer"] {
+            for (rest, expected) in [
+                ("", PAGE.to_owned()),
+                ("?", PAGE.to_owned()),
+                ("?q=1?r=2", PAGE.to_owned()),
+            ] {
+                assert_eq!(
+                    passed_on_value(key, &format!("{PAGE}{rest}")),
+                    Some(expected.as_str()),
+                    "{key} {rest}"
+                );
+            }
+            assert_eq!(passed_on_value(key, "?q=1"), Some(""), "{key}");
+            assert_eq!(passed_on_value(key, ""), Some(""), "{key}");
+        }
+        assert_eq!(passed_on_value("header.x-referer", "a?b"), Some("a?b"));
+    }
 
     /// The web request is read through its own accessor, never as one of the
     /// text values, so nothing that reads the text values sees it.

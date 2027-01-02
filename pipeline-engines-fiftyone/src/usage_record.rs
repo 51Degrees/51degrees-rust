@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -29,6 +29,8 @@
 
 use std::borrow::Cow;
 use std::fmt::{self, Write as _};
+
+use fiftyone_pipeline_core::redact::{hide_apart, license_keys};
 
 use crate::constants::SHARE_USAGE_MAX_EVIDENCE_LENGTH;
 use crate::usage_sink::UsageSink;
@@ -168,6 +170,56 @@ impl UsageRecord {
                 entries: vec![entry],
             }),
         }
+    }
+}
+
+/// The evidence fields whose value is a License Key.
+const LICENSE_KEY_FIELDS: [&str; 3] = ["license-key", "license", "licence"];
+
+/// The evidence fields that hold a sealed Human Confidence result, the id of
+/// its page, or its transaction.
+const SEALED_FIELDS: [&str; 4] = [
+    "humanconfidence",
+    "humanconfidencepage",
+    "transaction",
+    "challenge",
+];
+
+/// The values in a batch that a log entry about it leaves out, being each
+/// License Key, sealed Human Confidence result, page id, and transaction in the
+/// evidence, as each record holds it. The requests are over when a batch is
+/// sent, so there is no flow data to ask the pipeline's elements with.
+pub(crate) struct Withheld {
+    license_keys: Vec<String>,
+    others: Vec<String>,
+}
+
+impl Withheld {
+    pub(crate) fn of(records: &[UsageRecord]) -> Self {
+        let mut withheld = Withheld {
+            license_keys: Vec::new(),
+            others: Vec::new(),
+        };
+        for (prefix, name, value) in records.iter().flat_map(UsageRecord::evidence) {
+            // A key with no field, such as `.transaction`, is a name whole.
+            let field = if prefix.is_empty() {
+                name.trim_start_matches('.')
+            } else {
+                name
+            };
+            let is = |names: &[&str]| names.iter().any(|name| field.eq_ignore_ascii_case(name));
+            if is(&LICENSE_KEY_FIELDS) {
+                withheld.license_keys.extend(license_keys(value));
+            } else if is(&SEALED_FIELDS) {
+                withheld.others.push(value.to_owned());
+            }
+        }
+        withheld
+    }
+
+    /// `text` without the values.
+    pub(crate) fn leave_out(&self, text: &str) -> String {
+        hide_apart(text, &self.license_keys, &self.others).into_owned()
     }
 }
 

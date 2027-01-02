@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -49,6 +49,9 @@ use std::time::Duration;
 
 #[cfg(feature = "reqwest-client")]
 use fiftyone_pipeline_core::redact::redact;
+use fiftyone_pipeline_core::redact::HIDDEN;
+
+use crate::engine::shown_value;
 
 /// The outcome of a completed HTTP request to the cloud service.
 ///
@@ -63,7 +66,8 @@ pub struct CloudHttpResponse {
     /// for transport-level failures surfaced by the service, plain text.
     pub body: String,
     /// The value of the `Retry-After` header, if the service supplied one. This
-    /// is parsed by the engine into a retry hint, chiefly for `429` responses.
+    /// is parsed by the engine into a retry hint, chiefly for `429` responses,
+    /// whose error message ends with the value.
     pub retry_after: Option<String>,
 }
 
@@ -91,7 +95,11 @@ pub enum HttpMethod {
 }
 
 /// A single request the engine asks a [`CloudHttpClient`] to perform.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` leaves out the query string of the address and the value of
+/// each form field that is a license key, a sealed result, or a transaction,
+/// and masks a resource key.
+#[derive(Clone)]
 pub struct CloudHttpRequest {
     /// The HTTP method.
     pub method: HttpMethod,
@@ -106,6 +114,26 @@ pub struct CloudHttpRequest {
     /// The value to set the `Origin` header to, if a cloud-request origin is
     /// configured. `None` leaves the header unset.
     pub origin: Option<String>,
+}
+
+impl std::fmt::Debug for CloudHttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let form: Vec<_> = self
+            .form
+            .iter()
+            .map(|(name, value)| (name, shown_value(name, value)))
+            .collect();
+        let url = match self.url.split_once('?') {
+            Some((endpoint, _)) => format!("{endpoint}?{HIDDEN}"),
+            None => self.url.clone(),
+        };
+        f.debug_struct("CloudHttpRequest")
+            .field("method", &self.method)
+            .field("url", &url)
+            .field("form", &form)
+            .field("origin", &self.origin)
+            .finish()
+    }
 }
 
 /// The transport used to send requests to the cloud service.

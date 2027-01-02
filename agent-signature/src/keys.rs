@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -114,6 +114,34 @@ impl JsonWebKey {
     }
 }
 
+/// The most levels of objects and arrays a key directory or an agent card may
+/// have, the outermost one included.
+const MAXIMUM_JSON_DEPTH: usize = 64;
+
+/// Read JSON text, or `None` where it is not JSON or is nested more than
+/// `MAXIMUM_JSON_DEPTH` levels deep.
+fn read_json(json: &str) -> Option<Value> {
+    serde_json::from_str(json)
+        .ok()
+        .filter(|root| is_within_depth(root, MAXIMUM_JSON_DEPTH))
+}
+
+/// Whether the value has at most `levels` levels of objects and arrays.
+fn is_within_depth(value: &Value, levels: usize) -> bool {
+    match value {
+        Value::Array(items) => {
+            levels > 0 && items.iter().all(|item| is_within_depth(item, levels - 1))
+        }
+        Value::Object(members) => {
+            levels > 0
+                && members
+                    .values()
+                    .all(|item| is_within_depth(item, levels - 1))
+        }
+        _ => true,
+    }
+}
+
 /// A key directory, or the keys an agent card carries inline.
 #[derive(Debug, Clone)]
 pub(crate) struct KeyDirectory {
@@ -125,7 +153,7 @@ pub(crate) struct KeyDirectory {
 impl KeyDirectory {
     /// Read a directory from its JSON text.
     pub(crate) fn parse_text(json: &str) -> Option<KeyDirectory> {
-        match serde_json::from_str::<Value>(json).ok()? {
+        match read_json(json)? {
             Value::Object(root) => KeyDirectory::parse(&root),
             _ => None,
         }
@@ -183,7 +211,7 @@ impl AgentCard {
     /// Read a card fetched from `card_url`. A card whose `client_id` is not
     /// that address, or that carries both `jwks` and `jwks_uri`, is refused.
     pub(crate) fn parse_text(json: &str, card_url: &str) -> Option<AgentCard> {
-        let Value::Object(root) = serde_json::from_str::<Value>(json).ok()? else {
+        let Value::Object(root) = read_json(json)? else {
             return None;
         };
         let client_id = get_string(&root, "client_id").filter(|id| !id.is_empty())?;

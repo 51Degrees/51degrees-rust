@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -111,8 +111,15 @@ pub const STATUS_TIMEOUT: &str = "Timeout";
 /// The signature checked out against a key the agent publishes.
 pub const STATUS_VERIFIED: &str = "Verified";
 
-/// No `Signature` and no `Signature-Input` header was present.
+/// No `Signature` and no `Signature-Input` header was present. One that holds
+/// only spaces and tabs counts as not present.
 pub const REASON_NO_SIGNATURE: &str = "NoSignature";
+
+/// The request has no signature headers, and its query string or form has a
+/// Web Bot Auth signature that another server passed on. The element does not
+/// check it, because forwarded evidence is not trusted. Reported with
+/// Unverified.
+pub const REASON_FORWARDED_NOT_TRUSTED: &str = "ForwardedNotTrusted";
 
 /// One of the two headers was present without the other, or one of the three
 /// headers could not be read.
@@ -163,6 +170,10 @@ pub const REASON_KEY_EXPIRED: &str = "KeyExpired";
 
 /// The signature uses an algorithm this element does not verify.
 pub const REASON_UNSUPPORTED_ALGORITHM: &str = "UnsupportedAlgorithm";
+
+/// The signature base would have held more than 64 KB, so the signature was
+/// not checked.
+pub const REASON_BASE_TOO_LARGE: &str = "BaseTooLarge";
 
 /// The signature did not check out against the key the agent publishes.
 pub const REASON_SIGNATURE_MISMATCH: &str = "SignatureMismatch";
@@ -262,13 +273,33 @@ pub const DEFAULT_TRUST_FORWARDED_EVIDENCE: bool = false;
 /// sent the request, so the size has to be held down.
 pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
-/// The most key directory fetches one element runs at once. Each fetch runs
-/// on a thread of its own and the sender of a request chooses the address,
-/// so without a bound a stream of requests naming new addresses that never
-/// answer would hold a thread each for the whole fetch timeout. A fetch that
-/// cannot start because the bound is reached reports DirectoryUnavailable,
-/// and a later request for that directory tries again.
-pub const MAXIMUM_FETCHES_RUNNING: usize = 64;
+/// The default for the most key directory and agent card fetches one element
+/// runs at once, each on a thread of its own. Once this many are running, a new
+/// one takes the place of an older one or doesn't start. A request whose fetch
+/// doesn't start, or is ended, reports DirectoryUnavailable, and a later request
+/// for that directory tries again.
+pub const DEFAULT_MAXIMUM_FETCHES: usize = 256;
+
+/// The default for the most key directory and agent card fetches one element
+/// starts in a second. As many as may run at once may start together before
+/// this applies.
+pub const DEFAULT_MAXIMUM_FETCHES_PER_SECOND: usize = 128;
+
+/// The most that either setting for the number of fetches may be.
+pub const MOST_FETCHES: usize = 10_000;
+
+/// The most key directory fetches an element runs at once unless it is set,
+/// which is [`DEFAULT_MAXIMUM_FETCHES`].
+pub const MAXIMUM_FETCHES_RUNNING: usize = DEFAULT_MAXIMUM_FETCHES;
+
+/// The most host names one built-in client has the system's resolver look up at
+/// once. Each lookup runs on a thread of its own. Past this many, the client
+/// asks the DNS servers in `/etc/resolv.conf` itself, which reads no hosts file.
+/// Where there are none, the fetch reports DirectoryUnavailable, and a later
+/// request for that directory tries again. A registry of agent cards, or a card one lists, is
+/// tried again when the registry is next read. The built-in client has a bound
+/// of its own for them.
+pub const MAXIMUM_LOOKUPS_RUNNING: usize = 256;
 
 /// The longest period any of the builder's period settings may be given.
 pub const MAXIMUM_PERIOD: Duration = Duration::from_secs(365 * 24 * 60 * 60);

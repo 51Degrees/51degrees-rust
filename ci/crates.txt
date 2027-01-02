@@ -40,3 +40,8 @@ fiftyone-pipeline-web
 fiftyone-pipeline-web-axum
 fiftyone-ip-intelligence
 fiftyone-device-detection
+fiftyone-device-detection-property-keyed
+fiftyone-device-detection-robots-txt
+fiftyone-pipeline-translation
+fiftyone-ip-intelligence-translation
+fiftyone-agent-signature

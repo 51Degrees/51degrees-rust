@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -410,13 +410,47 @@ fn property_values_are_read_from_the_data_file() {
     );
 
     assert_eq!(engine.property_values("NotAProperty").unwrap(), None);
-    // Names are matched exactly, as .NET matches them.
-    assert_eq!(engine.property_values("ismobile").unwrap(), None);
+}
+
+/// A property is found by its name in any case in each lookup of values, for
+/// a data file property and for a match metric.
+#[test]
+fn property_values_are_found_ignoring_the_case_of_the_property_name() {
+    let Some(engine) = engine(&["IsMobile"]) else {
+        return;
+    };
+    for (name, others, value) in [
+        ("IsMobile", ["ismobile", "ISMOBILE"], "True"),
+        ("Method", ["method", "METHOD"], "PREDICTIVE"),
+    ] {
+        let values = engine.property_values(name).unwrap();
+        assert!(values.is_some(), "{name}");
+        for other in others {
+            assert_eq!(engine.property_values(other).unwrap(), values, "{other}");
+            assert_eq!(
+                engine.property_value_range(other, 0..1).unwrap(),
+                engine.property_value_range(name, 0..1).unwrap(),
+                "{other}"
+            );
+            assert_eq!(
+                engine.property_value_count(other),
+                engine.property_value_count(name),
+                "{other}"
+            );
+            let found = engine.property_value(other, value).unwrap();
+            assert!(found.is_some(), "{other}");
+            assert_eq!(
+                found,
+                engine.property_value(name, value).unwrap(),
+                "{other}"
+            );
+        }
+    }
 }
 
 /// One value is found by its name for a property the engine was opened with,
 /// one it was opened without and a match metric, and is the one the whole
-/// list holds. Both names are matched exactly, as .NET matches them.
+/// list holds. The value's name is matched exactly, as .NET matches it.
 #[test]
 fn a_property_value_is_found_by_its_exact_name() {
     let Some(engine) = engine(&["IsMobile"]) else {
@@ -448,7 +482,6 @@ fn a_property_value_is_found_by_its_exact_name() {
         ("IsMobile", "Safari"),
         ("Method", "performance"),
         ("MatchedNodes", "0"),
-        ("ismobile", "True"),
         ("NotAProperty", "True"),
     ] {
         assert_eq!(
@@ -511,7 +544,6 @@ fn a_range_of_property_values_is_that_part_of_the_list() {
         engine.property_value_range("NotAProperty", 0..5).unwrap(),
         None
     );
-    assert_eq!(engine.property_value_count("ismobile"), None);
 }
 
 /// An engine restricted to IsMobile and asked for BrowserName, for a

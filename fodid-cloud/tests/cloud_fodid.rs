@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -351,7 +351,7 @@ fn a_failed_request_records_that_the_51did_engine_did_not_process() {
         .get(FODID_DATA_KEY)
         .expect("identifier data is present after a failed request");
     assert!(!fodid.id_prob_global().has_value());
-    assert!(!fodid.base().cloud_request_failed());
+    assert!(fodid.base().cloud_request_failed());
 }
 
 /// The flags byte of a random 51Did created for non-marketing use. Bits 6 and

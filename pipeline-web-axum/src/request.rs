@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -32,12 +32,16 @@
 //! # How each source is read
 //!
 //! - **Headers** come from the request [`HeaderMap`], whose names are always
-//!   lower case. A header whose value is not valid UTF-8 is skipped, because
-//!   evidence values are strings. Where the request URI carries the
-//!   authority, as the `:authority` of an HTTP/2 request and the absolute form
-//!   of an HTTP/1.1 request do, the authority is given as the `host` header
-//!   and any Host header sent is left out, because RFC 9113 section 8.3.1 and
-//!   RFC 9112 section 3.2.2 say a server reads the authority from there.
+//!   lower case. A header line is skipped where its value holds anything but
+//!   visible ASCII characters, spaces, and tabs. Where the request URI carries
+//!   the authority, as the `:authority` of an HTTP/2 request and the absolute
+//!   form of an HTTP/1.1 request do, the authority without its user part is
+//!   given as the `host` header and any Host header sent is left out, because
+//!   RFC 9113 section 8.3.1 and RFC 9112 section 3.2.2 say a server reads the
+//!   authority from there. A target that starts with `http:` or `https:` and
+//!   has no authority, such as `http:a`, gives no `host` header, and its path
+//!   is what follows the scheme. That needs the method. With no method
+//!   attached, such a target is read as an authority.
 //! - **Cookies** are parsed from every `Cookie` header, split on `;` then on the
 //!   first `=`, with the name and value trimmed. This is the standard
 //!   `name=value; name2=value2` cookie grammar and needs no external crate.
@@ -55,6 +59,9 @@
 //! - **Protocol** is `https` when an `X-Forwarded-Proto` header says so, when a
 //!   `Forwarded` header carries `proto=https`, or when the request URI carries
 //!   an `https` scheme. Otherwise it is `http`.
+//! - **Scheme of the connection** is empty, because axum does not say whether
+//!   the connection is secured. Where an element needs it, as the agent
+//!   signature element can, set its fixed scheme.
 //! - **Method** is the one attached with [`AxumRequestData::with_method`], as
 //!   the middleware and the endpoint handlers do, and absent otherwise.
 //! - **Request target** is the request URI's path and query, whose bytes are
@@ -80,6 +87,9 @@ const HEADER_FORWARDED: &str = "forwarded";
 const HEADER_COOKIE: &str = "cookie";
 /// The `Host` request header.
 const HEADER_HOST: &str = "host";
+/// The http and https schemes, whose addresses always name a host, each with
+/// its colon.
+const SCHEMES_WITH_A_HOST: [&str; 2] = ["http:", "https:"];
 /// The request target of an `OPTIONS` request for the whole server.
 const ASTERISK_FORM: &str = "*";
 
@@ -158,17 +168,36 @@ impl<'a> AxumRequestData<'a> {
 
     /// Attach the request method, which decides whether a matching
     /// `If-None-Match` gets a `304` or a `412` (see
-    /// [`fiftyone_pipeline_web::RequestData::method`]). Returns `self` for
-    /// chaining.
+    /// [`fiftyone_pipeline_web::RequestData::method`]), and how a target such
+    /// as `http:a` is read, as the module's documentation says. Returns `self`
+    /// for chaining.
     pub fn with_method(mut self, method: Method) -> Self {
         self.method = Some(method);
         self
     }
 
     /// Find the first header value with the given (lowercase) name as a string,
-    /// skipping a value that is not valid UTF-8.
+    /// or none where that value holds anything but visible ASCII characters,
+    /// spaces, and tabs.
     fn header_str(&self, name: &str) -> Option<&str> {
         self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    /// The path of a target that is an http or https address with no authority,
+    /// such as `http:` or `http:a`, being what follows the scheme, or none for
+    /// any other target. The http crate reads such a target as an authority.
+    /// Whether it can be one depends on the method (RFC 9112 section 3.2), so
+    /// with no method attached the crate's reading stands.
+    fn path_with_no_authority(&self) -> Option<&str> {
+        let target = self.uri.authority()?.as_str();
+        let method = self.method.as_ref()?;
+        if self.uri.scheme().is_some() || *method == Method::CONNECT {
+            return None;
+        }
+        SCHEMES_WITH_A_HOST.iter().find_map(|scheme| {
+            let (start, path) = target.split_at_checked(scheme.len())?;
+            start.eq_ignore_ascii_case(scheme).then_some(path)
+        })
     }
 }
 
@@ -177,8 +206,17 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
         // Over HTTP/2 hyper puts the :authority into the URI and adds no Host
         // header, and an absolute form target carries the authority too. A
         // server reads the authority from there and ignores Host, so it is
-        // given in Host's place, first, as RFC 9110 section 7.2 places Host.
-        let authority = self.uri.authority().map(|authority| authority.as_str());
+        // given in Host's place, first, as RFC 9110 section 7.2 places Host. The
+        // user part of an authority is no part of the host. A target that
+        // starts with http: or https: and has no authority gives no host,
+        // where the method is known and is not CONNECT.
+        let no_host = self.path_with_no_authority().is_some();
+        let authority = self.uri.authority().filter(|_| !no_host).map(|authority| {
+            let authority = authority.as_str();
+            authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host)
+        });
         let mut headers = Vec::with_capacity(self.headers.len() + 1);
         if let Some(authority) = authority {
             headers.push((HEADER_HOST.to_owned(), authority.to_owned()));
@@ -186,7 +224,9 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
         headers.extend(
             self.headers
                 .iter()
-                .filter(|(name, _)| authority.is_none() || name.as_str() != HEADER_HOST)
+                .filter(|(name, _)| {
+                    (authority.is_none() && !no_host) || name.as_str() != HEADER_HOST
+                })
                 .filter_map(|(name, value)| {
                     value
                         .to_str()
@@ -267,6 +307,10 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https"))
     }
 
+    fn connection_scheme(&self) -> Option<String> {
+        Some(String::new())
+    }
+
     fn method(&self) -> Option<String> {
         self.method
             .as_ref()
@@ -274,15 +318,15 @@ impl fiftyone_pipeline_web::RequestData for AxumRequestData<'_> {
     }
 
     fn request_target(&self) -> Option<String> {
+        if let Some(path) = self.path_with_no_authority() {
+            return Some(path.to_owned());
+        }
         // The http crate keeps the path and query bytes as sent. The
-        // authority form of CONNECT has neither, so it gives no request line,
-        // and RFC 9112 section 3.3 gives the asterisk form an empty path and
-        // query.
-        let target = self.uri.path_and_query()?.as_str();
-        Some(if target == ASTERISK_FORM {
-            String::new()
-        } else {
-            target.to_owned()
+        // authority form of CONNECT has neither, and RFC 9112 section 3.3
+        // gives both that form and the asterisk form an empty path and query.
+        Some(match self.uri.path_and_query() {
+            Some(target) if target.as_str() != ASTERISK_FORM => target.as_str().to_owned(),
+            _ => String::new(),
         })
     }
 }
@@ -460,6 +504,91 @@ mod tests {
     }
 
     #[test]
+    fn the_authority_in_the_target_is_the_only_host_given() {
+        let uri: Uri = "http://example.com:8080/page".parse().unwrap();
+        for host in ["example.com:8080", "example.com", "example.com:9090"] {
+            let headers = headers_with(&[("host", host)]);
+            assert_eq!(
+                AxumRequestData::new(&headers, &uri).headers(),
+                vec![("host".to_owned(), "example.com:8080".to_owned())],
+                "{host}"
+            );
+        }
+    }
+
+    /// The user part of an authority is no part of the host and port (RFC 3986
+    /// section 3.2), so the host is given without it.
+    #[test]
+    fn the_user_part_of_the_target_is_not_given() {
+        let headers = HeaderMap::new();
+        for (target, host) in [
+            ("http://user@example.com/page", "example.com"),
+            ("http://user:pw@example.com:8080/page", "example.com:8080"),
+            ("https://user:pw@example.com:/", "example.com:"),
+            ("https://user:pw@[::1]:8443/", "[::1]:8443"),
+            ("https://@example.com/", "example.com"),
+            // The user part ends at the last at sign.
+            ("http://a@b@example.com/", "example.com"),
+            // An at sign in the path is no part of the authority.
+            ("https://example.com/@name", "example.com"),
+        ] {
+            let uri: Uri = target.parse().unwrap();
+            assert_eq!(
+                AxumRequestData::new(&headers, &uri).headers(),
+                [("host".to_owned(), host.to_owned())],
+                "{target}"
+            );
+        }
+    }
+
+    /// The http crate reads each of these targets as an authority. Only
+    /// CONNECT has a target that is one (RFC 9112 section 3.2.3).
+    #[test]
+    fn an_http_or_https_target_with_no_authority_gives_no_host() {
+        let accept = ("accept".to_owned(), "*/*".to_owned());
+        let headers = headers_with(&[("host", "example.com"), ("accept", "*/*")]);
+        let given = |target: &str, method: Option<Method>| {
+            let uri: Uri = target.parse().unwrap();
+            let mut request = AxumRequestData::new(&headers, &uri);
+            if let Some(method) = method {
+                request = request.with_method(method);
+            }
+            request.headers()
+        };
+        for target in ["http:", "http:a", "https:", "HTTPS:a", "http:80"] {
+            for method in [Method::GET, Method::HEAD, Method::OPTIONS, Method::POST] {
+                assert_eq!(
+                    given(target, Some(method.clone())),
+                    vec![accept.clone()],
+                    "{target} {method}"
+                );
+            }
+        }
+
+        // Each of these is read as naming a host, so the target gives it.
+        for (target, method, host) in [
+            ("example.com:80", Some(Method::CONNECT), "example.com:80"),
+            ("http:80", Some(Method::CONNECT), "http:80"),
+            ("http:80", None, "http:80"),
+            ("example.com:80", Some(Method::GET), "example.com:80"),
+            ("httpbin.test:80", Some(Method::GET), "httpbin.test:80"),
+            ("http://http:80/page", Some(Method::GET), "http:80"),
+            (
+                "https://example.com:8443/",
+                Some(Method::GET),
+                "example.com:8443",
+            ),
+        ] {
+            let expected = [("host".to_owned(), host.to_owned()), accept.clone()];
+            assert_eq!(
+                given(target, method.clone()),
+                expected,
+                "{target} {method:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_request_target_is_the_path_and_query_as_sent() {
         let headers = HeaderMap::new();
         for (uri, target) in [
@@ -469,7 +598,7 @@ mod tests {
             ("https://example.com/page?a=1", Some("/page?a=1")),
             ("https://example.com", Some("/")),
             ("*", Some("")),
-            ("example.com:443", None),
+            ("example.com:443", Some("")),
         ] {
             let uri: Uri = uri.parse().unwrap();
             assert_eq!(
@@ -478,6 +607,33 @@ mod tests {
                     .as_deref(),
                 target,
                 "{uri}"
+            );
+        }
+    }
+
+    /// The path of a target with a scheme and no authority is what follows the
+    /// scheme, as sent.
+    #[test]
+    fn the_path_of_a_target_with_no_authority_follows_the_scheme() {
+        let headers = HeaderMap::new();
+        for (target, method, expected) in [
+            ("http:", Some(Method::GET), Some("")),
+            ("http:a", Some(Method::GET), Some("a")),
+            ("HTTPS:A", Some(Method::HEAD), Some("A")),
+            ("http:80", Some(Method::POST), Some("80")),
+            ("http:80", Some(Method::CONNECT), Some("")),
+            ("http:80", None, Some("")),
+            ("example.com:80", Some(Method::GET), Some("")),
+        ] {
+            let uri: Uri = target.parse().unwrap();
+            let mut request = AxumRequestData::new(&headers, &uri);
+            if let Some(method) = method.clone() {
+                request = request.with_method(method);
+            }
+            assert_eq!(
+                request.request_target().as_deref(),
+                expected,
+                "{target} {method:?}"
             );
         }
     }
