@@ -19,6 +19,18 @@ with the sealed value, and the server sends the level to GA4 as
 `derived_humanconfidence` on the page's `fod` event, through the Measurement
 Protocol. `_51DEGREES_GA4_ENDPOINT` replaces GA4's collect address.
 
+You can give the keys as options too. Each is used in place of its environment
+variable.
+
+| Option | Variable | Example |
+| --- | --- | --- |
+| `--resource-key <key>` | `_51DEGREES_RESOURCE_KEY` | `human-confidence-gate` |
+| `--license-key <key>` | `_51DEGREES_LICENSE_KEY` | Both |
+
+With `cargo run`, put the options after `--`, such as
+`-- --license-key <key>`. Other users of the machine may be able to see a
+program's options, so on a shared machine set the variables.
+
 ```sh
 cd examples
 _51DEGREES_RESOURCE_KEY=... _51DEGREES_LICENSE_KEY=... \
