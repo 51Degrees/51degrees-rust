@@ -63,8 +63,8 @@
 //! with [`fiftyone_pipeline_core::Evidence::http_request`]. No element accepts
 //! that, so it changes no ETag or `Vary` header. The usage sharing element
 //! reads it to share headers no other element accepts. A cloud request engine
-//! that was built without the cloud service's list of accepted keys reads it
-//! for the listed values the evidence lacks.
+//! reads it for the values the evidence lacks, where the evidence was built
+//! before the engine had the cloud service's list of accepted keys.
 
 use fiftyone_pipeline_core::constants::{
     EVIDENCE_CLIENT_IP_KEY, EVIDENCE_COOKIE_PREFIX, EVIDENCE_HTTP_HEADER_PREFIX,
@@ -217,9 +217,12 @@ fn prefixed(prefix: &str, field: &str) -> String {
 /// evidence contains exactly the keys some element in the pipeline can use and
 /// nothing more. Every key, whether or not the filter includes it, is also in
 /// the web request the evidence carries as `server.http-request`, read with
-/// [`Evidence::http_request`]. With a filter that leaves out a key the pipeline
-/// accepts, [`crate::serve_javascript`] and [`crate::serve_json`] let no
-/// response to a request with that key be cached.
+/// [`Evidence::http_request`]. Where the filter does not know its keys yet
+/// ([`EvidenceKeyFilter::keys_known`]), the evidence says so, and a cloud
+/// request engine takes the values it accepts from that web request. It takes
+/// none where you give a filter of your own. With a filter that leaves out a
+/// key the pipeline accepts, [`crate::serve_javascript`] and
+/// [`crate::serve_json`] let no response to a request with that key be cached.
 ///
 /// # Ordering and conflicts
 ///
@@ -266,7 +269,8 @@ fn prefixed(prefix: &str, field: &str) -> String {
 /// assert_eq!(request.get("server.client-ip"), Some("1.2.3.4"));
 /// ```
 pub fn build_evidence(request: &dyn RequestData, filter: &dyn EvidenceKeyFilter) -> Evidence {
-    let mut accepted = EvidenceBuilder::new();
+    // Asked first, because the filter can learn its keys while this runs.
+    let mut accepted = EvidenceBuilder::new().keys_known(filter.keys_known());
     let mut whole = EvidenceBuilder::new();
     for (key, value) in request_entries(request) {
         // The filter is queried with the lowercased key because evidence keys

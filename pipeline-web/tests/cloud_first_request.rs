@@ -72,7 +72,7 @@ impl CloudHttpClient for Cloud {
         let answer = self.answer.lock().unwrap().clone();
         let body = if request.url.contains("evidencekeys") {
             r#"["header.user-agent","header.accept-language","query.values","query.h2",
-                "query.humanconfidence","query.license-key"]"#
+                "query.humanconfidence","query.license-key","server.client-ip"]"#
         } else if request.url.contains("accessibleproperties") {
             r#"{"Products":{}}"#
         } else {
@@ -151,7 +151,7 @@ impl RequestData for Request {
         self.1.clone()
     }
     fn client_ip(&self) -> Option<String> {
-        None
+        Some("192.0.2.1".to_owned())
     }
     fn is_https(&self) -> bool {
         true
@@ -261,6 +261,7 @@ fn the_first_request_sends_what_the_service_accepts() {
     data.process().expect("the first request succeeds");
 
     assert_eq!(cloud.sent("user-agent"), [Some("UA-1".to_owned())]);
+    assert_eq!(cloud.sent("client-ip"), [Some("192.0.2.1".to_owned())]);
     // A header the service does not list is left out, as it is on every
     // later request.
     assert_eq!(cloud.sent("x-unlisted"), [None]);
@@ -422,26 +423,70 @@ fn a_visitors_transport_values_in_the_request_keep_it_out_of_the_cache() {
     assert_eq!(cloud.sent("h2"), [settings.clone(), settings]);
 }
 
+/// What the engine sends as the language for three requests whose evidence
+/// is built with a filter that accepts the User-Agent alone.
+fn languages_with_a_filter_for_the_user_agent(
+    cloud: &Arc<Cloud>,
+    engine: Arc<CloudRequestEngine>,
+) -> Vec<Option<String>> {
+    let pipeline = pipeline(engine);
+    let filter = EvidenceKeyFilterWhitelist::new(["header.user-agent"]);
+    for user_agent in ["UA-1", "UA-2", "UA-3"] {
+        let evidence = build_evidence(&Request(user_agent, Vec::new()), &filter);
+        let mut data = pipeline.create_flow_data_with(evidence);
+        data.process().expect("the request succeeds");
+    }
+    cloud.sent("accept-language")
+}
+
 #[test]
-fn a_value_the_evidence_lacks_is_sent_after_the_keys_are_known() {
+fn a_value_left_out_by_a_filter_of_your_own_is_not_sent() {
+    let reachable = Arc::new(Cloud::default());
+    reachable.reachable.store(true, Ordering::SeqCst);
+    let built_with_the_keys = engine(&reachable);
+    let deferred = Arc::new(Cloud::default());
+    let built_without = recovered(&deferred);
+
+    let none = [None, None, None];
+    assert_eq!(
+        languages_with_a_filter_for_the_user_agent(&reachable, built_with_the_keys),
+        none
+    );
+    assert_eq!(
+        languages_with_a_filter_for_the_user_agent(&deferred, built_without),
+        none
+    );
+}
+
+#[test]
+fn evidence_says_whether_the_keys_were_known_when_it_was_built() {
     let cloud = Arc::new(Cloud::default());
     let pipeline = pipeline(recovered(&cloud));
-    flow_data(&pipeline, "UA-1")
-        .process()
-        .expect("the first request succeeds");
 
-    // Nothing says when evidence was built, so a listed value that is only in
-    // the web request is sent whenever the request is processed.
-    let request = Evidence::builder().add("header.User-Agent", "UA-2").build();
-    let mut data =
-        pipeline.create_flow_data_with(Evidence::builder().http_request(request).build());
-    data.process().expect("the second request succeeds");
+    let mut first = flow_data(&pipeline, "UA-1");
+    assert!(!first.evidence().keys_known());
+    first.process().expect("the first request succeeds");
 
-    assert_eq!(
-        cloud.sent("user-agent"),
-        [Some("UA-1".to_owned()), Some("UA-2".to_owned())]
-    );
-    assert!(data.evidence().is_empty());
+    assert!(flow_data(&pipeline, "UA-2").evidence().keys_known());
+    assert!(!first.evidence().keys_known());
+    assert!(Evidence::default().keys_known());
+}
+
+#[test]
+fn a_response_that_names_a_license_key_in_the_first_request_is_not_stored() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(recovered(&cloud));
+    *cloud.answer.lock().unwrap() =
+        Some(r#"{"device":{"ismobile":true},"warnings":["ABCDEFGHJKLMNPQR is old."]}"#.to_owned());
+
+    let query = [("license-key", "ABCDEFGHJKLMNPQR")];
+    let mut first = flow_data_with_query(&pipeline, "UA-1", &query);
+    let mut second = flow_data_with_query(&pipeline, "UA-1", &query);
+    first.process().expect("the first request succeeds");
+    second.process().expect("the second request succeeds");
+
+    let user_agent = Some("UA-1".to_owned());
+    assert_eq!(cloud.sent("user-agent"), [user_agent.clone(), user_agent]);
 }
 
 #[test]

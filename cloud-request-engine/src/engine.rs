@@ -295,11 +295,6 @@ pub struct CloudRequestEngine {
     /// The accessible properties for this resource key, from the
     /// `accessibleproperties` endpoint, set as the evidence keys are.
     public_properties: OnceLock<LicensedProducts>,
-    /// True where the accepted evidence keys were not known when the engine
-    /// was built, so a web request's evidence can have been built without
-    /// values the service accepts (see
-    /// [`CloudRequestEngine::request_evidence`]).
-    evidence_keys_deferred: bool,
     /// Held while a process call retries discovery. Requests that arrive
     /// during an attempt wait for it and use its result if it succeeded. After
     /// a failed attempt each makes its own in turn, unless the failures opened
@@ -540,26 +535,18 @@ impl CloudRequestEngine {
 
     /// The evidence a request is built from, being the flow data's own with
     /// each value of the web request that the service accepts and the evidence
-    /// does not hold, where the accepted keys were not known when the engine
-    /// was built. Called once discovery is complete.
+    /// does not hold, where the evidence was built before the accepted keys
+    /// were known ([`Evidence::keys_known`]). Called once discovery is
+    /// complete.
     ///
     /// A web integration adds only the values the pipeline accepts at the
-    /// time, so evidence built before the keys were known lacks, for example,
-    /// the User-Agent. The whole web request is given with the evidence, so
-    /// the values are taken from there once the keys are known. The flow
-    /// data's evidence is left as it is, because an element of a parallel
+    /// time, so that evidence lacks, for example, the User-Agent. The whole
+    /// web request is given with it, so the values are taken from there. The
+    /// flow data's evidence is left as it is, because an element of a parallel
     /// group must not add to it. A value already in the evidence is kept.
-    ///
-    /// Such an engine looks at every request until it is dropped, because
-    /// nothing says when a request's evidence was built, and one can be built
-    /// before the keys are known and processed after another request has
-    /// fetched them. A value the evidence holds costs one lookup, and nothing
-    /// is copied unless one is missing.
     fn request_evidence<'a>(&self, data: &'a FlowData) -> Cow<'a, Evidence> {
         let evidence = data.evidence();
-        let request = evidence
-            .http_request()
-            .filter(|_| self.evidence_keys_deferred);
+        let request = request_of(evidence);
         let mut missing = request
             .into_iter()
             .flat_map(Evidence::entries)
@@ -1164,6 +1151,10 @@ impl EvidenceKeyFilter for AcceptedEvidence {
             .or_else(|| (is_answer_key(key) || is_redeem_key(key)).then_some(0))
     }
 
+    fn keys_known(&self) -> bool {
+        self.known.get().is_some()
+    }
+
     /// The listed keys alone, because the answers have no list of names.
     fn named_keys(&self) -> Option<Vec<String>> {
         self.listed().named_keys()
@@ -1645,11 +1636,18 @@ fn request_engines(data: &FlowData) -> impl Iterator<Item = Arc<CloudRequestEngi
 }
 
 /// The evidence of `data` as it is and, where an element has added to it, as
-/// it was supplied.
+/// it was supplied, then the web request where a request takes values from it
+/// (see [`CloudRequestEngine::request_evidence`]).
 fn evidence_of(data: &FlowData) -> impl Iterator<Item = &Evidence> {
     let (now, supplied) = (data.evidence(), data.supplied_evidence());
     let supplied = (!std::ptr::eq(now, supplied)).then_some(supplied);
-    std::iter::once(now).chain(supplied)
+    std::iter::once(now).chain(supplied).chain(request_of(now))
+}
+
+/// The web request `evidence` carries, where the evidence was built before the
+/// keys it may hold were known.
+fn request_of(evidence: &Evidence) -> Option<&Evidence> {
+    evidence.http_request().filter(|_| !evidence.keys_known())
 }
 
 /// Each sealed result and transaction in `evidence`, under any prefix.
@@ -1672,18 +1670,11 @@ const LICENSE_KEY_FIELDS: [&str; 4] = ["license-key", "licence-key", "license", 
 const MAX_REQUEST_LICENSE_KEYS: usize = 20;
 
 /// What to leave out for each License Key in the evidence of `data`, being
-/// those that came with the request where `sent`, and otherwise those your
-/// code gave.
+/// those that came with the request, in its query, headers or cookies, where
+/// `sent`, and otherwise those your code gave.
 fn license_keys_in(data: &FlowData, sent: bool) -> impl Iterator<Item = String> + '_ {
-    evidence_of(data).flat_map(move |evidence| license_keys_of(evidence, sent))
-}
-
-/// What to leave out for each License Key in `evidence`, being those that came
-/// with the request, in its query, headers or cookies, where `sent`, and
-/// otherwise those your code gave.
-fn license_keys_of(evidence: &Evidence, sent: bool) -> impl Iterator<Item = String> + '_ {
-    evidence
-        .entries()
+    evidence_of(data)
+        .flat_map(Evidence::entries)
         .filter(move |entry| {
             let field = strip_prefix(entry.key());
             let from_request = matches!(
@@ -1777,18 +1768,6 @@ impl CloudRequestEngine {
     /// data.
     async fn request(&self, data: &mut FlowData, transport: Transport<'_>) -> Result<()> {
         let evidence = self.request_evidence(data);
-        // What the web request's values add to what is left out of texts.
-        let taken = match &evidence {
-            Cow::Owned(evidence) => Secrets {
-                license_keys: license_keys_of(evidence, true)
-                    .take(MAX_REQUEST_LICENSE_KEYS)
-                    .collect(),
-                hidden: sealed_values(evidence).collect(),
-                masked: Vec::new(),
-            },
-            Cow::Borrowed(_) => Secrets::default(),
-        };
-
         // A request that carries a sealed Human Confidence result redeems it,
         // and the answer is for that request alone, so it is neither served
         // from nor stored in the cache.
@@ -1816,7 +1795,6 @@ impl CloudRequestEngine {
                         .request_values(data)
                         .hidden
                         .iter()
-                        .chain(&taken.hidden)
                         .all(|value| human_confidence::is_blank(value))
             })
             .map(|_| {
@@ -1896,12 +1874,10 @@ impl CloudRequestEngine {
         let mut secrets = self.secrets.clone();
         secrets.hidden.extend(sealed.iter().cloned());
         secrets.hidden.extend(transaction);
-        secrets.hidden.extend(taken.hidden);
         let withheld = secrets.hidden.clone();
         let given: Vec<String> = given_license_keys(data).collect();
         secrets.license_keys.extend(given.iter().cloned());
         secrets.hidden.extend(sent_license_keys(data));
-        secrets.hidden.extend(taken.license_keys.iter().cloned());
         let mut errors = Vec::new();
         let mut made = false;
         let sent = send_and_validate_reading_errors(
@@ -1933,7 +1909,7 @@ impl CloudRequestEngine {
         parsed.json = self.reasons_for(parsed.json, data, &withheld);
         parsed.json = hide_in_response(parsed.json, &self.secrets.license_keys);
         parsed.json = hide_in_warnings(parsed.json, &given);
-        let sent: Vec<String> = sent_license_keys(data).chain(taken.license_keys).collect();
+        let sent: Vec<String> = sent_license_keys(data).collect();
         let names_sent_key = matches!(leave_out_of_warnings(&parsed.json, &sent), Cow::Owned(_));
         self.add_missing_values_warning(&mut parsed);
         if transaction_sent {
@@ -2507,7 +2483,6 @@ impl CloudRequestEngineBuilder {
     /// The engine made from `parts`.
     fn finish(&self, parts: Parts) -> CloudRequestEngine {
         let (properties, aspect_properties) = build_property_metadata();
-        let evidence_keys_deferred = parts.evidence_filter.get().is_none();
         CloudRequestEngine {
             resource_key: parts.resource_key,
             license_key: parts.license_key,
@@ -2525,7 +2500,6 @@ impl CloudRequestEngineBuilder {
             aspect_properties,
             evidence_filter: AcceptedEvidence::new(parts.evidence_filter),
             public_properties: parts.public_properties,
-            evidence_keys_deferred,
             discovery: Mutex::new(()),
             transactions: self
                 .human_confidence_transactions

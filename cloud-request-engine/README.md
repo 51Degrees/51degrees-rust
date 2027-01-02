@@ -16,17 +16,15 @@ on the first request. A web integration adds only the evidence the pipeline
 accepts, so the evidence of a request that arrives before the list is known
 lacks values such as the User-Agent.
 
-An engine built without the list therefore also sends each value the service
-accepts that is in the web request and not in the evidence, by the same rules as
-the evidence. The web request is the one the evidence carries, read with
-`Evidence::http_request`, which `build_evidence` in `fiftyone-pipeline-web`
-always adds. The engine does this for every request until it is dropped, also
-once it has the list, and the evidence itself is not changed.
+`build_evidence` in `fiftyone-pipeline-web` marks evidence it builds before the
+list is known, read with `Evidence::keys_known`, and gives the whole web request
+with it, read with `Evidence::http_request`. For that evidence the engine also
+sends each value the service accepts that is in the web request and not in the
+evidence, by the same rules as the evidence. The evidence itself is not changed.
 
-An engine that got the list when it was built sends only the evidence. This
-matters to an application that leaves a value out of the evidence and gives the
-whole web request, for example for usage sharing. Where a value must never be
-sent, leave it out of the web request too.
+For all other evidence the engine sends only the evidence. That includes
+evidence built with a filter of your own, so a value your filter leaves out is
+not sent.
 
 ## Human Confidence from a sealed result
 
