@@ -1026,14 +1026,29 @@ fn an_unknown_setting_lists_the_settings_and_build_methods() {
     }
 }
 
+/// A concurrency outside the range the engine takes is the nearest one it
+/// does take, so any whole number builds an engine.
+#[test]
+fn a_concurrency_out_of_range_is_brought_into_it() {
+    let Some(lite) = lite() else { return };
+    for (value, concurrency) in [
+        ("-1", 0),
+        ("-9223372036854775808", 0),
+        ("65535", u16::MAX),
+        ("65536", u16::MAX),
+        ("9223372036854775807", u16::MAX),
+    ] {
+        let pipeline = build(base(&lite, &[("Concurrency", value)])).expect(value);
+        assert_eq!(engine(&pipeline).concurrency(), concurrency, "{value}");
+    }
+}
+
 /// The values .NET could not read, with .NET's messages, the last overload
 /// tried naming its type.
 #[test]
 fn values_that_do_not_parse_are_refused() {
     let Some(lite) = lite() else { return };
     for (name, value, method, type_name) in [
-        ("Concurrency", "-1", "SetConcurrency", "UInt16"),
-        ("Concurrency", "65536", "SetConcurrency", "UInt16"),
         ("Concurrency", "x", "SetConcurrency", "UInt16"),
         ("CacheSize", "x", "SetCacheSize", "Int32"),
         ("Difference", "x", "SetDifference", "Int32"),
