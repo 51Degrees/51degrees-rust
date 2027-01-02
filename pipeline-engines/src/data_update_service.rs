@@ -541,11 +541,17 @@ impl DataUpdateService {
     ///
     /// The client follows up to 20 redirects, none from an `https` address
     /// to an `http` one, and never a 300.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `reqwest` cannot build a client, as
+    /// `reqwest::blocking::Client::new` does.
     pub fn new() -> Self {
         let client = reqwest::blocking::Client::builder()
             .redirect(redirect_policy())
+            .referer(false)
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new());
+            .expect("an HTTP client can be built");
         DataUpdateService::with_client(client)
     }
 
@@ -553,12 +559,28 @@ impl DataUpdateService {
     /// example one configured with a proxy or custom timeout. The client's
     /// own redirect policy applies. A client that follows a 300 by itself is
     /// to be set not to, as the data update service chooses the product.
+    ///
+    /// To have the service build the client, see
+    /// [`Self::with_client_builder`].
     pub fn with_client(client: reqwest::blocking::Client) -> Self {
         DataUpdateService {
             inner: Arc::new(Inner::new()),
             client,
             scheduler: Mutex::new(None),
         }
+    }
+
+    /// Create a service using an HTTP client built from `builder`, for
+    /// example one configured with a proxy or custom timeout.
+    ///
+    /// The settings the service needs for its own requests replace the
+    /// builder's. The builder's proxy, timeouts, TLS settings, and default
+    /// headers are kept. An error is returned when the client cannot be built.
+    pub fn with_client_builder(
+        builder: reqwest::blocking::ClientBuilder,
+    ) -> Result<Self, reqwest::Error> {
+        let client = builder.redirect(redirect_policy()).referer(false).build()?;
+        Ok(DataUpdateService::with_client(client))
     }
 
     /// Add a callback to be told how each check for an update ends.

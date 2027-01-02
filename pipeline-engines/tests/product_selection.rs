@@ -45,6 +45,8 @@ use fiftyone_pipeline_engines::{
     DataFileConfiguration, DataFileConfigurationBuilder, DataUpdateResult, DataUpdateService,
     FiftyOneUrlFormatter, OnPremiseAspectEngine,
 };
+use reqwest::blocking::Client;
+use reqwest::Proxy;
 
 /// The licence key the requests carry. The stand-in takes any key.
 const KEY: &str = "ABCDEFGHIJKLMNOP";
@@ -567,6 +569,26 @@ fn a_redirect_before_the_300_is_followed() {
         logged_for(&second.url()).contains(&requesting),
         "{requesting}"
     );
+}
+
+/// A service made from a client builder keeps the builder's other settings.
+#[test]
+fn a_service_from_a_client_builder_keeps_its_other_settings() {
+    let proxy = serving(&PRODUCTS);
+    let fixture = Fixture::new(
+        "builder-proxy",
+        "http://distributor.invalid/datafile".to_owned(),
+        None,
+        |b| b.data_update_product(TAC),
+    );
+    let origin = proxy.url().replace("/api/v2/download", "");
+    let builder = Client::builder().proxy(Proxy::http(origin).unwrap());
+
+    let service = DataUpdateService::with_client_builder(builder).unwrap();
+    let status = service.check_for_update(&fixture.engine, None);
+
+    assert_eq!(status.unwrap(), AutoUpdateStatus::Success);
+    assert_eq!(proxy.requests().len(), 1);
 }
 
 /// A 429 is the too many requests status, and the data file is unchanged.
