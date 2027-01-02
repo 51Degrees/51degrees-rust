@@ -94,8 +94,9 @@
 //! let source = MapSource::new()
 //!     .with("device.IsCrawler", Lookup::Value(SourceValue::Bool(false)))
 //!     .with("device.IsHeadless", Lookup::Value(SourceValue::Bool(false)))
-//!     // Read as text, not as a boolean, because the data carries the string
-//!     // Unknown until the client side JavaScript has run.
+//!     // Given as the stored text. On-premise data stores Unknown here
+//!     // until the client side JavaScript has run, and Unknown would leave
+//!     // the script with no value.
 //!     .with(
 //!         "device.HasWebDriver",
 //!         Lookup::Value(SourceValue::Text("False".to_owned())),

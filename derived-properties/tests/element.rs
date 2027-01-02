@@ -42,10 +42,18 @@ use fiftyone_pipeline_core::{
 struct StubData {
     values: MapElementData,
     no_value: HashMap<String, String>,
+    stored: HashMap<String, String>,
     names: Vec<String>,
 }
 
 impl StubData {
+    /// A Boolean held as the text a data file stores, which is true only for
+    /// `True`, as an on-premise engine reads it.
+    fn with_stored_bool(mut self, name: &str, text: &str) -> Self {
+        self.stored.insert(name.to_lowercase(), text.to_owned());
+        self.with(name, text == "True")
+    }
+
     fn with(mut self, name: &str, value: impl Into<PropertyValue>) -> Self {
         self.names.push(name.to_owned());
         self.values.insert(name, value.into());
@@ -83,6 +91,10 @@ impl ElementData for StubData {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
+    }
+
+    fn stored_string(&self, name: &str) -> Option<String> {
+        self.stored.get(&name.to_lowercase()).cloned()
     }
 }
 
@@ -242,6 +254,40 @@ fn a_missing_source_property_leaves_the_output_with_no_value() {
     // The property is still listed, because it is present with no value rather
     // than absent.
     assert_eq!(derived.keys(), vec!["HumanConfidence".to_owned()]);
+}
+
+/// Device data whose two JavaScript properties store these texts.
+fn device_measured_as(is_visible: &str, has_web_driver: &str) -> StubData {
+    StubData::default()
+        .with_stored_bool("IsCrawler", "False")
+        .with_stored_bool("IsHeadless", "False")
+        .with_stored_bool("HasWebDriver", has_web_driver)
+        .with_stored_bool("IsVisible", is_visible)
+        .with("BrowserReleaseYear", 2026i64)
+        .with("BrowserReleaseAge", 1i64)
+        .with("BrowserPreviewYear", 2026i64)
+        .with("BrowserPreviewAge", 2i64)
+}
+
+#[test]
+fn a_boolean_that_stores_true_or_false_gives_the_usual_answer() {
+    for (is_visible, expected) in [("True", "High"), ("False", "Medium")] {
+        let pipeline = pipeline_with(device_measured_as(is_visible, "False"), ip_data());
+        let data = derived_with(&pipeline, &[]);
+        let value = read(&data, "HumanConfidence").expect("every source has a value");
+        assert_eq!(value.as_str(), Some(expected), "{is_visible}");
+    }
+}
+
+#[test]
+fn a_boolean_that_stores_unknown_leaves_the_output_with_no_value() {
+    let pipeline = pipeline_with(device_measured_as("Unknown", "Unknown"), ip_data());
+    let data = derived_with(&pipeline, &[]);
+
+    let message = read(&data, "HumanConfidence").expect_err("the JavaScript has not run");
+    assert!(message.contains("device.IsVisible"), "{message}");
+    assert!(message.contains("device.HasWebDriver"), "{message}");
+    assert!(!message.contains("device.IsCrawler"), "{message}");
 }
 
 #[test]

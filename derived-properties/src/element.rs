@@ -836,6 +836,15 @@ impl PropertySource for FlowDataSource<'_> {
             Some(element) => element,
         };
         match element.get(property_name) {
+            // A Boolean is false for any stored text but True, so a false
+            // is read as the text where the data stores one, and Unknown
+            // gives the script no value.
+            Ok(PropertyValue::Bool(false)) => {
+                Lookup::Value(match element.stored_string(property_name) {
+                    Some(text) => SourceValue::Text(text),
+                    None => SourceValue::Bool(false),
+                })
+            }
             Ok(value) => lookup_of(value),
             Err(no_value) => {
                 if self.element_holds(element_key, property_name) {

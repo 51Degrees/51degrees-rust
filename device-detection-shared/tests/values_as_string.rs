@@ -28,7 +28,7 @@
 //! describe.
 
 use fiftyone_device_detection_shared::{DeviceData, DeviceDataBase, DevicePropertyReader};
-use fiftyone_pipeline_core::PropertyValue;
+use fiftyone_pipeline_core::{ElementData, PropertyValue};
 
 /// The reason the reader gives for the property it holds with no value.
 const NO_PROFILE: &str = "No matching profiles could be found for the supplied evidence.";
@@ -164,4 +164,20 @@ fn data_that_holds_no_strings_does_not_offer_them() {
 
     let parsed_only = DeviceDataBase::new().with_reader(StoredReader::new(false));
     assert!(parsed_only.values_as_string().is_none());
+}
+
+#[test]
+fn element_data_gives_the_stored_string_by_name() {
+    let mut device = DeviceDataBase::new().with_reader(StoredReader::new(true));
+    assert_eq!(device.stored_string("IsMobile").as_deref(), Some("Unknown"));
+    assert_eq!(device.get("IsMobile"), Ok(PropertyValue::Bool(false)));
+    assert_eq!(device.stored_string("BrowserName"), None);
+    assert_eq!(device.stored_string("NotAProperty"), None);
+
+    // A Boolean set directly was never a string.
+    device.insert("IsMobile", true);
+    assert_eq!(device.stored_string("IsMobile"), None);
+
+    let parsed = DeviceDataBase::new().with_reader(StoredReader::new(false));
+    assert_eq!(parsed.stored_string("IsMobile"), None);
 }
