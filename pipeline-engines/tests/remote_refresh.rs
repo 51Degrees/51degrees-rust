@@ -626,11 +626,14 @@ fn a_failed_update_leaves_no_temporary_file() {
 /// waiting for the rest of the data file, and leaves no temporary file.
 #[test]
 fn dropping_the_service_stops_a_download_in_progress() {
-    // A server that sends one byte every tenth of a second, so the whole of
-    // its body takes 30 seconds.
+    // A server that sends one byte every tenth of a second, until all of its
+    // body is sent or the connection is closed.
     const BODY_BYTES: usize = 300;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/datafile", listener.local_addr().unwrap());
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&sent);
+    let (began, downloading) = std::sync::mpsc::channel();
     // Not joined, so the test cannot wait on a server the scheduler never
     // reached. It ends when its next write finds the connection closed.
     std::thread::spawn(move || {
@@ -645,6 +648,8 @@ fn dropping_the_service_stops_a_download_in_progress() {
             if stream.write_all(b"5").and_then(|_| stream.flush()).is_err() {
                 return;
             }
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = began.send(());
         }
     });
 
@@ -666,19 +671,22 @@ fn dropping_the_service_stops_a_download_in_progress() {
     let engine: Arc<dyn OnPremiseAspectEngine> = Arc::new(TestEngine::new(Arc::clone(&data_file)));
     let service = DataUpdateService::new();
     service.register(Arc::clone(&engine), data_file).unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    // The first byte is sent, so the download is in progress.
+    downloading
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the server sent nothing");
 
-    let dropping = std::time::Instant::now();
+    let before = sent.load(Ordering::SeqCst);
     drop(service);
-    let waited = dropping.elapsed();
+    let more = sent.load(Ordering::SeqCst) - before;
 
     let left: Vec<String> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
-        waited < std::time::Duration::from_secs(5),
-        "dropping the service waited {waited:?} for the download"
+        more < 50,
+        "the server sent {more} more bytes while the service was dropped"
     );
     assert_eq!(left, ["device.dat"]);
     assert_eq!(std::fs::read(&path).unwrap(), b"version 1");
