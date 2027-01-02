@@ -223,13 +223,13 @@ fn a_conflict_warning_gives_the_key_alone_of_evidence_the_engine_supplies() {
     let _serial = start();
     process(
         FakeCloud {
-            evidence_keys: r#"["header.source","server.source","query.resource"]"#,
+            evidence_keys: r#"["header.source","server.source","server.resource"]"#,
             data: (200, r#"{"device":{"ismobile":true}}"#.to_owned()),
         },
         &[
             ("header.source", "first"),
             ("server.source", "second"),
-            ("query.resource", RESOURCE_EVIDENCE),
+            ("server.resource", RESOURCE_EVIDENCE),
         ],
     );
     let logged = take_logged();
@@ -239,7 +239,7 @@ fn a_conflict_warning_gives_the_key_alone_of_evidence_the_engine_supplies() {
         logged
             .iter()
             .any(|record| record.contains("evidence conflicts with")
-                && record.contains("'query.resource'")),
+                && record.contains("'server.resource'")),
         "the conflict was not logged: {logged:?}"
     );
 }
@@ -252,13 +252,13 @@ fn a_conflict_warning_gives_the_key_alone_of_evidence_that_is_never_sent() {
     let _serial = start();
     process(
         FakeCloud {
-            evidence_keys: r#"["header.ence","server.ence","query.licence"]"#,
+            evidence_keys: r#"["header.ence","server.ence","server.licence"]"#,
             data: (200, r#"{"device":{"ismobile":true}}"#.to_owned()),
         },
         &[
             ("header.ence", "first"),
             ("server.ence", "second"),
-            ("query.licence", LICENCE_EVIDENCE),
+            ("server.licence", LICENCE_EVIDENCE),
         ],
     );
     let logged = take_logged();
@@ -269,7 +269,7 @@ fn a_conflict_warning_gives_the_key_alone_of_evidence_that_is_never_sent() {
         logged
             .iter()
             .any(|record| record.contains("evidence conflicts with")
-                && record.contains("'query.licence'")),
+                && record.contains("'server.licence'")),
         "the conflict was not logged: {logged:?}"
     );
 }

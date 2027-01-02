@@ -130,6 +130,13 @@ pub const IDENTIFIER_PROPERTIES: [&str; 6] = [
 /// from the underlying bag.
 const ABSENT_MESSAGE: &str = "The property was not present in the 51Degrees identifier data.";
 
+/// The suffix of the entry that holds the reason a 51Did has no value, named
+/// after the 51Did, as the cloud engine writes it.
+const NULL_REASON_SUFFIX: &str = "nullreason";
+
+/// The data type's name in the record a read of a missing property logs.
+const DATA_TYPE_NAME: &str = "FodIdDataBase";
+
 /// The explanation used when a property is present but stored as a value of an
 /// unexpected type for the requested accessor.
 const WRONG_TYPE_MESSAGE: &str =
@@ -281,23 +288,45 @@ impl FodIdDataBase {
         &mut self.base
     }
 
+    /// Why a property that is not in the bag has no value: the reason held
+    /// beside it, else the reason the wrapped [`AspectDataBase`] gives for a
+    /// missing property, or `None` where there is neither.
+    fn no_value_reason(&self, name: &str) -> Option<String> {
+        let held = self
+            .base
+            .values()
+            .get_value(&format!("{name}{NULL_REASON_SUFFIX}"))
+            .and_then(PropertyValue::as_str);
+        match held {
+            Some(reason) => Some(reason.to_owned()),
+            None => self
+                .base
+                .missing_property(name, DATA_TYPE_NAME)
+                .map(|missing| missing.description),
+        }
+    }
+
     /// Read a string-typed property, wrapping the result in an
     /// [`AspectPropertyValue`]. Absent or wrong-typed values become a no-value
-    /// with an explanatory message.
+    /// with an explanatory message, which for an absent value is the reason
+    /// it is missing where the data has one.
     fn string_property(&self, name: &str) -> AspectPropertyValue<String> {
-        match self.base.get(name) {
-            Ok(value) => match value.as_str() {
+        match self.base.values().get_value(name) {
+            Some(value) => match value.as_str() {
                 Some(s) => AspectPropertyValue::new(s.to_owned()),
                 None => AspectPropertyValue::no_value(WRONG_TYPE_MESSAGE),
             },
-            Err(_) => AspectPropertyValue::no_value(ABSENT_MESSAGE),
+            None => AspectPropertyValue::no_value(
+                self.no_value_reason(name)
+                    .unwrap_or_else(|| ABSENT_MESSAGE.to_owned()),
+            ),
         }
     }
 
     /// Read a base64 identifier property and parse it into a [`FodId`].
     ///
-    /// An absent property is a no-value with the standard absent message. A
-    /// present value that does not read as a 51Did is a no-value whose
+    /// An absent property is a no-value with the message the string accessor
+    /// gives. A present value that does not read as a 51Did is a no-value whose
     /// message carries the reason the `fodid` reader gave (the OWID status,
     /// or one of the 51Did payload statuses), so a malformed identifier
     /// never panics or fails the whole result. Reading does not verify the
@@ -325,8 +354,13 @@ impl Default for FodIdDataBase {
 }
 
 impl ElementData for FodIdDataBase {
+    /// The value in the bag, else the reason the property has none, as the
+    /// typed accessors give it.
     fn get(&self, name: &str) -> Result<PropertyValue, NoValueError> {
-        self.base.get(name)
+        self.base
+            .values()
+            .get(name)
+            .map_err(|absent| self.no_value_reason(name).map_or(absent, NoValueError::new))
     }
 
     fn keys(&self) -> Vec<String> {

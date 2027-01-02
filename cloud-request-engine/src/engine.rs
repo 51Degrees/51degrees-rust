@@ -279,14 +279,14 @@ pub struct CloudRequestEngine {
     /// so responses survive across cold starts.
     response_cache: Option<Arc<dyn PutCache<String, String>>>,
 
-    /// The core property metadata: `cloud-response`, `json-response` and
-    /// `process-started`. Returned by [`FlowElement::properties`].
+    /// The core property metadata: `cloud-response`, `json-response`,
+    /// `process-started` and `warnings`. Returned by [`FlowElement::properties`].
     properties: Vec<PropertyMetaData>,
     /// The aspect view of the same metadata.
     aspect_properties: Vec<AspectPropertyMetaData>,
 
-    /// The accepted evidence keys the cloud advertises for this resource key,
-    /// fetched from the `evidencekeys` endpoint or supplied via
+    /// The evidence keys of the service's list for this resource key that the
+    /// engine accepts. The list is fetched from the `evidencekeys` endpoint or supplied via
     /// [`CloudRequestEngineBuilder::set_state`]. Set at build time, or after a
     /// transient failure then, by the first process call that fetches them.
     /// The filter also takes the browser's answers, which the service cannot
@@ -365,7 +365,8 @@ impl CloudRequestEngine {
         self.public_properties.get().ok_or_else(discovery_pending)
     }
 
-    /// The accepted evidence keys for the configured resource key.
+    /// The evidence keys the engine accepts for the configured resource key,
+    /// being those of the service's list that a request can carry.
     ///
     /// Resolved as [`CloudRequestEngine::public_properties`] are, so this never
     /// performs I/O and returns an [`Error::CloudRequest`] until they are known.
@@ -430,7 +431,7 @@ impl CloudRequestEngine {
                 &self.secrets,
             )
             .await?;
-            let _ = self.evidence_filter.set(filter);
+            self.evidence_filter.set(filter);
         }
         if self.public_properties.get().is_none() {
             let products = fetch_public_properties(
@@ -1024,8 +1025,9 @@ fn is_answer_key(key: &str) -> bool {
         && name[..ANSWER_PREFIX.len()].eq_ignore_ascii_case(ANSWER_PREFIX)
 }
 
-/// The evidence the engine accepts: the keys the service lists, once known,
-/// and every page script's answer (see [`is_answer_key`]).
+/// The evidence the engine accepts: the keys of the service's list that
+/// [`can_be_sent`] includes, once known, and every page script's answer (see
+/// [`is_answer_key`]).
 ///
 /// A web integration adds to the evidence only the keys the pipeline
 /// accepts. The browser tests send their answers under a `51D_` name that
@@ -1033,39 +1035,54 @@ fn is_answer_key(key: &str) -> bool {
 /// server passes the answers on from its own JSON endpoint, they would never
 /// reach the service if the engine took only the listed keys.
 struct AcceptedEvidence {
-    /// The keys the service lists.
-    listed: OnceLock<EvidenceKeyFilterWhitelist>,
+    /// What comes of the service's list, once known.
+    known: OnceLock<ListedEvidence>,
     /// The listed keys until they are known, being none.
     none: EvidenceKeyFilterWhitelist,
-    /// The names of the listed keys, without their prefixes and in lowercase,
-    /// worked out when a cache first needs them.
-    names: OnceLock<HashSet<String>>,
+}
+
+/// What [`AcceptedEvidence`] keeps of the service's list.
+struct ListedEvidence {
+    /// The keys the service lists that the engine accepts.
+    keys: EvidenceKeyFilterWhitelist,
+    /// The names in the service's list.
+    names: HashSet<String>,
 }
 
 impl AcceptedEvidence {
     fn new(listed: OnceLock<EvidenceKeyFilterWhitelist>) -> Self {
-        Self {
-            listed,
+        let accepted = Self {
+            known: OnceLock::new(),
             none: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
-            names: OnceLock::new(),
+        };
+        if let Some(listed) = listed.into_inner() {
+            accepted.set(listed);
         }
+        accepted
     }
 
-    /// The keys the service lists, once known.
+    /// The keys the service lists that the engine accepts, once known.
     fn get(&self) -> Option<&EvidenceKeyFilterWhitelist> {
-        self.listed.get()
+        self.known.get().map(|known| &known.keys)
     }
 
     /// Keeps the keys the service lists, unless they are already known.
-    fn set(
-        &self,
-        listed: EvidenceKeyFilterWhitelist,
-    ) -> std::result::Result<(), EvidenceKeyFilterWhitelist> {
-        self.listed.set(listed)
+    fn set(&self, listed: EvidenceKeyFilterWhitelist) {
+        self.known.get_or_init(|| ListedEvidence {
+            keys: EvidenceKeyFilterWhitelist::with_orders(
+                listed
+                    .whitelist()
+                    .filter(|(key, _)| can_be_sent(key) || is_redeem_key(key)),
+            ),
+            names: listed
+                .whitelist()
+                .map(|(key, _)| strip_prefix(key))
+                .collect(),
+        });
     }
 
     fn listed(&self) -> &EvidenceKeyFilterWhitelist {
-        self.listed.get().unwrap_or(&self.none)
+        self.get().unwrap_or(&self.none)
     }
 
     /// Whether the name of a lowercase evidence key, without its prefix, is
@@ -1073,18 +1090,10 @@ impl AcceptedEvidence {
     fn has_name_of(&self, key: &str) -> bool {
         let name = strip_prefix(key);
         name.starts_with(ANSWER_PREFIX)
-            || self.get().is_some_and(|listed| {
-                self.names
-                    .get_or_init(|| {
-                        listed
-                            .named_keys()
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|key| strip_prefix(&key.to_lowercase()))
-                            .collect()
-                    })
-                    .contains(&name)
-            })
+            || self
+                .known
+                .get()
+                .is_some_and(|known| known.names.contains(&name))
     }
 }
 
@@ -1102,6 +1111,10 @@ impl EvidenceKeyFilter for AcceptedEvidence {
     /// The listed keys alone, because the answers have no list of names.
     fn named_keys(&self) -> Option<Vec<String>> {
         self.listed().named_keys()
+    }
+
+    fn unlisted_vary_keys(&self) -> Vec<String> {
+        vec!["header.cookie".to_owned()]
     }
 }
 
@@ -1181,6 +1194,21 @@ fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
         }
         _ => true,
     }
+}
+
+/// An evidence key filter that has no list.
+struct EveryKey;
+
+impl EvidenceKeyFilter for EveryKey {
+    fn include(&self, _: &str) -> bool {
+        true
+    }
+}
+
+/// Whether a request can carry the evidence under `key`, by the rules of
+/// [`is_sent`] and [`is_reserved_field`].
+fn can_be_sent(key: &str) -> bool {
+    is_sent(key, &EveryKey) && !is_reserved_field(&strip_prefix(key))
 }
 
 /// Whether the cloud response carries the property that `asked` names.
@@ -3042,7 +3070,7 @@ pub(crate) fn url_without_query(url: &str) -> &str {
 }
 
 /// Build the static property metadata the engine always exposes: the raw JSON
-/// under both field names, and the process-started flag.
+/// under both field names, the process-started flag, and the warnings.
 fn build_property_metadata() -> (Vec<PropertyMetaData>, Vec<AspectPropertyMetaData>) {
     let core = vec![
         PropertyMetaData::new(
@@ -3060,6 +3088,11 @@ fn build_property_metadata() -> (Vec<PropertyMetaData>, Vec<AspectPropertyMetaDa
             constants::ELEMENT_DATA_KEY,
             PropertyValueType::Bool,
         ),
+        PropertyMetaData::new(
+            constants::WARNINGS_KEY,
+            constants::ELEMENT_DATA_KEY,
+            PropertyValueType::StringList,
+        ),
     ];
     let aspect = core
         .iter()
@@ -3073,6 +3106,28 @@ fn build_property_metadata() -> (Vec<PropertyMetaData>, Vec<AspectPropertyMetaDa
 mod tests {
     use super::*;
     use fiftyone_pipeline_core::Evidence;
+
+    /// The metadata lists every field the element data can carry.
+    #[test]
+    fn the_metadata_lists_every_field_of_the_element_data() {
+        let (core, aspect) = build_property_metadata();
+        let listed: Vec<(&str, PropertyValueType)> = core
+            .iter()
+            .map(|property| (property.name.as_str(), property.value_type))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("cloud-response", PropertyValueType::String),
+                ("json-response", PropertyValueType::String),
+                ("process-started", PropertyValueType::Bool),
+                ("warnings", PropertyValueType::StringList),
+            ]
+        );
+        let aspect: Vec<&str> = aspect.iter().map(|property| property.name()).collect();
+        let core: Vec<&str> = core.iter().map(|property| property.name.as_str()).collect();
+        assert_eq!(aspect, core);
+    }
 
     /// An empty Resource Key changes nothing about how a text is cleaned.
     #[test]
@@ -3219,7 +3274,7 @@ mod tests {
         assert!(accepted.include("query.51d_q7hx2b"), "before discovery too");
         assert!(!accepted.include("header.user-agent"));
         assert_eq!(accepted.named_keys(), Some(Vec::new()));
-        let _ = accepted.set(EvidenceKeyFilterWhitelist::new(["header.user-agent"]));
+        accepted.set(EvidenceKeyFilterWhitelist::new(["header.user-agent"]));
         assert!(accepted.include("header.user-agent"));
         assert!(accepted.include("cookie.51d_w4tl8n"));
         assert_eq!(accepted.order("cookie.51d_w4tl8n"), Some(0));

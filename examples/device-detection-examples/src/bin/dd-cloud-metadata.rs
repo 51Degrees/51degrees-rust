@@ -146,7 +146,7 @@ fn output_properties(engine: &DeviceDetectionCloudEngine, property_count: usize)
     }
 }
 
-/// Print the evidence keys the cloud accepts for this resource key.
+/// Print the evidence keys the engine accepts for this resource key.
 ///
 /// The request engine's accepted evidence keys are fetched lazily, so this call
 /// triggers that fetch if the property refresh above did not already. When the
