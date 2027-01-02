@@ -30,9 +30,11 @@
 //! missing.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use fiftyone_ip_intelligence_onpremise::IpIntelligenceOnPremiseEngine;
+use fiftyone_ip_intelligence_onpremise::{IpIntelligenceOnPremiseEngine, IP_DATA_KEY};
 use fiftyone_native::PerformanceProfile;
+use fiftyone_pipeline_core::{ElementData, FlowElement, Pipeline};
 use fiftyone_pipeline_engines::{AspectEngine, OnPremiseAspectEngine};
 
 /// The properties a lookup adds, which hold the address looked up rather
@@ -99,4 +101,40 @@ fn a_refresh_reports_the_tier_and_publish_date_of_the_new_data_file() {
     drop(refreshed);
     drop(built);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// IP Intelligence data made before a refresh gives the property list of the
+/// data file it was made from, and data made after it gives the engine's new
+/// list.
+#[test]
+fn ip_data_keeps_the_property_list_it_was_made_from() {
+    let Some((asn, lite)) = data_files() else {
+        eprintln!(
+            "skipping the property list test: set _51DEGREES_IPI_PATH to the ASN file, \
+             with 51Degrees-LiteV41.ipi beside it"
+        );
+        return;
+    };
+    let engine = Arc::new(engine(&asn));
+    let element: Arc<dyn FlowElement> = engine.clone();
+    let pipeline = Pipeline::builder().add_element(element).build().unwrap();
+    let before = engine.properties().to_vec();
+    let mut earlier = pipeline.create_flow_data();
+    earlier.process().unwrap();
+    let data = std::fs::read(&lite).unwrap();
+    engine
+        .refresh_from_memory(None, &data)
+        .expect("the Lite data loads");
+    drop(data);
+    let mut later = pipeline.create_flow_data();
+    later.process().unwrap();
+
+    assert_ne!(engine.properties(), before);
+    let earlier = earlier.get(IP_DATA_KEY).unwrap();
+    assert_eq!(earlier.source_properties(), Some(&*before));
+    let later = later.get(IP_DATA_KEY).unwrap();
+    assert!(std::ptr::eq(
+        later.source_properties().expect("the data holds a list"),
+        engine.properties()
+    ));
 }
