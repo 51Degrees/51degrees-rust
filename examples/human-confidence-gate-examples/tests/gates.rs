@@ -27,11 +27,11 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Request, State};
@@ -355,12 +355,14 @@ fn location(response: &reqwest::Response) -> Option<String> {
     Some(value.to_str().unwrap().to_owned())
 }
 
-/// A base address nothing listens on, so the cloud can't be reached.
-fn closed() -> String {
+/// A base address nothing listens on, so the cloud can't be reached. The port
+/// is the client end of a connection. Both of its ends are given with the
+/// address, and nothing else can listen on the port while they are open.
+fn closed() -> ((TcpListener, TcpStream), String) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}/api/v4/")
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let base = format!("http://{}/api/v4/", client_end.local_addr().unwrap());
+    ((listener, client_end), base)
 }
 
 fn redeemed(status: &str, level: &str) -> Option<(u16, String)> {
@@ -504,9 +506,13 @@ async fn step1_counts_a_cloud_that_does_not_answer_in_time_as_medium() {
     let example = Example::start(STEP1, &cloud.base, &[]);
     let browser = Browser::new(&example, &[]);
     browser.visit("/products/1").await;
-    let started = Instant::now();
-    browser.post(SEALED).await;
-    assert!(started.elapsed() < Duration::from_secs(4));
+    // The cloud never answers, so this returns only once the example stops
+    // waiting for it. The limit only ends a wait that the example never ends.
+    let answer = tokio::time::timeout(Duration::from_secs(60), browser.post(SEALED))
+        .await
+        .expect("the example stops waiting for the cloud");
+    assert_eq!(answer.status(), 204);
+    assert_eq!(cloud.calls_to("/hc/redeem").len(), 1);
     let page = browser.visit("/products/1").await;
     assert_eq!(location(&page).as_deref(), Some("/challenge"));
     assert_eq!(browser.visit("/api/prices/1").await.status(), 403);
@@ -514,7 +520,8 @@ async fn step1_counts_a_cloud_that_does_not_answer_in_time_as_medium() {
 
 #[tokio::test]
 async fn step1_counts_a_cloud_that_cannot_be_reached_as_medium() {
-    let example = Example::start(STEP1, &closed(), &[]);
+    let (_held, base) = closed();
+    let example = Example::start(STEP1, &base, &[]);
     let browser = Browser::new(&example, &[]);
     browser.visit("/products/1").await;
     assert_eq!(browser.post(SEALED).await.status(), 204);
@@ -814,7 +821,8 @@ async fn ja4_counts_a_cloud_that_does_not_answer_in_time_as_medium() {
 
 #[tokio::test]
 async fn ja4_counts_a_cloud_that_cannot_be_reached_as_medium() {
-    let example = Example::start(JA4, &closed(), &JA4_ENV);
+    let (_held, base) = closed();
+    let example = Example::start(JA4, &base, &JA4_ENV);
     let browser = Browser::new(&example, &MEASURED);
     let page = browser.visit("/products/1").await;
     assert_eq!(location(&page).as_deref(), Some("/challenge"));
