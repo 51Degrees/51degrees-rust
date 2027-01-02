@@ -428,8 +428,6 @@ impl FileStore {
         removed
     }
 
-    /// Changes the bytes held by the difference between `before` and
-    /// `counted`.
     fn counted(&self, before: u64, counted: u64) {
         if counted >= before {
             self.held.fetch_add(counted - before, Ordering::Relaxed);
