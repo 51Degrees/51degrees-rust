@@ -21,6 +21,9 @@ build = "build.rs"
 include = [
     "/src/**",
     "/tests/**",
+    # It needs the device-detection-shared crate, which cargo leaves out of a
+    # published package as it has no version here.
+    "!/tests/stored_strings.rs",
     "/build.rs",
     "/README.md",
     "/SOURCE.txt",
