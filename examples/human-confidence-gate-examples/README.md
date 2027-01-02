@@ -20,7 +20,9 @@ with the sealed value, and the server sends the level to GA4 as
 Protocol. `_51DEGREES_GA4_ENDPOINT` replaces GA4's collect address.
 
 You can give the keys as options too. Each is used in place of its environment
-variable.
+variable, unless the option is empty. If you misspell the name of an option
+that starts with a dash, the example tells you which ones it takes, and goes on
+without yours.
 
 | Option | Variable | Example |
 | --- | --- | --- |
@@ -29,7 +31,8 @@ variable.
 
 With `cargo run`, put the options after `--`, such as
 `-- --license-key <key>`. Other users of the machine may be able to see a
-program's options, so on a shared machine set the variables.
+program's options, so on a shared machine set the variables. Your shell may
+keep the whole command in its history, whichever way you give the keys.
 
 ```sh
 cd examples

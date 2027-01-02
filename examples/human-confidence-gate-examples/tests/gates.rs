@@ -916,8 +916,11 @@ async fn ja4_takes_its_license_key_as_an_option_before_the_variable() {
     }
 }
 
-/// An argument that isn't one of the options changes nothing, and nor does an
-/// option with an empty value.
+/// The line that says an option isn't one of the example's.
+const OTHER_OPTION: &str = "An option given isn't one of this example's";
+
+/// Neither an argument that isn't one of the options nor an option with an
+/// empty value changes a key, and an unknown option is told of once.
 #[tokio::test]
 async fn other_arguments_leave_the_keys_of_the_variables() {
     let arguments = ["a-word", "--other", "--license-keys=x", "--license-key="];
@@ -929,14 +932,63 @@ async fn other_arguments_leave_the_keys_of_the_variables() {
     browser.post(SEALED).await;
     let call = cloud.calls_to("/hc/redeem").remove(0);
     assert_eq!(call.headers["x-51d-license-key"], LICENSE);
-    drop(example);
+    let printed = example.stop();
+    assert_eq!(printed.matches(OTHER_OPTION).count(), 1, "{printed}");
+    assert!(printed.contains("It takes --resource-key and --license-key."));
 
+    let arguments = [&arguments[..], &["--resource-key=x"]].concat();
     let cloud = StandIn::start(|call| ja4_answer(call, r#""High""#)).await;
     let example = Example::start_with(JA4, &cloud.base, &JA4_ENV, &arguments);
     let browser = Browser::new(&example, &MEASURED);
     browser.visit("/products/1").await;
     let call = cloud.calls_to("/json").remove(0);
     assert_eq!(call.all("license"), [LICENSE]);
+    let printed = example.stop();
+    assert_eq!(printed.matches(OTHER_OPTION).count(), 1, "{printed}");
+    assert!(printed.contains("It takes --license-key."));
+}
+
+/// However an unknown option is written, the example tells of it and shows
+/// nothing of it.
+#[tokio::test]
+async fn an_unknown_option_is_told_of_without_its_text() {
+    let forms: [&[&str]; 9] = [
+        &["--licence-key", OPTION_LICENSE],
+        &[&format!("--licence-key={OPTION_LICENSE}")],
+        &[&format!("--license-key{OPTION_LICENSE}")],
+        &[&format!("--license-key:{OPTION_LICENSE}")],
+        &[&format!("--license-key {OPTION_LICENSE}")],
+        &["-license-key", OPTION_LICENSE],
+        &[&format!("-license-key={OPTION_LICENSE}")],
+        &["\u{2013}license-key", OPTION_LICENSE],
+        &["\u{2014}license-key", OPTION_LICENSE],
+    ];
+    for (file, env) in [(STEP1, &[][..]), (JA4, &JA4_ENV[..])] {
+        for arguments in forms {
+            let cloud = StandIn::start(|_| redeemed("success", "High")).await;
+            let printed = Example::start_with(file, &cloud.base, env, arguments).stop();
+            let told = printed.matches(OTHER_OPTION).count();
+            assert_eq!(told, 1, "{arguments:?}: {printed}");
+            assert_no_key(&printed);
+        }
+    }
+}
+
+/// The License Key option, in each way of giving its value, is not told of in
+/// either example.
+#[tokio::test]
+async fn a_known_option_is_not_told_of() {
+    let forms: [&[&str]; 2] = [
+        &["--license-key", OPTION_LICENSE],
+        &[&format!("--license-key={OPTION_LICENSE}")],
+    ];
+    for (file, env) in [(STEP1, &[][..]), (JA4, &JA4_ENV[..])] {
+        for arguments in forms {
+            let cloud = StandIn::start(|_| redeemed("success", "High")).await;
+            let printed = Example::start_with(file, &cloud.base, env, arguments).stop();
+            assert!(!printed.contains(OTHER_OPTION), "{arguments:?}: {printed}");
+        }
+    }
 }
 
 /// An option with no value ends the example before it serves, with a message
