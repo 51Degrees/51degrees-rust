@@ -62,10 +62,10 @@ pub struct ExampleOptions {
 /// Run the cloud metadata example.
 ///
 /// Lists the device properties the resource key grants (from the cloud device
-/// engine) and the evidence keys the cloud accepts (from the cloud request
-/// engine). Both lists are discovered from the cloud on first use. Finishes by
-/// naming the properties only a paid Resource Key returns that the key does
-/// not, with where to ask about a paid key.
+/// engine) and the evidence keys the cloud lists, as the cloud request engine
+/// keeps them. Both lists are asked of the cloud when that engine is built.
+/// Finishes by naming the properties only a paid Resource Key returns that the
+/// key does not, with where to ask about a paid key.
 pub fn run(options: ExampleOptions) -> Result<()> {
     // Build the cloud request engine. It is the element that actually talks to
     // the cloud, so it owns the accessible-properties and evidence-keys
@@ -146,11 +146,11 @@ fn output_properties(engine: &DeviceDetectionCloudEngine, property_count: usize)
     }
 }
 
-/// Print the evidence keys the engine accepts for this resource key.
+/// Print the evidence keys the cloud lists, as the cloud request engine keeps
+/// them.
 ///
-/// The request engine's accepted evidence keys are fetched lazily, so this call
-/// triggers that fetch if the property refresh above did not already. When the
-/// whitelist is available the keys are listed, sorted for a stable display.
+/// This call never fetches them, and gives an error until the request engine
+/// knows them. The keys are sorted for a stable display.
 fn output_evidence_keys(engine: &Arc<CloudRequestEngine>) -> Result<()> {
     println!();
     let filter = engine.accepted_evidence_keys()?;
@@ -262,7 +262,7 @@ mod tests {
  *
  * The device-detection cloud metadata console example. It shows how to
  * discover, at runtime, which device properties a resource key grants and which
- * evidence keys the cloud will accept for it.
+ * evidence keys the cloud lists, as the cloud request engine keeps them.
  *
  * Two different engines own the two kinds of metadata, and the example reads
  * each from the right place:
