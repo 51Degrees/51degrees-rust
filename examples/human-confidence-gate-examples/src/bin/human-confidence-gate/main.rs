@@ -91,6 +91,29 @@ fn key(option: &str, variable: &str) -> String {
     }
 }
 
+/// Says so when an option given isn't one of `options`. Nothing of what was
+/// given is shown, because it can hold a key.
+fn tell_of_other_options(options: &[&str]) {
+    let mut arguments = env::args_os().skip(1);
+    while let Some(argument) = arguments.next() {
+        let argument = argument.to_string_lossy();
+        if options.contains(&&*argument) {
+            // Its value is the next argument.
+            arguments.next();
+            continue;
+        }
+        let name = argument.split('=').next().unwrap_or_default();
+        // A dash pasted from a document can be a longer one.
+        if name.starts_with(['-', '\u{2013}', '\u{2014}']) && !options.contains(&name) {
+            eprintln!(
+                "An option given isn't one of this example's, and is left out. It takes {}.",
+                options.join(" and ")
+            );
+            return;
+        }
+    }
+}
+
 static CLOUD: LazyLock<String> = LazyLock::new(|| {
     let base = setting(
         "_51DEGREES_CLOUD_ENDPOINT",
@@ -537,6 +560,7 @@ async fn answer(id: &str, ip: IpAddr, request: Request) -> Response {
 
 #[tokio::main]
 async fn main() {
+    tell_of_other_options(&["--resource-key", "--license-key"]);
     // Without a Resource Key there is no holding page to serve, so say how to
     // get one and end without starting the server.
     if RESOURCE.trim().is_empty() {
