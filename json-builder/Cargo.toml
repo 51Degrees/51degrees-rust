@@ -35,7 +35,7 @@ fiftyone-cloud-request-engine = { version = "=4.5.2", path = "../cloud-request-e
 # it. preserve_order stays on because Cargo turns a feature on for every crate
 # built with this one, so removing it here would change the key order of
 # serde_json maps elsewhere in the same build.
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # The ordered map behind JsonObject, so the output keeps the order keys were
 # added in.
 indexmap = "2"
