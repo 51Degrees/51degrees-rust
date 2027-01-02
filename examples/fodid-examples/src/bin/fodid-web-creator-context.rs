@@ -348,7 +348,8 @@ const IDENTIFIERS_ROUTE: &str = "/identifiers";
 /// Answers with the type, domain and date of each 51Did the pipeline gave for
 /// this request, or the message that says why there is none.
 ///
-/// The 51Dids are decoded on another thread.
+/// The 51Dids are decoded on another thread. A flow data is not safe to use
+/// from two threads at once, so their values are copied out of it first.
 async fn show_identifiers(result: FiftyOneResult) -> Response {
     let values = result.get(FODID_DATA_KEY, |ids| {
         [
