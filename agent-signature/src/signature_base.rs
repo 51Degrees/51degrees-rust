@@ -53,18 +53,26 @@ pub(crate) trait ComponentResolver {
     fn resolve(&self, name: &str, component: &Item) -> Option<String>;
 }
 
+/// The text a component identifier is compared in.
+/// See <https://www.rfc-editor.org/rfc/rfc9421#section-2>
+fn comparison_form(component: &Item) -> String {
+    let mut sorted = component.clone();
+    sorted.parameters.sort_by(|(a, _), (b, _)| a.cmp(b));
+    serialize_item(&sorted)
+}
+
 /// Whether a list of covered components names one component identifier more
 /// than once, which RFC 9421 section 2.1 forbids, saying "each component
-/// identifier MUST occur only once". Identifiers are compared in their strict
-/// serialization, so two spellings of one identifier are the same identifier,
-/// and identifiers whose parameters differ are not. One that is not a string
-/// is compared in the same way.
+/// identifier MUST occur only once". Identifiers are compared in their
+/// [`comparison_form`], so two spellings of one identifier are the same
+/// identifier, and identifiers whose parameters differ are not. One that is
+/// not a string is compared in the same way.
 /// See <https://www.rfc-editor.org/rfc/rfc9421#section-2.1>
 pub(crate) fn repeats_an_identifier(components: &[Item]) -> bool {
     let mut seen = HashSet::new();
     components
         .iter()
-        .any(|component| !seen.insert(serialize_item(component)))
+        .any(|component| !seen.insert(comparison_form(component)))
 }
 
 /// Build the signature base: one line for each covered component in the
@@ -86,14 +94,12 @@ pub(crate) fn build_signature_base(
         // RFC 9421 section 2.1 requires every component identifier to be a
         // string.
         let name = component.as_string().ok_or(BaseFailure::Unavailable)?;
-        // Each identifier is written in its strict serialisation, which is
-        // how a compliant signer wrote it whatever spelling the header used.
-        // Comparing the serialized identifiers catches two spellings of one
-        // identifier as well as two identical ones.
-        let identifier = serialize_item(component);
-        if !seen.insert(identifier.clone()) {
+        if !seen.insert(comparison_form(component)) {
             return Err(BaseFailure::Unavailable);
         }
+        // Each identifier is written in its strict serialisation, which is
+        // how a compliant signer wrote it whatever spelling the header used.
+        let identifier = serialize_item(component);
         // RFC 9421 section 2.5 has the base be ASCII, so a component whose
         // value holds any other character can't be rebuilt.
         let value = resolver
