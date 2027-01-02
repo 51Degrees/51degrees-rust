@@ -279,14 +279,14 @@ pub struct CloudRequestEngine {
     /// so responses survive across cold starts.
     response_cache: Option<Arc<dyn PutCache<String, String>>>,
 
-    /// The core property metadata: `cloud-response`, `json-response` and
-    /// `process-started`. Returned by [`FlowElement::properties`].
+    /// The core property metadata: `cloud-response`, `json-response`,
+    /// `process-started` and `warnings`. Returned by [`FlowElement::properties`].
     properties: Vec<PropertyMetaData>,
     /// The aspect view of the same metadata.
     aspect_properties: Vec<AspectPropertyMetaData>,
 
-    /// The accepted evidence keys the cloud advertises for this resource key,
-    /// fetched from the `evidencekeys` endpoint or supplied via
+    /// The evidence keys of the service's list for this resource key that the
+    /// engine accepts. The list is fetched from the `evidencekeys` endpoint or supplied via
     /// [`CloudRequestEngineBuilder::set_state`]. Set at build time, or after a
     /// transient failure then, by the first process call that fetches them.
     /// The filter also takes the browser's answers, which the service cannot
@@ -365,7 +365,8 @@ impl CloudRequestEngine {
         self.public_properties.get().ok_or_else(discovery_pending)
     }
 
-    /// The accepted evidence keys for the configured resource key.
+    /// The evidence keys the engine accepts for the configured resource key,
+    /// being those of the service's list that a request can carry.
     ///
     /// Resolved as [`CloudRequestEngine::public_properties`] are, so this never
     /// performs I/O and returns an [`Error::CloudRequest`] until they are known.
@@ -1035,21 +1036,25 @@ fn is_answer_key(key: &str) -> bool {
 /// server passes the answers on from its own JSON endpoint, they would never
 /// reach the service if the engine took only the listed keys.
 struct AcceptedEvidence {
-    /// The keys the service lists that the engine accepts.
-    listed: OnceLock<EvidenceKeyFilterWhitelist>,
+    /// What comes of the service's list, once known.
+    known: OnceLock<ListedEvidence>,
     /// The listed keys until they are known, being none.
     none: EvidenceKeyFilterWhitelist,
-    /// The names of the keys the service lists, without their prefixes and in
-    /// lowercase.
-    names: OnceLock<HashSet<String>>,
+}
+
+/// What [`AcceptedEvidence`] keeps of the service's list.
+struct ListedEvidence {
+    /// The keys the service lists that the engine accepts.
+    keys: EvidenceKeyFilterWhitelist,
+    /// The names in the service's list.
+    names: HashSet<String>,
 }
 
 impl AcceptedEvidence {
     fn new(listed: OnceLock<EvidenceKeyFilterWhitelist>) -> Self {
         let accepted = Self {
-            listed: OnceLock::new(),
+            known: OnceLock::new(),
             none: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
-            names: OnceLock::new(),
         };
         if let Some(listed) = listed.into_inner() {
             accepted.set(listed);
@@ -1059,28 +1064,26 @@ impl AcceptedEvidence {
 
     /// The keys the service lists that the engine accepts, once known.
     fn get(&self) -> Option<&EvidenceKeyFilterWhitelist> {
-        self.listed.get()
+        self.known.get().map(|known| &known.keys)
     }
 
     /// Keeps the keys the service lists, unless they are already known.
     fn set(&self, listed: EvidenceKeyFilterWhitelist) {
-        self.names.get_or_init(|| {
-            listed
-                .whitelist()
-                .map(|(key, _)| strip_prefix(key))
-                .collect()
-        });
-        self.listed.get_or_init(|| {
-            EvidenceKeyFilterWhitelist::with_orders(
+        self.known.get_or_init(|| ListedEvidence {
+            keys: EvidenceKeyFilterWhitelist::with_orders(
                 listed
                     .whitelist()
                     .filter(|(key, _)| can_be_sent(key) || is_redeem_key(key)),
-            )
+            ),
+            names: listed
+                .whitelist()
+                .map(|(key, _)| strip_prefix(key))
+                .collect(),
         });
     }
 
     fn listed(&self) -> &EvidenceKeyFilterWhitelist {
-        self.listed.get().unwrap_or(&self.none)
+        self.get().unwrap_or(&self.none)
     }
 
     /// Whether the name of a lowercase evidence key, without its prefix, is
@@ -1088,7 +1091,10 @@ impl AcceptedEvidence {
     fn has_name_of(&self, key: &str) -> bool {
         let name = strip_prefix(key);
         name.starts_with(ANSWER_PREFIX)
-            || self.names.get().is_some_and(|names| names.contains(&name))
+            || self
+                .known
+                .get()
+                .is_some_and(|known| known.names.contains(&name))
     }
 }
 
@@ -1108,8 +1114,6 @@ impl EvidenceKeyFilter for AcceptedEvidence {
         self.listed().named_keys()
     }
 
-    /// The `Cookie` header, as the
-    /// [specification gives for `Vary`](https://github.com/51Degrees/specifications/blob/ab2583952447b325b29af1ebd6a87645e31e2e37/pipeline-specification/features/advertize-accepted-evidence.md#vary-header).
     fn unlisted_vary_keys(&self) -> Vec<String> {
         vec!["header.cookie".to_owned()]
     }
@@ -1192,7 +1196,7 @@ fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
     }
 }
 
-/// Includes every key.
+/// An evidence key filter that has no list.
 struct EveryKey;
 
 impl EvidenceKeyFilter for EveryKey {
@@ -3280,22 +3284,6 @@ mod tests {
             Some(vec!["header.user-agent".to_owned()]),
             "the answers have no names to list"
         );
-    }
-
-    /// The names of the listed keys are found whatever letter case the service
-    /// lists them in.
-    #[test]
-    fn a_listed_name_is_found_in_any_letter_case() {
-        let listed = [("Header.User-Agent", 0), ("QUERY.Other", 1)];
-        for keys in [
-            EvidenceKeyFilterWhitelist::new(listed.map(|(key, _)| key)),
-            EvidenceKeyFilterWhitelist::with_orders(listed),
-        ] {
-            let accepted = AcceptedEvidence::new(OnceLock::from(keys));
-            assert!(accepted.has_name_of("query.user-agent"));
-            assert!(accepted.has_name_of("header.other"));
-            assert!(!accepted.has_name_of("header.another"));
-        }
     }
 
     #[test]

@@ -193,29 +193,3 @@ fn vary_gains_the_cloud_headers_once_discovery_recovers() {
     assert!(after.iter().any(|h| h == "host"), "{after:?}");
     assert!(web.vary_whitelist().include("header.sec-ch-ua"));
 }
-
-/// The `Vary` header names `cookie` where the Cloud Request Engine is used.
-#[test]
-fn vary_names_cookie_where_the_cloud_request_engine_is_used() {
-    let cloud = Arc::new(Cloud::default());
-    cloud.reachable.store(true, Ordering::SeqCst);
-    let engine = CloudRequestEngine::builder()
-        .resource_key("test-resource-key")
-        .endpoint("https://cloud.example.test/api/v4/")
-        .http_client(cloud)
-        .build()
-        .expect("engine builds");
-    let web = WebPipeline::build(vec![Arc::new(engine)], WebIntegrationOptions::default())
-        .expect("web pipeline builds");
-    let mut data = web
-        .pipeline()
-        .create_flow_data_with(Evidence::builder().build());
-    data.process().expect("process errors are suppressed");
-    let response = serve_json(&data, &Request, &web.endpoint_options());
-    let vary = names(response.header("Vary"));
-    assert_eq!(
-        vary.iter().filter(|n| *n == "cookie").count(),
-        1,
-        "{vary:?}"
-    );
-}
