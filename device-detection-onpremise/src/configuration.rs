@@ -36,7 +36,8 @@
 //!   [`PerformanceProfile::InMemory`] here, and `BalancedTemp` is
 //!   [`PerformanceProfile::Balanced`], as .NET's `BalancedTemp` loads the
 //!   data file as `Balanced` does and makes no copy.
-//! - `SetConcurrency`, `SetProperties` and `SetProperty`.
+//! - `SetConcurrency`, where a number out of range is the nearest the engine
+//!   takes, `SetProperties` and `SetProperty`.
 //! - `SetIndexedProperties`, the properties whose values the data set
 //!   indexes, as [`DeviceDetectionOnPremiseEngineBuilder::indexed_properties`]
 //!   says. Name `TAC` and `NativeModel` for the TAC and Native engines.
@@ -107,7 +108,7 @@ use std::sync::Arc;
 
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::configuration::{
-    BuildContext, BuilderDefinition, BuilderRegistry, Parameter,
+    BuildContext, BuilderDefinition, BuilderRegistry, ConfigType, Parameter, ParseFailure,
 };
 use fiftyone_pipeline_core::{Error, FlowElement, Result};
 use fiftyone_pipeline_engines::configuration::{
@@ -252,6 +253,19 @@ fn ignored(setting: &str, why: &str) {
     log::warn!("The {ENGINE_NAME} setting '{setting}' has no effect here and is ignored, {why}.");
 }
 
+/// The expected concurrency, read from any whole number. One below the
+/// range the engine takes gives the lowest in it, and one above the highest.
+struct Concurrency(u16);
+
+impl ConfigType for Concurrency {
+    const TYPE_NAME: &'static str = <u16 as ConfigType>::TYPE_NAME;
+
+    fn parse_text(text: &str) -> std::result::Result<Self, ParseFailure> {
+        let number = i64::parse_text(text)?.clamp(0, i64::from(u16::MAX));
+        Ok(Concurrency(u16::try_from(number).unwrap_or(u16::MAX)))
+    }
+}
+
 /// The builder, with its settings in the order .NET's
 /// `DeviceDetectionHashEngineBuilder` and its base classes declare them,
 /// then `SetIndexedProperties`, which .NET's builder lacks.
@@ -321,7 +335,7 @@ fn device_detection_hash_engine_builder() -> BuilderDefinition<DeviceDetectionHa
     .code_only_setting("SetPerformanceProfile", "PerformanceProfiles")
     .setting(
         "SetConcurrency",
-        |mut settings: DeviceDetectionHashEngineSettings, concurrency: u16| {
+        |mut settings: DeviceDetectionHashEngineSettings, Concurrency(concurrency): Concurrency| {
             settings.concurrency = Some(concurrency);
             settings
         },

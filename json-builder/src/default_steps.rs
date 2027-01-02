@@ -39,7 +39,7 @@ use crate::constants::{
     MAX_JAVASCRIPT_ITERATIONS, NULL_REASON_SUFFIX, WARNINGS_KEY,
 };
 use crate::element::JsonBuilderElement;
-use crate::steps::{JsonBuilderContext, JsonBuilderSteps};
+use crate::steps::{listed_properties, JsonBuilderContext, JsonBuilderSteps};
 use crate::text::{write_indented, NEW_LINE};
 use crate::value::{JsonObject, JsonValue};
 
@@ -238,19 +238,20 @@ pub fn add_json_values_for_property<S: JsonBuilderSteps + ?Sized>(
 /// The default of [`JsonBuilderSteps::get_javascript_properties`].
 ///
 /// The paths are listed in the order of the pipeline's flow elements, then
-/// in the order each element lists its properties, and each path once.
+/// in the order each element lists its properties, and each path once. Where
+/// an element's data holds the list it was made from (see
+/// [`ElementData::source_properties`]), that list comes before the element's.
 pub fn get_javascript_properties<S: JsonBuilderSteps + ?Sized>(
     _steps: &S,
     context: &JsonBuilderContext<'_>,
     available_properties: &[String],
 ) -> Vec<String> {
     let mut paths = IndexSet::new();
-    for flow_element in context.data().pipeline().flow_elements() {
+    let data = context.data();
+    for flow_element in data.pipeline().flow_elements() {
         let element_key = flow_element.data_key().to_lowercase();
-        let javascript = flow_element
-            .properties()
-            .iter()
-            .filter(|p| p.available && p.value_type == PropertyValueType::JavaScript);
+        let javascript = listed_properties(data, &**flow_element)
+            .filter(|p| p.value_type == PropertyValueType::JavaScript);
         for property in javascript {
             let path = format!("{element_key}.{}", property.name.to_lowercase());
             if available_properties.contains(&path) {

@@ -39,9 +39,9 @@
 //! request, only the values read from it. Nor is a key in
 //! [`EVIDENCE_NEVER_PASSED_ON`], or the `Authorization` or
 //! `Proxy-Authorization` header, for which [`passed_on_value`] gives no value,
-//! and it gives the `Referer` header up to its first `?`. Nor is a `cookie.*`
-//! key whose name does not start with `51d_`, so a site's own cookies, its
-//! session cookie among them, are never shared.
+//! and it gives the `Referer` header as the address of a page alone. Nor is a
+//! `cookie.*` key whose name does not start with `51d_`, so a site's own
+//! cookies are never shared.
 //!
 //! A `query.*` key, which carries a query string or form parameter, is shared
 //! only when the parameter name starts with `51d_` or the key is evidence the
@@ -134,7 +134,7 @@ pub struct EvidenceKeyFilterShareUsage {
     blocked_http_headers: HashSet<String>,
 }
 
-/// Whether `key` is one of [`EVIDENCE_NEVER_PASSED_ON`] or a header for which
+/// Whether `key` is one of [`EVIDENCE_NEVER_PASSED_ON`] or a key for which
 /// [`passed_on_value`] gives no value, without regard to case.
 pub(crate) fn is_never_passed_on(key: &str) -> bool {
     EVIDENCE_NEVER_PASSED_ON

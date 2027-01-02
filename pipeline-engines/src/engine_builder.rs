@@ -92,13 +92,18 @@ impl AspectEngineBuilderOptions {
         self
     }
 
-    /// Enable lazy loading with the supplied configuration.
+    /// Take a lazy-loading configuration. Deprecated, and has no effect. Use a
+    /// [lazy property](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#lazy-properties)
+    /// for long-running work.
     pub fn lazy_loading(mut self, config: LazyLoadingConfiguration) -> Self {
         self.lazy_loading = Some(config);
         self
     }
 
-    /// Enable lazy loading with a timeout in milliseconds.
+    /// Take a lazy-loading timeout in milliseconds. Deprecated, and has no
+    /// effect. Use a
+    /// [lazy property](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/thread-safety.md#lazy-properties)
+    /// for long-running work.
     pub fn lazy_loading_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.lazy_loading = Some(LazyLoadingConfiguration::from_millis(timeout_ms));
         self
@@ -135,7 +140,9 @@ impl AspectEngineBuilderOptions {
         self.properties.is_empty() || self.properties.iter().any(|p| p.eq_ignore_ascii_case(name))
     }
 
-    /// Whether lazy loading is configured.
+    /// The lazy-loading configuration given, if any. Deprecated, and has no
+    /// effect. Use lazy properties, as
+    /// [`AspectEngineBuilderOptions::lazy_loading`] says.
     pub fn lazy_loading_config(&self) -> Option<&LazyLoadingConfiguration> {
         self.lazy_loading.as_ref()
     }

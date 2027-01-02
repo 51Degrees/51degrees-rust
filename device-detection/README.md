@@ -18,7 +18,14 @@ The `browserderived` engine is there for the browser tests that come with
 HumanConfidence. It adds them to the flow data as JavaScript Properties,
 working only from the request engine's response. No extra request is sent.
 Build a web pipeline from these elements and the tests are listed for its
-client script to run.
+client script to run. Where a page sets a Content Security Policy, they run
+only if it allows:
+
+| Directive     | Must allow                                    |
+|---------------|-----------------------------------------------|
+| `script-src`  | The remote server's host, and `'unsafe-eval'` |
+| `connect-src` | The remote server's host                      |
+| `worker-src`  | `blob:`                                       |
 
 When a pipeline is made from a configuration file, name
 `BrowserDerivedCloudEngineBuilder` after the cloud request engine to get the

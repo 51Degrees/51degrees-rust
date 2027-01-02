@@ -44,7 +44,8 @@ use std::any::Any;
 use std::sync::Arc;
 
 use fiftyone_pipeline_core::{
-    ElementData, MapElementData, MissingPropertyReason, NoValueError, PropertyValue,
+    ElementData, MapElementData, MissingPropertyReason, NoValueError, PropertyMetaData,
+    PropertyValue,
 };
 
 use crate::missing_property::{
@@ -98,6 +99,21 @@ pub struct AspectDataBase {
     missing_property_sources: Vec<Arc<MissingPropertySource>>,
     cloud_request_failed: bool,
     log_missing_properties: bool,
+    source_properties: Option<SourceProperties>,
+}
+
+/// The property metadata of the data source the data was made from.
+#[derive(Clone)]
+struct SourceProperties(Arc<[PropertyMetaData]>);
+
+/// Written by hand so that printing the data prints the number of properties
+/// rather than the metadata of each.
+impl std::fmt::Debug for SourceProperties {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SourceProperties")
+            .field(&self.0.len())
+            .finish()
+    }
 }
 
 impl AspectDataBase {
@@ -111,6 +127,7 @@ impl AspectDataBase {
             missing_property_sources: Vec::new(),
             cloud_request_failed: false,
             log_missing_properties: true,
+            source_properties: None,
         }
     }
 
@@ -124,6 +141,7 @@ impl AspectDataBase {
             missing_property_sources: Vec::new(),
             cloud_request_failed: false,
             log_missing_properties: true,
+            source_properties: None,
         }
     }
 
@@ -180,6 +198,15 @@ impl AspectDataBase {
     /// property this data does not hold gives that engine's reason.
     pub fn add_missing_property_source(&mut self, source: Arc<MissingPropertySource>) {
         self.missing_property_sources.push(source);
+    }
+
+    /// Hold the property metadata of the data source this data was made
+    /// from, which [`ElementData::source_properties`] then gives. An engine
+    /// whose data source can be refreshed calls this with the list its
+    /// [`FlowElement::properties`](fiftyone_pipeline_core::FlowElement::properties)
+    /// gives for that data source.
+    pub fn set_source_properties(&mut self, properties: Arc<[PropertyMetaData]>) {
+        self.source_properties = Some(SourceProperties(properties));
     }
 
     /// Mark this data as written for a flow data whose cloud request failed,
@@ -309,6 +336,12 @@ impl ElementData for AspectDataBase {
     fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
         Some(self)
     }
+
+    fn source_properties(&self) -> Option<&[PropertyMetaData]> {
+        self.source_properties
+            .as_ref()
+            .map(|properties| &*properties.0)
+    }
 }
 
 impl AspectData for AspectDataBase {
@@ -335,6 +368,21 @@ mod tests {
         assert_eq!(data.get("ismobile").unwrap().as_bool(), Some(true));
         assert_eq!(data.get("PlatformName").unwrap().as_str(), Some("iOS"));
         assert!(data.get("Unknown").is_err());
+    }
+
+    #[test]
+    fn gives_the_source_properties_an_engine_set() {
+        let mut data = AspectDataBase::new("device");
+        assert_eq!(data.source_properties(), None);
+
+        let properties: Arc<[PropertyMetaData]> = Arc::new([PropertyMetaData::new(
+            "IsMobile",
+            "device",
+            PropertyValueType::Bool,
+        )]);
+        data.set_source_properties(Arc::clone(&properties));
+        assert_eq!(data.source_properties(), Some(&*properties));
+        assert!(format!("{data:?}").contains("SourceProperties(1)"));
     }
 
     #[test]

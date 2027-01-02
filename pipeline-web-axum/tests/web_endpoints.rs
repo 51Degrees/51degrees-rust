@@ -630,6 +630,47 @@ async fn an_endpoint_takes_the_peer_address_and_the_pipeline_vary_list() {
     }
 }
 
+/// A `HEAD` to the JavaScript endpoint gives the headers a `GET` gives, with
+/// no body. One whose `If-None-Match` matches gets a `304`.
+#[tokio::test]
+async fn a_head_to_the_javascript_endpoint_is_answered_as_a_get_is() {
+    let recorder = Arc::new(ClientIpElement::new());
+    let elements: Vec<Arc<dyn FlowElement>> = vec![recorder.clone()];
+    let web = WebPipeline::build(elements, WebIntegrationOptions::default())
+        .expect("web pipeline builds");
+    let app = register(Router::new(), FiftyOneState::from_web_pipeline(&web));
+    let send = |method: &str, etag: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri("/51Degrees.core.js?session-id=abc")
+            .header("host", "localhost");
+        if let Some(etag) = etag {
+            request = request.header("if-none-match", etag);
+        }
+        app.clone().oneshot(request.body(Body::empty()).unwrap())
+    };
+    let processed = || recorder.seen.lock().unwrap().len();
+
+    let get = send("GET", None).await.unwrap();
+    assert_eq!(processed(), 1);
+
+    let head = send("HEAD", None).await.unwrap();
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(processed(), 2);
+    for name in ["content-type", "content-length", "etag", "vary"] {
+        assert!(header(&head, name).is_some(), "{name}");
+        assert_eq!(header(&head, name), header(&get, name), "{name}");
+    }
+    let etag = header(&head, "etag").unwrap();
+    let body = to_bytes(head.into_body(), usize::MAX).await.unwrap();
+    assert!(body.is_empty());
+
+    let matched = send("HEAD", Some(&etag)).await.unwrap();
+    assert_eq!(matched.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(header(&matched, "etag"), Some(etag));
+    assert_eq!(processed(), 2);
+}
+
 // ----------------------------------------------------------------------------
 // The set-headers output on a page response.
 // ----------------------------------------------------------------------------

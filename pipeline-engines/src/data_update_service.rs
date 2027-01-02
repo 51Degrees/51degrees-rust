@@ -541,11 +541,17 @@ impl DataUpdateService {
     ///
     /// The client follows up to 20 redirects, none from an `https` address
     /// to an `http` one, and never a 300.
+    ///
+    /// # Panics
+    ///
+    /// Panics where `reqwest` cannot build a client, as
+    /// `reqwest::blocking::Client::new` does.
     pub fn new() -> Self {
         let client = reqwest::blocking::Client::builder()
             .redirect(redirect_policy())
+            .referer(false)
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new());
+            .expect("an HTTP client can be built");
         DataUpdateService::with_client(client)
     }
 
@@ -553,12 +559,28 @@ impl DataUpdateService {
     /// example one configured with a proxy or custom timeout. The client's
     /// own redirect policy applies. A client that follows a 300 by itself is
     /// to be set not to, as the data update service chooses the product.
+    ///
+    /// To have the service build the client, see
+    /// [`Self::with_client_builder`].
     pub fn with_client(client: reqwest::blocking::Client) -> Self {
         DataUpdateService {
             inner: Arc::new(Inner::new()),
             client,
             scheduler: Mutex::new(None),
         }
+    }
+
+    /// Create a service using an HTTP client built from `builder`, for
+    /// example one configured with a proxy or custom timeout.
+    ///
+    /// The settings the service needs for its own requests replace the
+    /// builder's. The builder's proxy, timeouts, TLS settings, and default
+    /// headers are kept. An error is returned when the client cannot be built.
+    pub fn with_client_builder(
+        builder: reqwest::blocking::ClientBuilder,
+    ) -> Result<Self, reqwest::Error> {
+        let client = builder.redirect(redirect_policy()).referer(false).build()?;
+        Ok(DataUpdateService::with_client(client))
     }
 
     /// Add a callback to be told how each check for an update ends.
@@ -940,9 +962,8 @@ impl DataUpdateService {
         if let Ok(mut watcher) = watcher {
             // Watch the file's parent directory non-recursively, which is the
             // portable way to catch atomic replace-by-rename updates.
-            let watch_target = path.parent().unwrap_or(&path).to_path_buf();
             if watcher
-                .watch(&watch_target, RecursiveMode::NonRecursive)
+                .watch(watched_folder(&path), RecursiveMode::NonRecursive)
                 .is_ok()
             {
                 *registration
@@ -1110,8 +1131,7 @@ impl ServiceHandle {
                 self.inner
                     .callbacks
                     .start(engine.engine_type_name(), Some(&registration.data_file));
-                let formatted_url = registration.data_file.formatted_update_url();
-                let result = self.check_for_update_from_url(&registration, formatted_url);
+                let result = self.scheduled_check(&registration, engine.engine_type_name());
                 let applied = matches!(result, Ok(AutoUpdateStatus::Success));
                 log_poll(&result);
                 self.inner.callbacks.finish(
@@ -1141,6 +1161,23 @@ impl ServiceHandle {
         }
 
         sleep_until(earliest, self.inner.clock.now())
+    }
+
+    /// Make a scheduled poll for `registration`, whose engine `engine` names,
+    /// and give how it ended.
+    fn scheduled_check(&self, registration: &Arc<Registration>, engine: &str) -> DataUpdateResult {
+        catch_unwind(AssertUnwindSafe(|| {
+            let formatted_url = registration.data_file.formatted_update_url();
+            self.check_for_update_from_url(registration, formatted_url)
+        }))
+        .unwrap_or_else(|panic| {
+            let config = registration.data_file.configuration();
+            let cause = redact_with(
+                panic_message(panic.as_ref()),
+                &config.data_update_license_keys,
+            );
+            Err(unhandled_error(engine, cause))
+        })
     }
 
     /// Handle a file-system-watcher event, telling the callbacks when the
@@ -1281,15 +1318,10 @@ impl ServiceHandle {
         let (Some(url), Some(formatted_url)) = (data_file.data_update_url(), formatted_url) else {
             return Ok(AutoUpdateStatus::NotNeeded);
         };
-        let url = url.to_owned();
         let Some(engine) = registration.engine() else {
             return Ok(AutoUpdateStatus::NotNeeded);
         };
 
-        // The formatter adds the Distributor's query parameters, the licence
-        // keys among them, so the formatted URL is used for the request alone
-        // and never written into an error.
-        //
         // A product in the configured URL is the configured product, and no
         // other is added. Otherwise the configured product, if any, is added.
         let configured = url_product(&formatted_url).or_else(|| {
@@ -1318,15 +1350,14 @@ impl ServiceHandle {
         // of its table, not by its data key.
         let name = engine.engine_type_name();
         let keys = &config.data_update_license_keys;
-        // An error message is masked where the check ends, but a log entry
-        // written here is not, so the URL these entries name is masked now.
-        let logged_url = redact_with(&url, keys).into_owned();
-        log::info!("Checking for update from '{logged_url}' for Engine '{name}'");
+        // Messages name the URL of the request, in the form shown_url gives.
+        let url = shown_url(&request_url, keys, url);
+        log::info!("Checking for update from '{url}' for Engine '{name}'");
         let response = self.send(&request_url, since.as_deref(), &url, name)?;
 
         // A 300 lists the products the licence keys hold. With no product
         // configured, the product of the data file is asked for, once.
-        let (response, url, logged_url) =
+        let (response, url) =
             if response.status() == reqwest::StatusCode::MULTIPLE_CHOICES && configured.is_none() {
                 let first = FirstRequest {
                     request_url: &request_url,
@@ -1337,7 +1368,7 @@ impl ServiceHandle {
                 };
                 self.request_product(response, &first, data_file_product(data_file))?
             } else {
-                (response, url, logged_url)
+                (response, url)
             };
 
         let status = response.status();
@@ -1346,7 +1377,7 @@ impl ServiceHandle {
                 .data_published()
                 .map(httpdate_format)
                 .unwrap_or_else(|| "the data it has".to_owned());
-            log::info!("No data newer than {since} found at '{logged_url}' for Engine '{name}'");
+            log::info!("No data newer than {since} found at '{url}' for Engine '{name}'");
             return Ok(AutoUpdateStatus::NotNeeded);
         }
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -1384,7 +1415,7 @@ impl ServiceHandle {
             .map(str::to_owned);
         if config.verify_md5 && expected_md5.is_none() {
             log::warn!(
-                "No MD5 hash included in data update response for '{logged_url}'. \
+                "No MD5 hash included in data update response for '{url}'. \
                  Unable to verify data integrity"
             );
         }
@@ -1404,7 +1435,7 @@ impl ServiceHandle {
             let mut compressed = Vec::new();
             body.read_to_end(&mut compressed)
                 .map_err(|e| access_error(&url, name, read_error_message(e)))?;
-            log::info!("Downloaded new data from '{logged_url}' for Engine '{name}'");
+            log::info!("Downloaded new data from '{url}' for Engine '{name}'");
             verify_md5(
                 config.verify_md5,
                 expected_md5.as_deref(),
@@ -1433,7 +1464,7 @@ impl ServiceHandle {
         save_body(&mut body, download.path(), name, |e| {
             access_error(&url, name, read_error_message(e))
         })?;
-        log::info!("Downloaded new data from '{logged_url}' for Engine '{name}'");
+        log::info!("Downloaded new data from '{url}' for Engine '{name}'");
         verify_md5(
             config.verify_md5,
             expected_md5.as_deref(),
@@ -1457,7 +1488,7 @@ impl ServiceHandle {
                 .data_published()
                 .map(httpdate_format)
                 .unwrap_or_else(|| "the data it has".to_owned());
-            log::info!("No data newer than {since} found at '{logged_url}' for Engine '{name}'");
+            log::info!("No data newer than {since} found at '{url}' for Engine '{name}'");
             return Ok(AutoUpdateStatus::NotNeeded);
         }
 
@@ -1515,7 +1546,7 @@ impl ServiceHandle {
     /// the first request's shown URL names it when there was none.
     ///
     /// Returns the response to the second request, with the URL its messages
-    /// name and the same URL masked for a log entry. A 300 that lists no
+    /// name. A 300 that lists no
     /// product is the error for its status, and one that does not offer
     /// `product`, or any product when `product` is `None`, is the error
     /// naming the products offered, as the specification's errors table
@@ -1525,19 +1556,19 @@ impl ServiceHandle {
         response: reqwest::blocking::Response,
         first: &FirstRequest<'_>,
         product: Option<String>,
-    ) -> Result<(reqwest::blocking::Response, String, String), DataUpdateError> {
+    ) -> Result<(reqwest::blocking::Response, String), DataUpdateError> {
         let FirstRequest {
             request_url,
-            shown_url,
+            shown_url: first_shown,
             since,
             name,
             keys,
         } = *first;
         let answered = response.url().as_str().to_owned();
         let first_url = if answered == request_url {
-            shown_url.to_owned()
+            first_shown.to_owned()
         } else {
-            answered.clone()
+            shown_url(&answered, keys, first_shown)
         };
         let mut body = Vec::new();
         // A body that cannot be read lists no product.
@@ -1565,15 +1596,12 @@ impl ServiceHandle {
                 ),
             ));
         };
-        log::info!(
-            "Requesting product '{chosen}' from '{}' for Engine '{name}'",
-            redact_with(&first_url, keys)
-        );
-        let second_url = with_product(&answered, chosen);
-        let logged_url = redact_with(&second_url, keys).into_owned();
-        log::info!("Checking for update from '{logged_url}' for Engine '{name}'");
-        let response = self.send(&second_url, since, &second_url, name)?;
-        Ok((response, second_url, logged_url))
+        log::info!("Requesting product '{chosen}' from '{first_url}' for Engine '{name}'");
+        let second_request = with_product(&answered, chosen);
+        let second_url = shown_url(&second_request, keys, &with_product(&first_url, chosen));
+        log::info!("Checking for update from '{second_url}' for Engine '{name}'");
+        let response = self.send(&second_request, since, &second_url, name)?;
+        Ok((response, second_url))
     }
 
     /// After an engine has taken a download, keep the publish date it read
@@ -1613,6 +1641,15 @@ struct FirstRequest<'a> {
     keys: &'a [String],
 }
 
+/// The folder to watch for a change to the data file at `path`.
+fn watched_folder(path: &Path) -> &Path {
+    match path.parent() {
+        Some(folder) if folder.as_os_str().is_empty() => Path::new("."),
+        Some(folder) => folder,
+        None => path,
+    }
+}
+
 /// Log a scheduled poll that failed, as the errors table gives for a failed
 /// check the service logs: the entry "Error during check for data update",
 /// with the error, which carries the table's message, attached. A refresh
@@ -1628,9 +1665,31 @@ fn log_poll(result: &DataUpdateResult) {
 }
 
 /// Log a check that failed, as the errors table gives: the entry "Error
-/// during check for data update", with the error attached.
+/// during check for data update", with the error attached. An error of any
+/// other kind has the table's last message as its entry, which its own
+/// message starts with.
 fn log_check_failed(error: &DataUpdateError) {
-    log::error!("Error during check for data update. {}", error.message);
+    if error.status == AutoUpdateStatus::UnknownError {
+        log::error!("{}", error.message);
+    } else {
+        log::error!("Error during check for data update. {}", error.message);
+    }
+}
+
+/// The URL a message names for a request to `request_url`, being that URL or
+/// `otherwise`, in the form [`redact_with`] gives for the license keys `keys`.
+fn shown_url(request_url: &str, keys: &[String], otherwise: &str) -> String {
+    let shown = redact_with(request_url, keys);
+    let decoded = percent_decode(&shown.replace('+', "%2B"));
+    let found = keys
+        .iter()
+        .map(|key| key.trim())
+        .any(|key| !key.is_empty() && decoded.contains(key));
+    if found {
+        redact_with(otherwise, keys).into_owned()
+    } else {
+        shown.into_owned()
+    }
 }
 
 /// The message of a failed request and each of its causes, without the URL
@@ -2754,6 +2813,20 @@ mod tests {
     #[test]
     fn with_no_poll_scheduled_the_sleep_is_one_hour() {
         assert_eq!(sleep_until(None, Instant::now()), ONE_HOUR);
+    }
+
+    /// A data file is watched through its folder.
+    #[test]
+    fn the_folder_watched_for_a_data_file() {
+        for (path, folder) in [
+            ("data.hash", "."),
+            ("./data.hash", "."),
+            ("folder/data.hash", "folder"),
+            ("../data.hash", ".."),
+            ("/data.hash", "/"),
+        ] {
+            assert_eq!(watched_folder(Path::new(path)), Path::new(folder), "{path}");
+        }
     }
 
     /// A poll further away than the longest sleep is slept towards for the
