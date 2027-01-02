@@ -67,7 +67,9 @@
 //!    that changes with each script and that the service cannot list. A web
 //!    integration adds only the evidence its pipeline accepts, so without
 //!    this the answers a server passes on from its JSON endpoint would never
-//!    reach the service.
+//!    reach the service. For evidence built before the accepted keys are
+//!    known, the engine also takes the accepted values that only the web
+//!    request holds (see [discovery](#discovery)).
 //! 2. POSTs the result as url-encoded form data (with the credential, and the
 //!    asked-for property list when there is one) to the `json` endpoint.
 //! 3. Stores the raw JSON response body in its [`CloudRequestData`] under the
@@ -136,6 +138,15 @@
 //! logged, the build completes, and each process call retries
 //! the missing discovery and fails until it succeeds, so a cloud outage at
 //! start-up cannot stop the application starting.
+//!
+//! A web integration adds only the evidence the pipeline accepts, so evidence
+//! built before the keys are known lacks values such as the User-Agent. The
+//! integration marks that evidence
+//! ([`fiftyone_pipeline_core::Evidence::keys_known`]), and for it the engine
+//! also sends each accepted value that is in the web request the evidence
+//! carries ([`fiftyone_pipeline_core::Evidence::http_request`]) and not in the
+//! evidence itself. It leaves the evidence unchanged. For all other evidence,
+//! such as that built with a filter of your own, it sends only the evidence.
 //!
 //! The accessible-properties request carries the resource key and, when one is
 //! set, the license key, because the cloud adds the products the license grants

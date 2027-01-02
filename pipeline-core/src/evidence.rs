@@ -246,6 +246,8 @@ pub struct Evidence {
     entries: EntryMap,
     /// The web request under [`constants::EVIDENCE_HTTP_REQUEST_KEY`].
     http_request: Option<Arc<Evidence>>,
+    /// True where the filter this was built with did not know its keys yet.
+    keys_unknown: bool,
 }
 
 impl Evidence {
@@ -260,6 +262,7 @@ impl Evidence {
         Evidence {
             entries: IndexMap::with_hasher(self.entries.hasher().clone()),
             http_request: None,
+            keys_unknown: false,
         }
     }
 
@@ -294,6 +297,14 @@ impl Evidence {
     /// it as an evidence value, whatever its filter names.
     pub fn http_request(&self) -> Option<&Evidence> {
         self.http_request.as_deref()
+    }
+
+    /// Whether the filter a web integration built this with knew the keys it
+    /// accepts, as [`EvidenceKeyFilter::keys_known`] says. Where false, the
+    /// evidence can lack values of the web request that an element accepts.
+    /// True for evidence no web integration built.
+    pub fn keys_known(&self) -> bool {
+        !self.keys_unknown
     }
 
     /// True if the store contains the given key (matched case-insensitively).
@@ -371,6 +382,7 @@ impl Evidence {
 pub struct EvidenceBuilder {
     entries: EntryMap,
     http_request: Option<Arc<Evidence>>,
+    keys_unknown: bool,
 }
 
 impl EvidenceBuilder {
@@ -379,6 +391,7 @@ impl EvidenceBuilder {
         EvidenceBuilder {
             entries: EntryMap::default(),
             http_request: None,
+            keys_unknown: false,
         }
     }
 
@@ -411,11 +424,20 @@ impl EvidenceBuilder {
         self
     }
 
+    /// Say whether the filter the evidence is built with knows the keys it
+    /// accepts, read back with [`Evidence::keys_known`]. True unless given.
+    /// Returns `self` for chaining.
+    pub fn keys_known(mut self, known: bool) -> Self {
+        self.keys_unknown = !known;
+        self
+    }
+
     /// Consume the builder and produce the immutable [`Evidence`].
     pub fn build(self) -> Evidence {
         Evidence {
             entries: self.entries,
             http_request: self.http_request,
+            keys_unknown: self.keys_unknown,
         }
     }
 }
@@ -514,6 +536,18 @@ pub trait EvidenceKeyFilter: Send + Sync {
     /// this.
     fn keys_version(&self) -> u64 {
         0
+    }
+
+    /// Whether the filter knows the keys it accepts. The default is true. A
+    /// filter that has yet to learn them, as a cloud request engine's does
+    /// until the service has given its list, gives false. A web integration
+    /// then marks the evidence it builds (see [`Evidence::keys_known`]).
+    ///
+    /// A filter that wraps another and accepts the same keys forwards this.
+    /// One that leaves keys out does not, so that no element takes them from
+    /// the web request.
+    fn keys_known(&self) -> bool {
+        true
     }
 
     /// The `header.` keys, lowercased, that a `Vary` header names beside
@@ -633,6 +667,11 @@ impl EvidenceKeyFilter for EvidenceKeyFilterAggregator {
         keys.sort();
         keys.dedup();
         Some(keys)
+    }
+
+    /// True when every child knows its keys.
+    fn keys_known(&self) -> bool {
+        self.filters.iter().all(|filter| filter.keys_known())
     }
 
     /// The sum of the children's numbers, which grows when any of them does.

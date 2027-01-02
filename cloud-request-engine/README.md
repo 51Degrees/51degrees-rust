@@ -8,6 +8,24 @@ This crate is part of the [51Degrees](https://51degrees.com/?utm_source=github&u
 device detection and IP intelligence, available both on-premise from a local
 data file and from the 51Degrees cloud.
 
+## When the service cannot be reached at start-up
+
+The engine asks the service for the evidence keys it accepts when it is built.
+If that fails for a transient reason, the engine is built anyway and asks again
+on the first request. A web integration adds only the evidence the pipeline
+accepts, so the evidence of a request that arrives before the list is known
+lacks values such as the User-Agent.
+
+`build_evidence` in `fiftyone-pipeline-web` marks evidence it builds before the
+list is known, read with `Evidence::keys_known`, and gives the whole web request
+with it, read with `Evidence::http_request`. For that evidence the engine also
+sends each value the service accepts that is in the web request and not in the
+evidence, by the same rules as the evidence. The evidence itself is not changed.
+
+For all other evidence the engine sends only the evidence. That includes
+evidence built with a filter of your own, so a value your filter leaves out is
+not sent.
+
 ## Human Confidence from a sealed result
 
 Where a page runs the 51Degrees browser tests, `HumanConfidence` reaches the
@@ -150,8 +168,10 @@ engine.fetch(&mut data).await;
 data.process()?;
 ```
 
-`fetch` sends the evidence the flow data holds when it is called, so evidence
-that an element placed before the engine adds while processing is not sent.
+`fetch` sends the evidence the flow data holds when it is called, and the
+values of the web request [described above](#when-the-service-cannot-be-reached-at-start-up),
+so evidence that an element placed before the engine adds while processing is
+not sent.
 
 `wasm32-unknown-unknown` has no clock in its standard library, so the engine
 reads the time for its recovery mode through `web_time::Instant` from the

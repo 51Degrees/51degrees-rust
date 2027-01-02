@@ -465,9 +465,11 @@ impl CloudRequestEngine {
     /// response cache and recovery mode apply as they do to processing.
     ///
     /// The request carries the evidence the flow data holds when this is
-    /// called, so evidence that an element placed before this engine adds
-    /// while processing is not sent. A second call for the same flow data,
-    /// or a call for one already processed, does nothing.
+    /// called, with the web request's values where
+    /// [discovery](crate#discovery) says they are sent, so evidence that an
+    /// element placed before this engine adds while processing is not sent. A
+    /// second call for the same flow data, or a call for one already
+    /// processed, does nothing.
     ///
     /// ```no_run
     /// # use std::sync::Arc;
@@ -531,6 +533,42 @@ impl CloudRequestEngine {
         self.request(data, transport).await
     }
 
+    /// The evidence a request is built from, being the flow data's own with
+    /// each value of the web request that the service accepts and the evidence
+    /// does not hold, where the evidence was built before the accepted keys
+    /// were known ([`Evidence::keys_known`]). Called once discovery is
+    /// complete.
+    ///
+    /// A web integration adds only the values the pipeline accepts at the
+    /// time, so that evidence lacks, for example, the User-Agent. The whole
+    /// web request is given with it, so the values are taken from there. The
+    /// flow data's evidence is left as it is, because an element of a parallel
+    /// group must not add to it. A value already in the evidence is kept.
+    fn request_evidence<'a>(&self, data: &'a FlowData) -> Cow<'a, Evidence> {
+        let evidence = data.evidence();
+        let request = request_of(evidence);
+        let mut missing = request
+            .into_iter()
+            .flat_map(Evidence::entries)
+            .filter(|entry| {
+                !evidence.contains_key(entry.key()) && self.accepted().include(entry.key())
+            })
+            .peekable();
+        if missing.peek().is_none() {
+            return Cow::Borrowed(evidence);
+        }
+        Cow::Owned(
+            Evidence::builder()
+                .add_all(
+                    evidence
+                        .entries()
+                        .chain(missing)
+                        .map(|entry| (entry.key_as_given(), entry.value())),
+                )
+                .build(),
+        )
+    }
+
     /// Issue a page its id and transaction for a sealed Human Confidence
     /// result, keeping the transaction here. The page loads the client script
     /// from [`HumanConfidencePage::script_url`] and sends
@@ -558,17 +596,16 @@ impl CloudRequestEngine {
     /// nothing is redeemed, and the result says why.
     fn human_confidence_fields(
         &self,
-        data: &FlowData,
+        evidence: &Evidence,
         form: &mut Vec<(String, String)>,
         sealed: bool,
     ) -> SealedCall {
         if !sealed {
-            leave_out_stray_sealed_result(data, form);
+            leave_out_stray_sealed_result(evidence, form);
             return SealedCall::None;
         }
         leave_out_transactions(form);
-        let transaction = data
-            .evidence()
+        let transaction = evidence
             .get(transaction::PAGE_EVIDENCE)
             .and_then(|page| self.transactions.take(page));
         match (transaction, &self.license_key) {
@@ -648,8 +685,8 @@ impl CloudRequestEngine {
         }
     }
 
-    /// Build the url-encoded form body for a flow data from the evidence
-    /// `from` names.
+    /// Build the url-encoded form body for a request from the part of its
+    /// evidence that `from` names.
     ///
     /// The credentials lead the body, followed by the asked-for property list
     /// when there is one. Every evidence value [`is_sent`] lets through, apart
@@ -667,7 +704,12 @@ impl CloudRequestEngine {
     /// The property list travels in the form body rather than the query string,
     /// which the service also accepts, because a body has no practical length
     /// limit and a long list of property names would otherwise be at risk of one.
-    fn build_content(&self, data: &FlowData, from: FormEvidence) -> Vec<(String, String)> {
+    fn build_content(
+        &self,
+        data: &FlowData,
+        evidence: &Evidence,
+        from: FormEvidence,
+    ) -> Vec<(String, String)> {
         let mut form: Vec<(String, String)> = Vec::new();
         // The builder settled which credentials are present, so at least one
         // of these two writes a field.
@@ -691,8 +733,7 @@ impl CloudRequestEngine {
         // uses, and as first spelled, which names the field sent.
         let accepted = self.accepted();
         let used = data.evidence_key_filter();
-        let mut entries: Vec<EvidenceEntry<'_>> = data
-            .evidence()
+        let mut entries: Vec<EvidenceEntry<'_>> = evidence
             .entries()
             .filter(|entry| is_sent(entry.key(), used))
             .filter(|entry| {
@@ -946,9 +987,8 @@ fn is_other_result(key: &str) -> bool {
 /// never asked to redeem with a transaction the request chose. That holds
 /// whether or not the call carries the evidence the value is under. A blank
 /// one is left out too, and changes nothing else.
-fn leave_out_stray_sealed_result(data: &FlowData, form: &mut Vec<(String, String)>) {
-    let stray = data
-        .evidence()
+fn leave_out_stray_sealed_result(evidence: &Evidence, form: &mut Vec<(String, String)>) {
+    let stray = evidence
         .entries()
         .any(|entry| is_other_result(entry.key()) && !human_confidence::is_blank(entry.value()));
     form.retain(|(name, _)| !name.eq_ignore_ascii_case(human_confidence::SEALED_RESULT_FIELD));
@@ -996,13 +1036,13 @@ fn is_reserved_field(field: &str) -> bool {
 /// for an iteration that never reached it.
 const PER_REQUEST_FIELDS: [&str; 4] = ["session-id", "sequence", "ja4", "h2"];
 
-/// Whether the flow data carries any of [`PER_REQUEST_FIELDS`], under any
-/// prefix and in any letter case. Every key in the evidence counts, also one
-/// the request leaves out, as the
+/// Whether a request's evidence carries any of [`PER_REQUEST_FIELDS`], under
+/// any prefix and in any letter case. Every key in the evidence counts, also
+/// one the request leaves out, as the
 /// [caching specification](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/features/caching.md)
 /// says.
-fn carries_per_request_evidence(data: &FlowData) -> bool {
-    data.evidence().entries().any(|entry| {
+fn carries_per_request_evidence(evidence: &Evidence) -> bool {
+    evidence.entries().any(|entry| {
         let field = strip_prefix(entry.key());
         PER_REQUEST_FIELDS
             .iter()
@@ -1109,6 +1149,10 @@ impl EvidenceKeyFilter for AcceptedEvidence {
         self.listed()
             .order(key)
             .or_else(|| (is_answer_key(key) || is_redeem_key(key)).then_some(0))
+    }
+
+    fn keys_known(&self) -> bool {
+        self.known.get().is_some()
     }
 
     /// The listed keys alone, because the answers have no list of names.
@@ -1592,11 +1636,18 @@ fn request_engines(data: &FlowData) -> impl Iterator<Item = Arc<CloudRequestEngi
 }
 
 /// The evidence of `data` as it is and, where an element has added to it, as
-/// it was supplied.
+/// it was supplied, then the web request where a request takes values from it
+/// (see [`CloudRequestEngine::request_evidence`]).
 fn evidence_of(data: &FlowData) -> impl Iterator<Item = &Evidence> {
     let (now, supplied) = (data.evidence(), data.supplied_evidence());
     let supplied = (!std::ptr::eq(now, supplied)).then_some(supplied);
-    std::iter::once(now).chain(supplied)
+    std::iter::once(now).chain(supplied).chain(request_of(now))
+}
+
+/// The web request `evidence` carries, where the evidence was built before the
+/// keys it may hold were known.
+fn request_of(evidence: &Evidence) -> Option<&Evidence> {
+    evidence.http_request().filter(|_| !evidence.keys_known())
 }
 
 /// Each sealed result and transaction in `evidence`, under any prefix.
@@ -1716,13 +1767,15 @@ impl CloudRequestEngine {
     /// one, and otherwise sends the request and stores the answer in the flow
     /// data.
     async fn request(&self, data: &mut FlowData, transport: Transport<'_>) -> Result<()> {
+        let evidence = self.request_evidence(data);
         // A request that carries a sealed Human Confidence result redeems it,
         // and the answer is for that request alone, so it is neither served
         // from nor stored in the cache.
-        let sealed = human_confidence::sealed_result(data.evidence()).map(str::to_owned);
+        let sealed = human_confidence::sealed_result(&evidence).map(str::to_owned);
 
         // When a response cache is configured, key on this request's evidence,
-        // as FormEvidence::Accepted says, and serve a stored response without calling the cloud. The
+        // as FormEvidence::Accepted says, with any value taken from the web
+        // request, and serve a stored response without calling the cloud. The
         // lookup runs before the recovery gate, so a cache hit also avoids
         // being blocked during a recovery period. A short-lived host supplies
         // its own cache so hits survive across cold starts. A stored body
@@ -1737,7 +1790,7 @@ impl CloudRequestEngine {
             .response_cache
             .as_ref()
             .filter(|_| {
-                !carries_per_request_evidence(data)
+                !carries_per_request_evidence(&evidence)
                     && self
                         .request_values(data)
                         .hidden
@@ -1748,8 +1801,8 @@ impl CloudRequestEngine {
                 // A stray sealed result and the page id are not sent, so they
                 // are not part of the request a stored response is found by
                 // either.
-                let mut accepted = self.build_content(data, FormEvidence::Accepted);
-                leave_out_stray_sealed_result(data, &mut accepted);
+                let mut accepted = self.build_content(data, &evidence, FormEvidence::Accepted);
+                leave_out_stray_sealed_result(&evidence, &mut accepted);
                 cache_key(&accepted)
             });
         if let (Some(cache), Some(key)) = (&self.response_cache, &cache_key) {
@@ -1793,8 +1846,8 @@ impl CloudRequestEngine {
 
         // The request sends evidence the service does not list too, because
         // what the service uses changes over time.
-        let mut form = self.build_content(data, FormEvidence::All);
-        let call = self.human_confidence_fields(data, &mut form, sealed.is_some());
+        let mut form = self.build_content(data, &evidence, FormEvidence::All);
+        let call = self.human_confidence_fields(&evidence, &mut form, sealed.is_some());
         let unanswered = match &call {
             SealedCall::None => None,
             SealedCall::NotSent(message) => Some(*message),
@@ -3545,7 +3598,7 @@ mod tests {
                 .add("header.user-agent", "header-ua")
                 .build(),
         );
-        let form = engine.build_content(&data, FormEvidence::All);
+        let form = engine.build_content(&data, data.evidence(), FormEvidence::All);
         assert_eq!(form[0], ("resource".to_owned(), "rk".to_owned()));
         assert_eq!(
             form[1],
@@ -3580,7 +3633,7 @@ mod tests {
                 .add("header.user-agent", "header-ua")
                 .build(),
         );
-        let form = engine.build_content(&data, FormEvidence::All);
+        let form = engine.build_content(&data, data.evidence(), FormEvidence::All);
         assert_eq!(form[0], ("resource".to_owned(), "rk".to_owned()));
         assert_eq!(form[1], ("license".to_owned(), "lk".to_owned()));
         assert_eq!(
@@ -3891,7 +3944,7 @@ mod tests {
                 .build(),
         );
 
-        let form = engine.build_content(&data, FormEvidence::All);
+        let form = engine.build_content(&data, data.evidence(), FormEvidence::All);
         // Resource key leads.
         assert_eq!(form[0], ("resource".to_owned(), "rk".to_owned()));
         // user-agent is present once, with the query value winning over header.
