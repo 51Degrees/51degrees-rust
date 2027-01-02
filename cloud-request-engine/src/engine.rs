@@ -365,8 +365,11 @@ impl CloudRequestEngine {
         self.public_properties.get().ok_or_else(discovery_pending)
     }
 
-    /// The evidence keys the engine accepts for the configured resource key,
-    /// being those of the service's list that a request can carry.
+    /// The evidence keys the service lists, without those that a request can't
+    /// carry. A listed page id is kept, because the engine reads it itself.
+    /// The engine's evidence filter also accepts the page id, the sealed Human
+    /// Confidence result, and the `51D_` answers when the service doesn't list
+    /// them.
     ///
     /// Resolved as [`CloudRequestEngine::public_properties`] are, so this never
     /// performs I/O and returns an [`Error::CloudRequest`] until they are known.
@@ -1167,12 +1170,12 @@ fn is_named(key: &str, names: &[&str]) -> bool {
 /// elements accept the keys `used` includes, by the
 /// [rules the specification gives for the request](https://github.com/51Degrees/specifications/blob/4f84037bbbeaa2253681e3f3c0b913b42c244755/pipeline-specification/pipeline-elements/cloud-request-engine.md#processing).
 ///
-/// The keys those rules leave out are in [`NEVER_SENT`],
-/// [`EVIDENCE_NEVER_PASSED_ON`] and [`SENT_IF_ACCEPTED`], and
-/// [`passed_on_value`] gives no value for them.
+/// The keys those rules name are in the constants and the functions used
+/// here. [`CONNECTION_EVIDENCE`] and the reserved fields are settled where the
+/// content of the request is built.
 /// [`CloudRequestEngine::human_confidence_fields`] settles the sealed Human
-/// Confidence result. Usage sharing applies the same rules, apart from the
-/// keys sent where accepted. Keys are compared without regard to case.
+/// Confidence result. Usage sharing has rules of its own, and uses
+/// [`passed_on_value`] too. Keys are compared without regard to case.
 fn is_sent(key: &str, used: &dyn EvidenceKeyFilter) -> bool {
     let key = key.to_lowercase();
     if is_web_request_key(&key)
@@ -1907,8 +1910,7 @@ impl AspectEngine for CloudRequestEngine {
     }
 
     fn has_loaded_properties(&self) -> bool {
-        // The engine's own three properties are fixed, so they are always
-        // loaded.
+        // The engine's own properties are fixed, so they are always loaded.
         true
     }
 }
