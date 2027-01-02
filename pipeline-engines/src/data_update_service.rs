@@ -65,7 +65,9 @@
 //! that fails or panics is reported as [`AutoUpdateStatus::RefreshFailed`],
 //! never as success, and is logged at error level with the message the
 //! specification's errors table gives, apart from a programmatic check,
-//! which gives the error to its caller instead. A refresh from the data file
+//! which gives the error to its caller instead. A panic elsewhere in a
+//! scheduled poll, or while a watched file is checked, is logged and reported
+//! as [`AutoUpdateStatus::UnknownError`]. A refresh from the data file
 //! is tried up to ten times, 200 milliseconds apart, before it fails, because
 //! the file can still be held by whatever wrote it. The engine keeps the data
 //! it had, and polling and watching go on. An update from memory reports and
@@ -358,6 +360,23 @@ fn try_refresh(refresh: impl FnOnce() -> fiftyone_pipeline_core::Result<()>) -> 
             panic_message(panic.as_ref())
         )),
     }
+}
+
+/// Make a check the service starts itself for `data_file`, whose engine
+/// `engine` names. A panic gives [`AutoUpdateStatus::UnknownError`].
+fn guarded_check(
+    engine: &str,
+    data_file: &AspectEngineDataFile,
+    check: impl FnOnce() -> DataUpdateResult,
+) -> DataUpdateResult {
+    catch_unwind(AssertUnwindSafe(check)).unwrap_or_else(|panic| {
+        let config = data_file.configuration();
+        let cause = redact_with(
+            panic_message(panic.as_ref()),
+            &config.data_update_license_keys,
+        );
+        Err(unhandled_error(engine, cause))
+    })
 }
 
 /// Refresh an engine from data held in memory, once, giving a refresh that
@@ -1133,7 +1152,7 @@ impl ServiceHandle {
                     .start(engine.engine_type_name(), Some(&registration.data_file));
                 let result = self.scheduled_check(&registration, engine.engine_type_name());
                 let applied = matches!(result, Ok(AutoUpdateStatus::Success));
-                log_poll(&result);
+                log_check(&result);
                 self.inner.callbacks.finish(
                     engine.engine_type_name(),
                     Some(&registration.data_file),
@@ -1166,17 +1185,9 @@ impl ServiceHandle {
     /// Make a scheduled poll for `registration`, whose engine `engine` names,
     /// and give how it ended.
     fn scheduled_check(&self, registration: &Arc<Registration>, engine: &str) -> DataUpdateResult {
-        catch_unwind(AssertUnwindSafe(|| {
+        guarded_check(engine, &registration.data_file, || {
             let formatted_url = registration.data_file.formatted_update_url();
             self.check_for_update_from_url(registration, formatted_url)
-        }))
-        .unwrap_or_else(|panic| {
-            let config = registration.data_file.configuration();
-            let cause = redact_with(
-                panic_message(panic.as_ref()),
-                &config.data_update_license_keys,
-            );
-            Err(unhandled_error(engine, cause))
         })
     }
 
@@ -1202,7 +1213,10 @@ impl ServiceHandle {
         };
         let name = engine.engine_type_name();
         callbacks.start(name, Some(data_file));
-        let result = Self::refresh_from_watched_file(&engine, data_file, stop);
+        let result = guarded_check(name, data_file, || {
+            Self::refresh_from_watched_file(&engine, data_file, stop)
+        });
+        log_check(&result);
         callbacks.finish(name, Some(data_file), &result, CallbackPanic::Log);
     }
 
@@ -1650,13 +1664,13 @@ fn watched_folder(path: &Path) -> &Path {
     }
 }
 
-/// Log a scheduled poll that failed, as the errors table gives for a failed
-/// check the service logs: the entry "Error during check for data update",
-/// with the error, which carries the table's message, attached. A refresh
-/// that failed is logged where the check ends, and a poll that worked logs
-/// nothing more here, as the table's messages for it are written where they
-/// happen.
-fn log_poll(result: &DataUpdateResult) {
+/// Log a scheduled poll, or a check of a watched file, that failed, as the
+/// errors table gives for a failed check the service logs: the entry "Error
+/// during check for data update", with the error, which carries the table's
+/// message, attached. A refresh that failed is logged where the check ends,
+/// and a check that worked logs nothing more here, as the table's messages
+/// for it are written where they happen.
+fn log_check(result: &DataUpdateResult) {
     if let Err(error) = result {
         if error.status != AutoUpdateStatus::RefreshFailed {
             log_check_failed(error);
