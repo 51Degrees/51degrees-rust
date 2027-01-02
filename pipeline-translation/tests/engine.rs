@@ -480,6 +480,21 @@ fn a_source_value_with_no_value_keeps_its_reason() {
     );
 }
 
+/// The text of a JavaScript Property is looked up as any other text is.
+#[test]
+fn a_javascript_source_value_is_translated_as_its_text() {
+    for (text, expected) in [("dog", "chien"), ("window.a=1;", "window.a=1;")] {
+        let engine = french_animals(MissingTranslationBehavior::Original, "");
+        let source = Answering {
+            holds: true,
+            answer: Ok(PropertyValue::JavaScript(text.to_owned())),
+        };
+        let data = process(engine, source, &[("header.accept-language", "fr_FR")]);
+        assert_eq!(error_messages(&data), Vec::<String>::new());
+        assert_eq!(translated(&data, "AnimalTranslated"), string(expected));
+    }
+}
+
 #[test]
 fn a_fixed_language_needs_no_evidence() {
     let engine = TranslationEngine::builder()

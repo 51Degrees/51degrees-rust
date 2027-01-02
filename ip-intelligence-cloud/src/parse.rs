@@ -362,13 +362,17 @@ fn field_ci<'a>(map: &'a serde_json::Map<String, Value>, name: &str) -> Option<&
 
 /// Render a JSON candidate to the string form a weighted-string property stores.
 /// Strings are taken verbatim; other scalars use their JSON text so a value the
-/// cloud sent as a number or bool still reads back sensibly.
+/// cloud sent as a number or bool still reads back sensibly. An object that
+/// holds only a WKT value's text, as [`wkt_text`] reads it, gives the text.
 fn value_to_string(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
         Value::Null => String::new(),
+        Value::Object(map) if map.len() == 1 => {
+            wkt_text(value).unwrap_or_else(|| value.to_string())
+        }
         other => other.to_string(),
     }
 }
@@ -471,6 +475,31 @@ mod tests {
         assert_eq!(list[0].value, "FR");
         assert_eq!(list[0].raw_weighting, 60000);
         assert_eq!(list[1].value, "GB");
+    }
+
+    /// A candidate whose value is an object holding only its text gives the
+    /// text, as a single value does. Any other object is given as its JSON.
+    #[test]
+    fn a_weighted_candidate_gives_the_text_its_object_holds() {
+        let map = aspect(
+            r#"{ "Shapes": [
+                { "rawweighting": 65535, "value": { "value": "POINT(1 2)" } },
+                { "rawweighting": 3, "value": { "Value": "POINT(3 4)" } },
+                { "rawweighting": 2, "value": { "value": "A", "other": "B" } },
+                { "rawweighting": 1, "value": { "value": null } }
+            ] }"#,
+        );
+        let mut kinds = HashMap::new();
+        kinds.insert("shapes".to_owned(), ValueKind::WeightedString);
+        for kinds in [kinds, HashMap::new()] {
+            let mut data = IpIntelligenceDataBase::new(ENGINE_KEY);
+            populate_from_aspect(&mut data, &map, &kinds);
+            let list = data.weighted_string("Shapes").into_value().unwrap();
+            let values: Vec<&str> = list.iter().map(|item| item.value.as_str()).collect();
+            assert_eq!(values[..2], ["POINT(1 2)", "POINT(3 4)"]);
+            assert!(values[2].starts_with('{') && values[2].contains(r#""other":"B""#));
+            assert_eq!(values[3], r#"{"value":null}"#);
+        }
     }
 
     #[test]

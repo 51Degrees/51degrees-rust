@@ -33,6 +33,15 @@ pub const PROPERTY_ANNOTATED_TEXT: &str = "AnnotatedText";
 /// ready to serve.
 pub const PROPERTY_PLAIN_TEXT: &str = "PlainText";
 
+/// The description of [`PROPERTY_ANNOTATED_TEXT`] in the metadata.
+pub(crate) const DESCRIPTION_ANNOTATED_TEXT: &str =
+    "A version of the robots.txt not intended for production use that contains comments \
+     explaining how each crawler is being treated and URLs to find out more information.";
+
+/// The description of [`PROPERTY_PLAIN_TEXT`] in the metadata.
+pub(crate) const DESCRIPTION_PLAIN_TEXT: &str =
+    "A simple version of the robots.txt lines with minimal comments.";
+
 /// The category both properties are in.
 pub const PROPERTY_CATEGORY: &str = "Bots";
 

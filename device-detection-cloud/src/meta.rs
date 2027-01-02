@@ -89,14 +89,17 @@ pub(crate) fn build_metadata(
     (core, aspect)
 }
 
-/// The core metadata of one cloud property and its item properties.
+/// The core metadata of one cloud property and its item properties, with
+/// what the service says about when the page runs its JavaScript.
 fn core_metadata(property: &CloudPropertyMetaData, element_data_key: &str) -> PropertyMetaData {
     let value_type = if property.item_properties.is_empty() {
         map_value_type(&property.value_type)
     } else {
         PropertyValueType::ElementDataList
     };
-    let mut meta = PropertyMetaData::new(&property.name, element_data_key, value_type);
+    let mut meta = PropertyMetaData::new(&property.name, element_data_key, value_type)
+        .with_delay_execution(property.delay_execution)
+        .with_evidence_properties(property.evidence_properties.iter().cloned());
     if let Some(category) = &property.category {
         meta = meta.with_category(category.clone());
     }

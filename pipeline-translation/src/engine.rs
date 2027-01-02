@@ -350,7 +350,9 @@ fn read_source(source: &dyn ElementData, name: &str) -> Result<SourceValue> {
         ),
     };
     Ok(SourceValue::Value(match value {
-        PropertyValue::String(value) => TranslationValue::String(Some(value)),
+        PropertyValue::String(value) | PropertyValue::JavaScript(value) => {
+            TranslationValue::String(Some(value))
+        }
         PropertyValue::StringList(values) => {
             TranslationValue::StringList(values.into_iter().map(Some).collect())
         }
@@ -365,7 +367,6 @@ fn read_source(source: &dyn ElementData, name: &str) -> Result<SourceValue> {
         PropertyValue::Integer(_) => return Err(unsupported("Integer")),
         PropertyValue::Double(_) => return Err(unsupported("Double")),
         PropertyValue::Float(_) => return Err(unsupported("Float")),
-        PropertyValue::JavaScript(_) => return Err(unsupported("JavaScript")),
         _ => return Err(unsupported("unknown")),
     }))
 }
