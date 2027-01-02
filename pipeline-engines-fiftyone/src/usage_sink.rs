@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -107,7 +107,9 @@ use crate::usage_record::{write_default_pipeline_info, UsageRecord, UsageWriteEr
 pub trait UsageSink: Send + Sync {
     /// Take one batch. An error or a panic counts the batch as failed, and is
     /// logged as a warning with the error's text, so an error should give
-    /// what the endpoint answered.
+    /// what the endpoint answered. The warning leaves out each License Key,
+    /// sealed Human Confidence result, page id, transaction, and challenge in
+    /// the batch's evidence.
     fn receive(&self, batch: UsageBatch) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
     /// Write elements at the start of each record, inside `<Device>` and

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -52,6 +52,13 @@
 //! Absent, which is never evidence against the request. The element never
 //! fails a request, whatever the headers hold.
 //!
+//! ## Device detection
+//!
+//! The element gives only its own properties, and leaves device detection's
+//! as they are. So it can go anywhere in the pipeline, in a parallel group
+//! too. `IsCrawler` is true for a request with a Web Bot Auth signature if
+//! the data file has the pseudo header for it.
+//!
 //! ## The evidence
 //!
 //! The element accepts eight evidence keys, being `header.signature`,
@@ -69,15 +76,35 @@
 //! also accepts the same eight names under `query.`, being `query.signature`,
 //! `query.signature-input`, `query.signature-agent`, `query.host`,
 //! `query.protocol`, `query.request-method`, `query.request-path` and
-//! `query.request-query`. It accepts no other key. With the option off, which
-//! is the default, it accepts no `query.` key at all. A request holding
-//! `query.signature` or `query.signature-input` is then read wholly from the
-//! `query.` keys, and never from a mix of those and the `header.` and
+//! `query.request-query`. With the option off, which is the default, it accepts
+//! `query.signature` and `query.signature-input` alone, and a Web Bot Auth
+//! signature found there reports Unverified with the reason
+//! ForwardedNotTrusted. With it on, the element
+//! reads the `query.` keys where `query.signature` or `query.signature-input`
+//! holds something, and the request's own headers where both are blank or
+//! missing. It never reads a mix of the `query.` keys and the `header.` and
 //! `server.` keys, because the two describe different requests.
 //!
+//! A `Signature`, `Signature-Input`, or `Signature-Agent` header that holds
+//! only spaces and tabs counts as not sent. `@authority` and `@target-uri`
+//! leave out an empty port, as in `example.com:`, the same way as the default
+//! port of the scheme.
+//!
+//! Where no scheme is set with
+//! [`AgentSignatureElementBuilder::set_fixed_scheme`], the element also accepts
+//! `server.request-scheme`, `header.forwarded`, `header.x-origin-proto`, and
+//! `header.x-forwarded-proto`. They settle the scheme of `@scheme`,
+//! `@target-uri`, and the default port of `@authority`, and the three headers
+//! count only with forwarded evidence trusted. A signature read from the
+//! `query.` keys takes its scheme from `query.protocol` alone, whether or not
+//! one is set. Where the scheme is not known, a signature that needs it reports
+//! Unverified with the reason ComponentUnavailable. The element names none of
+//! these keys, nor any `query.` key, in the list a caller reads to learn what
+//! to send.
+//!
 //! A signature may cover any request header, but the element reads a covered
-//! header only from the keys above, under the prefix the signature arrived
-//! under. A signature covering any other header, such as `content-type`,
+//! header only from the first eight keys above, under the prefix the signature
+//! arrived under. A signature covering any other header, such as `content-type`,
 //! reports Unverified with the reason ComponentUnavailable, with forwarded
 //! evidence trusted or not. The element does not read such a header from
 //! other evidence or from the web request a web integration gives as
@@ -149,25 +176,33 @@
 #![doc(test(attr(deny(warnings))))]
 #![warn(missing_docs)]
 
+mod address;
 mod builder;
 mod cache;
 mod codec;
 pub mod configuration;
 pub mod constants;
 mod data;
+#[cfg(feature = "reqwest-client")]
+mod dns;
 mod element;
 mod fetcher;
 mod http;
 mod keys;
 mod messages;
 mod pending;
+mod registries;
+mod request_text;
+mod scheme;
 mod signature_agent;
 mod signature_base;
 mod signature_input;
+mod sites;
 mod structured_field;
 mod verify;
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 
@@ -178,7 +213,12 @@ pub use element::AgentSignatureElement;
 pub use http::ReqwestClient;
 pub use http::{HttpClient, HttpRequest, HttpResponse};
 
-/// The clock the element reads the time from.
+/// The clock that never goes back, which the age of a stored directory, card,
+/// or failed fetch is measured with, and the warnings written once an hour are
+/// timed with, so setting the system's clock changes nothing for them.
+pub(crate) type Timer = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// The system's clock, which `created` and `expires` are compared with.
 pub(crate) type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 #[cfg(test)]

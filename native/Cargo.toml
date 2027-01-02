@@ -49,6 +49,10 @@ fiftyone-common-sys = { version = "=4.5.2", path = "../common-sys", optional = t
 fiftyone-device-detection-sys = { version = "=4.5.2", path = "../device-detection-sys", optional = true }
 fiftyone-ip-intelligence-sys = { version = "=4.5.2", path = "../ip-intelligence-sys", optional = true }
 
+# The lookup_scaling test reads each thread's processor time.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
 [package.metadata.docs.rs]
 # Build the documentation on docs.rs with every feature enabled, so the
 # cloud, on-premise and optional paths are all documented.

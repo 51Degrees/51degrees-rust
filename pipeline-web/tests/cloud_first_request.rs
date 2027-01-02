@@ -48,6 +48,8 @@ use fiftyone_pipeline_web::{build_evidence, RequestData, WebIntegrationOptions, 
 struct Cloud {
     reachable: AtomicBool,
     forms: Mutex<Vec<Vec<(String, String)>>>,
+    /// Given in place of the usual answer to a data request.
+    answer: Mutex<Option<String>>,
 }
 
 impl Cloud {
@@ -67,14 +69,17 @@ impl Cloud {
 
 impl CloudHttpClient for Cloud {
     fn send(&self, request: &CloudHttpRequest) -> Result<CloudHttpResponse, String> {
+        let answer = self.answer.lock().unwrap().clone();
         let body = if request.url.contains("evidencekeys") {
             r#"["header.user-agent","header.accept-language","query.values","query.h2",
-                "query.humanconfidence"]"#
+                "query.humanconfidence","query.license-key"]"#
         } else if request.url.contains("accessibleproperties") {
             r#"{"Products":{}}"#
         } else {
             self.forms.lock().unwrap().push(request.form.clone());
-            r#"{"device":{"ismobile":true}}"#
+            answer
+                .as_deref()
+                .unwrap_or(r#"{"device":{"ismobile":true}}"#)
         };
         if self.reachable.load(Ordering::SeqCst) {
             Ok(CloudHttpResponse {
@@ -457,7 +462,25 @@ fn a_value_in_the_evidence_is_sent_rather_than_the_requests() {
 }
 
 #[test]
-fn a_sealed_result_taken_from_the_request_gives_the_two_properties() {
+fn a_license_key_in_the_first_request_is_left_out_of_an_error() {
+    let cloud = Arc::new(Cloud::default());
+    let pipeline = pipeline(recovered(&cloud));
+    *cloud.answer.lock().unwrap() =
+        Some(r#"{"errors":["ABCDEFGHJKLMNPQR isn't valid here."]}"#.to_owned());
+
+    let query = [("license-key", "ABCDEFGHJKLMNPQR")];
+    let mut data = flow_data_with_query(&pipeline, "UA-1", &query);
+    let error = data
+        .process()
+        .expect_err("the service gave an error")
+        .to_string();
+
+    assert!(error.contains("isn't valid here."), "{error}");
+    assert!(!error.contains("ABCDEFGHJKLMNPQR"), "{error}");
+}
+
+#[test]
+fn a_sealed_result_with_the_first_request_gives_the_two_properties() {
     let cloud = Arc::new(Cloud::default());
     let pipeline = pipeline(recovered(&cloud));
 
@@ -472,7 +495,7 @@ fn a_sealed_result_taken_from_the_request_gives_the_two_properties() {
 }
 
 #[test]
-fn a_sealed_result_only_in_the_request_gives_nothing_until_the_keys_are_known() {
+fn a_sealed_result_gives_the_two_properties_before_the_keys_are_known() {
     let cloud = Arc::new(Cloud::default());
     let pipeline = pipeline(engine(&cloud));
 
@@ -480,7 +503,8 @@ fn a_sealed_result_only_in_the_request_gives_nothing_until_the_keys_are_known() 
     let mut data = flow_data_with_query(&pipeline, "UA-1", &[("humanconfidence", "sealed")]);
     assert!(data.process().is_err());
 
-    assert!(human_confidence(&data).is_none());
+    let properties = human_confidence(&data).expect("the request carries a sealed result");
+    assert_eq!(properties.human_confidence(), HumanConfidence::Medium);
 }
 
 #[test]

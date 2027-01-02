@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -35,8 +35,9 @@ use fiftyone_cloud_request_engine::{
 };
 use fiftyone_pipeline_core::{Evidence, FlowData, Pipeline};
 
-const RESOURCE_KEY: &str = "RK-test-0000-QRST";
-const LICENSE_KEY: &str = "LK-test-0000-ABCD";
+// No run of four digits, as a port number in a message can hold one.
+const RESOURCE_KEY: &str = "RK-test-fake-QRST";
+const LICENSE_KEY: &str = "LK-test-fake-ABCD";
 
 /// A server that counts every request it receives and answers each with an
 /// empty JSON object. Returns its address and the count.

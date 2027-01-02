@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -32,6 +32,7 @@ use fiftyone_cloud_request_engine::aspect::{
 };
 use fiftyone_cloud_request_engine::{
     CloudHttpClient, CloudHttpRequest, CloudHttpResponse, CloudRequestEngine,
+    CloudRequestEngineBuilder,
 };
 use fiftyone_pipeline_core::{
     Error, EvidenceKeyFilter, EvidenceKeyFilterWhitelist, FlowData, FlowElement, Pipeline,
@@ -66,8 +67,16 @@ impl CloudHttpClient for FakeCloud {
 /// A flow data the Cloud Request Engine processed against a cloud answering
 /// the data request with `data` and `status`.
 fn processed(status: u16, data: &'static str) -> FlowData {
-    let engine = CloudRequestEngine::builder()
-        .resource_key("test-resource-key")
+    processed_with(
+        CloudRequestEngine::builder().resource_key("test-resource-key"),
+        status,
+        data,
+    )
+}
+
+/// As [`processed`], with the credentials `builder` holds.
+fn processed_with(builder: CloudRequestEngineBuilder, status: u16, data: &'static str) -> FlowData {
+    let engine = builder
         .endpoint("https://cloud.example.test/api/v4/")
         .http_client(Arc::new(FakeCloud { status, data }))
         .build()
@@ -102,6 +111,76 @@ fn the_portion_for_the_data_key_is_given() {
     assert!(device.contains_key("browsername"));
     let ip = portion(aspect_response(&data, "ip", "TestEngine").unwrap());
     assert_eq!(ip.get("registeredname"), Some(&json!("Example")));
+}
+
+/// No value and no reason holds any part of a License Key the response
+/// repeats, as written, in lower case, or escaped by JSON or for a URL.
+#[test]
+fn a_license_key_the_response_repeats_is_hidden() {
+    for data in [
+        r#"{"device":{"a":null,"anullreason":"Not with SECRET+KEY123.",
+            "b":null,"nullValueReasons":{"b":"Not with SECRET+KEY123."},
+            "name":"Is SECRET+KEY123","profiles":[{"c":["SECRET+KEY123"]}]}}"#,
+        r#"{"device":{"a":null,"anullreason":"Not with secret+key123.",
+            "b":null,"nullValueReasons":{"b":"Not with secret+key123."},
+            "name":"Is secret+key123","profiles":[{"c":["secret+key123"]}]}}"#,
+        r#"{"device":{"a":null,"anullreason":"Not with SECRET\u002BKEY123.",
+            "b":null,"nullValueReasons":{"b":"Not with SECRET\u002BKEY123."},
+            "name":"Is SECRET\u002BKEY123","profiles":[{"c":["SECRET\u002BKEY123"]}]}}"#,
+        r#"{"device":{"a":null,"anullreason":"Not with SECRET%2BKEY123.",
+            "b":null,"nullValueReasons":{"b":"Not with SECRET%2BKEY123."},
+            "name":"Is SECRET%2BKEY123","profiles":[{"c":["SECRET%2BKEY123"]}]}}"#,
+    ] {
+        let builder = CloudRequestEngine::builder()
+            .license_key("SECRET+KEY123")
+            .values(["device.a"]);
+        let flow_data = processed_with(builder, 200, data);
+
+        let device = portion(aspect_response(&flow_data, "device", "TestEngine").unwrap());
+        assert_eq!(
+            Value::Object(device),
+            json!({"a": null, "anullreason": "Not with (hidden).",
+                "b": null, "nullValueReasons": {"b": "Not with (hidden)."},
+                "name": "Is (hidden)", "profiles": [{"c": ["(hidden)"]}]}),
+            "{data}"
+        );
+    }
+}
+
+/// Each part of the License Key setting that `,` or `|` separates is hidden.
+#[test]
+fn each_part_of_a_license_key_setting_is_hidden() {
+    for setting in ["FIRSTKEY1,SECONDKEY2", "FIRSTKEY1 | SECONDKEY2"] {
+        let builder = CloudRequestEngine::builder()
+            .license_key(setting)
+            .values(["device.a"]);
+        let response = r#"{"device":{"a":null,"anullreason":"Not with secondkey2.",
+            "name":"Is FIRSTKEY1"}}"#;
+        let flow_data = processed_with(builder, 200, response);
+
+        let device = portion(aspect_response(&flow_data, "device", "TestEngine").unwrap());
+        assert_eq!(
+            Value::Object(device),
+            json!({"a": null, "anullreason": "Not with (hidden).", "name": "Is (hidden)"}),
+            "{setting}"
+        );
+    }
+}
+
+/// A response without the License Key is kept as it came, even where it has
+/// the longest part of it.
+#[test]
+fn a_response_without_the_license_key_is_unchanged() {
+    const PART: &str = r#"{ "device": {"name":"SECRET", "price": 51.50} }"#;
+    for response in [RESPONSE, PART] {
+        let builder = CloudRequestEngine::builder()
+            .license_key("SECRET+KEY")
+            .values(["device.a"]);
+        let data = processed_with(builder, 200, response);
+
+        let cloud = data.get(CloudRequestEngine::DATA_KEY).unwrap();
+        assert_eq!(cloud.json_response(), Some(response));
+    }
 }
 
 #[test]

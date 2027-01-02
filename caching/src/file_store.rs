@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -88,6 +88,10 @@ const SECRET_LEN: usize = 32;
 /// The hexadecimal characters of a file name.
 const NAME_LEN: usize = 64;
 
+/// What the store writes to a temporary file in its root, to check that it
+/// has the permissions it needs.
+const PROBE: &[u8] = b"probe";
+
 /// The suffix of a file being written, before it is renamed into place.
 const TEMP_SUFFIX: &str = ".tmp";
 
@@ -115,7 +119,8 @@ const DEFAULT_SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// A temporary file whose name carries a time this far from now is left
 /// from a write that never finished, and a sweep while the store is open
-/// removes it. The sweep when the store opens removes every temporary file.
+/// removes it. The sweep when the store opens removes every temporary file in
+/// the folders of the entries, and those of the permission check in the root.
 const ABANDONED_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// A [`ByteStore`] that keeps each entry in a file of its own, for a native
@@ -155,9 +160,10 @@ const ABANDONED_AFTER: Duration = Duration::from_secs(10 * 60);
 ///   finished, are cleared on [`FileStore::clear_expired`], when the store
 ///   opens, and as writes arrive, at most once per
 ///   [sweep period](FileStoreBuilder::sweep_every). When the store opens it
-///   holds the folder alone, so every temporary file is a crash's leftover
-///   and is removed. Later sweeps keep one named within ten minutes of now,
-///   which may be a write of the store still in progress.
+///   holds the folder alone, so it removes every temporary file in the
+///   folders of the entries, and those of its permission check in the root.
+///   Later sweeps keep one named within ten minutes of now, which may be a
+///   write of the store still in progress.
 ///
 /// The store removes only files whose names and contents it recognizes as
 /// its own, so a folder setting pointed at the wrong place never deletes
@@ -340,6 +346,7 @@ impl FileStore {
     /// [`ABANDONED_AFTER`] or more from now is removed.
     fn clear_expired_locked(&self, every_temp: bool) -> usize {
         let now = self.clock.now();
+        let before = self.held.load(Ordering::Relaxed);
         let listing = self.list();
         let mut removed = 0;
         let mut held = 0;
@@ -373,8 +380,8 @@ impl FileStore {
                 let _ = fs::remove_file(&path);
             }
         }
-        self.clear_abandoned_secrets(now, every_temp);
-        self.held.store(held, Ordering::Relaxed);
+        self.clear_abandoned_probes(now, every_temp);
+        self.counted(before, held);
         self.next_sweep.store(
             nanos(now.checked_add(self.sweep_every).unwrap_or(now)),
             Ordering::Relaxed,
@@ -390,6 +397,7 @@ impl FileStore {
         let Ok(_maintaining) = self.maintaining.try_lock() else {
             return 0;
         };
+        let before = self.held.load(Ordering::Relaxed);
         let mut files: Vec<Found> = self
             .list()
             .entries
@@ -401,7 +409,7 @@ impl FileStore {
             .collect();
         let mut held: u64 = files.iter().map(|found| found.len).sum();
         if held <= self.max_bytes {
-            self.held.store(held, Ordering::Relaxed);
+            self.counted(before, held);
             return 0;
         }
         let target = self.max_bytes / 10 * 9;
@@ -416,8 +424,16 @@ impl FileStore {
                 removed += 1;
             }
         }
-        self.held.store(held, Ordering::Relaxed);
+        self.counted(before, held);
         removed
+    }
+
+    fn counted(&self, before: u64, counted: u64) {
+        if counted >= before {
+            self.held.fetch_add(counted - before, Ordering::Relaxed);
+        } else {
+            self.release(before - counted);
+        }
     }
 
     /// Clears expired files when the sweep period has passed, and removes
@@ -562,15 +578,17 @@ impl FileStore {
         listing
     }
 
-    /// Removes the temporary files a crash left while the secret was being
-    /// written.
-    fn clear_abandoned_secrets(&self, now: SystemTime, every_temp: bool) {
+    /// Removes the temporary files of the permission check from the root.
+    fn clear_abandoned_probes(&self, now: SystemTime, every_temp: bool) {
         for file in fs::read_dir(&self.root).into_iter().flatten().flatten() {
             let Some(name) = file.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
             if let Some(at) = temp_time(&name, |stem| stem == SECRET_FILE) {
-                if every_temp || abandoned(at, now) {
+                if (every_temp || abandoned(at, now))
+                    && file.file_type().is_ok_and(|kind| kind.is_file())
+                    && is_probe(&file.path())
+                {
                     let _ = fs::remove_file(file.path());
                 }
             }
@@ -937,7 +955,7 @@ impl FileStore {
         let probe = self
             .root
             .join(self.temp_name(SECRET_FILE, self.clock.now()));
-        let written = create_private(&probe).and_then(|mut file| file.write_all(b"probe"));
+        let written = create_private(&probe).and_then(|mut file| file.write_all(PROBE));
         let removed = fs::remove_file(&probe);
         written.and(removed)
     }
@@ -1065,6 +1083,14 @@ fn read_up_to(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
         }
     }
     Ok(read)
+}
+
+/// True when the file at `path` holds [`PROBE`] or the start of it.
+fn is_probe(path: &Path) -> bool {
+    let mut bytes = [0; PROBE.len() + 1];
+    File::open(path)
+        .and_then(|mut file| read_up_to(&mut file, &mut bytes))
+        .is_ok_and(|read| PROBE.starts_with(&bytes[..read]))
 }
 
 /// What `bytes`, a whole file or the start of one, are.

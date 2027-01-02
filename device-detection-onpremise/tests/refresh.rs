@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -138,6 +138,38 @@ fn a_refresh_reads_and_reports_the_properties_of_the_new_data_file() {
     drop(refreshed);
     drop(built);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Device data made before a refresh gives the property list of the data file
+/// it was made from, and data made after it gives the engine's new list.
+#[test]
+fn device_data_keeps_the_property_list_it_was_made_from() {
+    let Some((lite, richer)) = data_files() else {
+        eprintln!(
+            "skipping the property list test: set _51DEGREES_DD_PATH to the Lite file, \
+             with Enterprise-HashV41.hash or TAC-HashV41.hash beside it"
+        );
+        return;
+    };
+    let engine = engine(&lite);
+    let element: Arc<dyn FlowElement> = engine.clone();
+    let pipeline = Pipeline::builder().add_element(element).build().unwrap();
+    let before = engine.properties().to_vec();
+    let mut earlier = pipeline.create_flow_data();
+    earlier.process().unwrap();
+    let data = std::fs::read(&richer).unwrap();
+    engine
+        .refresh_from_memory(None, &data)
+        .expect("the richer data loads");
+    drop(data);
+    let mut later = pipeline.create_flow_data();
+    later.process().unwrap();
+
+    assert_ne!(engine.properties(), before);
+    let earlier = earlier.get(DEVICE_DATA_KEY).unwrap();
+    assert_eq!(earlier.source_properties(), Some(&*before));
+    let later = later.get(DEVICE_DATA_KEY).unwrap();
+    assert_eq!(later.source_properties(), Some(engine.properties()));
 }
 
 /// A refresh from memory leaves the engine as an engine built on the file

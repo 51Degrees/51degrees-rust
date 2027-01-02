@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -35,7 +35,10 @@
 //! matches with `304 Not Modified` to the JavaScript endpoint's `GET` (or
 //! `HEAD`) and `412 Precondition Failed` to the JSON endpoint's `POST`, so
 //! that request is not processed, as the web integration specification
-//! requires. Otherwise they process the pipeline and call [`serve_javascript`]
+//! requires. There is no such answer while an element does not know
+//! the evidence keys it accepts, or where the evidence lacks an accepted value
+//! of the request.
+//! Otherwise they process the pipeline and call [`serve_javascript`]
 //! / [`serve_json`]. All of it runs in one task on the blocking thread pool,
 //! through [`crate::process::process_unless_then`], because when a builder
 //! left no data, serving builds the body again, which for the script means
@@ -70,7 +73,7 @@ enum Endpoint {
     Json,
 }
 
-/// Handle `GET /51Degrees.core.js`.
+/// Handle `GET /51Degrees.core.js`, and a `HEAD` to it.
 ///
 /// Builds evidence from the request, processes the pipeline off the runtime and
 /// returns the generated JavaScript with the caching, `Vary`, weak `ETag` and
@@ -81,7 +84,7 @@ pub async fn javascript_handler(
     State(state): State<FiftyOneState>,
     request: Request<Body>,
 ) -> Response {
-    // The GET has no meaningful body, so capture the parts with an empty body.
+    // Capture the parts with an empty body.
     serve(state, request, Vec::new(), Endpoint::JavaScript).await
 }
 

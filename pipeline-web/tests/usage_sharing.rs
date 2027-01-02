@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -403,6 +403,61 @@ fn the_cookie_header_is_never_shared_even_when_sharing_all() {
         !document.contains("Name=\"Cookie\""),
         "the Cookie header in {document}"
     );
+}
+
+/// A sealed Human Confidence result and its page id are never shared, though
+/// an element accepts both, even when all evidence is shared. Another query
+/// value the element accepts and one whose name starts `51D_` still are.
+#[test]
+fn a_sealed_result_and_its_page_are_never_shared_from_a_web_pipeline() {
+    for config in [
+        ShareUsageConfig::builder().build(),
+        ShareUsageConfig::builder().share_all_evidence(true).build(),
+    ] {
+        let sink = Arc::new(Keep::default());
+        let share = Arc::new(ShareUsageElement::with_sink(config, Arc::clone(&sink)));
+        let engine = Engine {
+            filter: EvidenceKeyFilterWhitelist::new([
+                "header.user-agent",
+                "query.humanconfidence",
+                "query.humanconfidencepage",
+                "query.tac",
+            ]),
+            ..Engine::new()
+        };
+        let elements: Vec<Arc<dyn FlowElement>> = vec![Arc::new(engine), share.clone()];
+        let web = WebPipeline::build(elements, WebIntegrationOptions::default())
+            .expect("web pipeline builds");
+        let request = TestRequest {
+            headers: pairs(&[("User-Agent", "Mozilla/5.0")]),
+            query: pairs(&[
+                ("session-id", SESSION_ID),
+                ("humanconfidence", "sealed-value"),
+                ("humanconfidencepage", "page-value"),
+                ("tac", "accepted"),
+                ("51D_Test", "kept"),
+            ]),
+            ..Default::default()
+        };
+        let data = processed(&web, &request);
+        for key in ["query.humanconfidence", "query.humanconfidencepage"] {
+            assert!(data.evidence().get(key).is_some(), "{key}");
+        }
+        drop(data);
+
+        // The element delivers what it holds when it is dropped.
+        drop(web);
+        drop(share);
+        let documents = sink.0.lock().unwrap();
+        assert_eq!(documents.len(), 1, "{documents:?}");
+        let document = documents[0].to_lowercase();
+        for shared in [">accepted</query>", ">kept</query>"] {
+            assert!(document.contains(shared), "{shared} in {document}");
+        }
+        for left_out in ["humanconfidence", "sealed-value", "page-value"] {
+            assert!(!document.contains(left_out), "{left_out} in {document}");
+        }
+    }
 }
 
 /// The ignore filter reads a key of the web request only when usage sharing

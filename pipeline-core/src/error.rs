@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -423,6 +423,70 @@ impl Error {
             | Error::Native { message, .. }
             | Error::Pipeline { message } => crate::redact::redact(message),
             other => Cow::Owned(other.to_string()),
+        }
+    }
+
+    /// A copy of the error, of the same kind, with each text it holds as
+    /// `written` gives it. `written` is given each text as the error holds it,
+    /// before anything in it is masked.
+    pub(crate) fn with_texts(&self, written: &dyn Fn(&str) -> String) -> Error {
+        match self {
+            #[allow(deprecated)]
+            Error::PropertyMissing {
+                property,
+                element_data_key,
+                reason,
+            } => Error::PropertyMissing {
+                property: written(property),
+                element_data_key: written(element_data_key),
+                reason: reason.clone(),
+            },
+            Error::MissingProperty {
+                property,
+                element_data_key,
+                reason,
+                description,
+            } => Error::MissingProperty {
+                property: written(property),
+                element_data_key: written(element_data_key),
+                reason: reason.clone(),
+                description: written(description),
+            },
+            Error::NoValue(inner) => Error::NoValue(NoValueError::new(written(&inner.message))),
+            Error::PipelineConfiguration { message } => Error::PipelineConfiguration {
+                message: written(message),
+            },
+            Error::Aggregate(errors) => Error::Aggregate(
+                errors
+                    .iter()
+                    .map(|error| {
+                        FlowError::with_should_throw(
+                            error.element_data_key.clone(),
+                            error.source.with_texts(written),
+                            error.should_throw,
+                        )
+                    })
+                    .collect(),
+            ),
+            Error::NotProcessed { message } => Error::NotProcessed {
+                message: written(message),
+            },
+            Error::CloudRequest {
+                status_code,
+                retry_after_seconds,
+                message,
+            } => Error::CloudRequest {
+                status_code: *status_code,
+                retry_after_seconds: *retry_after_seconds,
+                message: written(message),
+            },
+            Error::Native { status, message } => Error::Native {
+                status: written(status),
+                message: written(message),
+            },
+            Error::Pipeline { message } => Error::Pipeline {
+                message: written(message),
+            },
         }
     }
 }

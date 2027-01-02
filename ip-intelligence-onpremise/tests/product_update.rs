@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -104,8 +104,7 @@ fn engine(
         .performance_profile(PerformanceProfile::InMemory)
         .data_update_url(url)
         .data_update_license_keys([KEY])
-        // On, so a programmatic check polls the URL. The first scheduled
-        // poll is an interval away, after the test ends.
+        // The first scheduled poll is an interval away, after the test ends.
         .auto_update(true)
         .file_system_watcher(false)
         .update_on_startup(on_start_up)
@@ -282,6 +281,7 @@ fn with_no_engine_product_the_header_names_the_product() {
             .product_from_file(IpIntelligenceOnPremiseEngine::product_from_file)
             .build(),
     ));
+    data_file.set_data_published(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap());
     let engine: Arc<dyn OnPremiseAspectEngine> = Arc::new(NotLoaded {
         filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
         data_files: vec![Arc::clone(&data_file)],

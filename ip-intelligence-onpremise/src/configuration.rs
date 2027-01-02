@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -36,8 +36,9 @@
 //!   [`PerformanceProfile::InMemory`] here, and `BalancedTemp` is
 //!   [`PerformanceProfile::Balanced`], as .NET's `BalancedTemp` loads the
 //!   data file as `Balanced` does and makes no copy.
-//! - `SetConcurrency`, which holds whatever profile is set with it,
-//!   `SetProperties` and `SetProperty`.
+//! - `SetConcurrency`, which holds whatever profile is set with it, and where
+//!   a number out of range is the nearest the engine takes, `SetProperties`
+//!   and `SetProperty`.
 //! - `SetReuseTempFile`, which reads a copy of the data file already in the
 //!   temporary folder, as
 //!   [`IpIntelligenceOnPremiseEngineBuilder::reuse_temp_file`] says.
@@ -99,7 +100,7 @@ use std::sync::Arc;
 
 use fiftyone_native::PerformanceProfile;
 use fiftyone_pipeline_core::configuration::{
-    BuildContext, BuilderDefinition, BuilderRegistry, Parameter,
+    BuildContext, BuilderDefinition, BuilderRegistry, ConfigType, Parameter, ParseFailure,
 };
 use fiftyone_pipeline_core::{Error, FlowElement, Result};
 use fiftyone_pipeline_engines::configuration::{
@@ -211,6 +212,19 @@ fn ignored(setting: &str, why: &str) {
     log::warn!("The {ENGINE_NAME} setting '{setting}' has no effect here and is ignored, {why}.");
 }
 
+/// The expected concurrency, read from any whole number. One below the
+/// range the engine takes gives the lowest in it, and one above the highest.
+struct Concurrency(u16);
+
+impl ConfigType for Concurrency {
+    const TYPE_NAME: &'static str = <u16 as ConfigType>::TYPE_NAME;
+
+    fn parse_text(text: &str) -> std::result::Result<Self, ParseFailure> {
+        let number = i64::parse_text(text)?.clamp(0, i64::from(u16::MAX));
+        Ok(Concurrency(u16::try_from(number).unwrap_or(u16::MAX)))
+    }
+}
+
 /// The builder, with its settings in the order .NET's
 /// `IpiOnPremiseEngineBuilder` and its base classes declare them.
 fn ipi_on_premise_engine_builder() -> BuilderDefinition<IpiOnPremiseEngineSettings> {
@@ -235,7 +249,7 @@ fn ipi_on_premise_engine_builder() -> BuilderDefinition<IpiOnPremiseEngineSettin
     .code_only_setting("SetPerformanceProfile", "PerformanceProfiles")
     .setting(
         "SetConcurrency",
-        |mut settings: IpiOnPremiseEngineSettings, concurrency: u16| {
+        |mut settings: IpiOnPremiseEngineSettings, Concurrency(concurrency): Concurrency| {
             settings.concurrency = Some(concurrency);
             settings
         },

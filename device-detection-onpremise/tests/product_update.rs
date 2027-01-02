@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -131,8 +131,7 @@ fn engine(
     let config = DataFileConfiguration::builder(path)
         .data_update_url(url)
         .data_update_license_keys([KEY])
-        // On, so a programmatic check polls the URL. The first scheduled
-        // poll is an interval away, after the test ends.
+        // The first scheduled poll is an interval away, after the test ends.
         .automatic_updates_enabled(true)
         .file_system_watcher_enabled(false);
     DeviceDetectionOnPremiseEngineBuilder::new(path)
@@ -339,6 +338,7 @@ fn start_up(path: &Path, recorded: Option<&str>) -> (DataUpdateResult, StandIn) 
             .product_from_file(DeviceDetectionOnPremiseEngine::product_from_file)
             .build(),
     ));
+    data_file.set_data_published(published(&lite));
     data_file.record_product(recorded.map(str::to_owned));
     let engine: Arc<dyn OnPremiseAspectEngine> = Arc::new(NotLoaded {
         filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),

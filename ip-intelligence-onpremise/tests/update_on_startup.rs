@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -23,7 +23,7 @@
 //! Update on start-up when the update cannot be fetched. The test needs the
 //! ASN file `_51DEGREES_IPI_PATH` names, and skips with a note without it.
 
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -50,10 +50,11 @@ fn an_engine_builds_from_its_data_file_when_the_update_on_start_up_fails() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("51Degrees.ipi");
     std::fs::copy(&asn, &path).unwrap();
-    // Nothing listens on a port once its listener is dropped.
+    // The client end of an open connection holds its port, so nothing else
+    // can listen on it and a connection to it is refused.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/download", listener.local_addr().unwrap());
-    drop(listener);
+    let client_end = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let url = format!("http://{}/download", client_end.local_addr().unwrap());
 
     let service = Arc::new(DataUpdateService::new());
     let engine = IpIntelligenceOnPremiseEngine::builder(&path)

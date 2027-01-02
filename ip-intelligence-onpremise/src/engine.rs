@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
@@ -171,7 +172,7 @@ pub struct IpIntelligenceOnPremiseEngine {
 /// reference, which [`Retained`] keeps for the engine's life.
 #[derive(PartialEq)]
 struct LentMetadata {
-    properties: Vec<PropertyMetaData>,
+    properties: Arc<[PropertyMetaData]>,
     aspect_properties: Vec<AspectPropertyMetaData>,
     tier: String,
     /// The names of the properties a lookup reads, in the data file's order.
@@ -246,7 +247,7 @@ fn describe(
                 index: property.index,
                 value_count: property.value_count,
             };
-            (property.name.clone(), place)
+            (property.name.to_lowercase(), place)
         })
         .collect();
     let missing = Arc::new(
@@ -264,6 +265,7 @@ fn describe(
             manager,
             readable,
             file_properties: file_property_places,
+            properties: Arc::clone(&lent.properties),
             missing,
             fiftyone_properties: fiftyone_properties.into(),
             components: components.into(),
@@ -436,7 +438,7 @@ impl IpIntelligenceOnPremiseEngine {
         Arc::clone(&self.loaded.load().components)
     }
 
-    /// The values the property named `property_name`, matched exactly, can
+    /// The values the property named `property_name`, ignoring case, can
     /// have, or [`None`] when the engine lists no such property. Fails when
     /// the data file's values cannot be read.
     ///
@@ -464,7 +466,7 @@ impl IpIntelligenceOnPremiseEngine {
         range: Range<usize>,
     ) -> Result<Option<Vec<ValueMetaData>>> {
         let loaded = self.loaded.load();
-        if let Some(place) = loaded.file_properties.get(property_name) {
+        if let Some(place) = loaded.file_property(property_name) {
             let start = u32::try_from(range.start).unwrap_or(u32::MAX);
             let end = u32::try_from(range.end).unwrap_or(u32::MAX);
             let values = loaded
@@ -472,15 +474,11 @@ impl IpIntelligenceOnPremiseEngine {
                 .data_file_property_value_range(place.index, start..end)?;
             return Ok(Some(values.iter().map(value_metadata).collect()));
         }
-        Ok(loaded
-            .fiftyone_properties
-            .iter()
-            .find(|property| property.name() == property_name)
-            .map(|property| {
-                let values = property.values();
-                let end = range.end.min(values.len());
-                values[range.start.min(end)..end].to_vec()
-            }))
+        Ok(loaded.listed_property(property_name).map(|property| {
+            let values = property.values();
+            let end = range.end.min(values.len());
+            values[range.start.min(end)..end].to_vec()
+        }))
     }
 
     /// The number of values [`Self::property_values`] gives for the property
@@ -488,13 +486,11 @@ impl IpIntelligenceOnPremiseEngine {
     /// property. No value is read to count them.
     pub fn property_value_count(&self, property_name: &str) -> Option<usize> {
         let loaded = self.loaded.load();
-        if let Some(place) = loaded.file_properties.get(property_name) {
+        if let Some(place) = loaded.file_property(property_name) {
             return Some(place.value_count as usize);
         }
         loaded
-            .fiftyone_properties
-            .iter()
-            .find(|property| property.name() == property_name)
+            .listed_property(property_name)
             .map(|property| property.values().len())
     }
 
@@ -506,36 +502,32 @@ impl IpIntelligenceOnPremiseEngine {
     ///
     /// This finds the value in the loaded data file without reading the
     /// property's other values, by the C library's binary search over values
-    /// in order, as .NET finds it. The property's name is matched exactly,
-    /// as is a value of `Ip` or `IpV6`. The search compares a number written
-    /// to as many places as the text of `value_name` before any null has
-    /// characters plus three, at most 15, so the value given can be written
-    /// otherwise, as `0.063` is given for `0.0625`. A data file property's
-    /// value is searched with the text of `value_name` before any null, as
-    /// .NET searches it, so `AS13335\0x` finds `AS13335`.
+    /// in order, as .NET finds it. The property's name is matched ignoring
+    /// case, and a value of `Ip` or `IpV6` exactly. The search compares a
+    /// number written to as many places as the text of `value_name` before any
+    /// null has characters plus three, at most 15, so the value given can be
+    /// written otherwise, as `0.063` is given for `0.0625`. A data file
+    /// property's value is searched with the text of `value_name` before any
+    /// null, as .NET searches it, so `AS13335\0x` finds `AS13335`.
     pub fn property_value(
         &self,
         property_name: &str,
         value_name: &str,
     ) -> Result<Option<ValueMetaData>> {
         let loaded = self.loaded.load();
-        if let Some(place) = loaded.file_properties.get(property_name) {
+        if let Some(place) = loaded.file_property(property_name) {
             let value = loaded
                 .manager
                 .data_file_property_value(place.index, value_name)?;
             return Ok(value.as_ref().map(value_metadata));
         }
-        Ok(loaded
-            .fiftyone_properties
-            .iter()
-            .find(|property| property.name() == property_name)
-            .and_then(|property| {
-                property
-                    .values()
-                    .iter()
-                    .find(|value| value.name == value_name)
-                    .cloned()
-            }))
+        Ok(loaded.listed_property(property_name).and_then(|property| {
+            property
+                .values()
+                .iter()
+                .find(|value| value.name == value_name)
+                .cloned()
+        }))
     }
 
     /// Look up the client IP in `data`'s evidence, through
@@ -552,8 +544,9 @@ impl IpIntelligenceOnPremiseEngine {
         let mut results = loaded.manager.create_results()?;
         let client_ip = results.process_client_ip_evidence(data.evidence())?;
         let mut ip = IpIntelligenceDataBase::new(IP_DATA_KEY_NAME).with_values_as_strings();
-        ip.base_mut()
-            .add_missing_property_source(Arc::clone(&loaded.missing));
+        let base = ip.base_mut();
+        base.add_missing_property_source(Arc::clone(&loaded.missing));
+        base.set_source_properties(Arc::clone(&loaded.properties));
         Ok(ip.with_reader(LookupReader {
             results,
             client_ip,
@@ -625,18 +618,25 @@ impl IpIntelligenceOnPremiseEngine {
     /// nothing reads it.
     fn swap_in(&self, copy: Option<OperationalCopy>, manager: Arc<Manager>) -> Result<()> {
         let evidence_keys = DataFileEvidenceKeys::whitelist(&manager);
-        let (mut loaded, metadata) = match describe(None, manager, &self.tier_override, &self.names)
-        {
-            Ok(described) => described,
-            Err(error) => {
-                self.keep_copy(copy);
-                return Err(error);
-            }
-        };
+        let (mut loaded, mut metadata) =
+            match describe(None, manager, &self.tier_override, &self.names) {
+                Ok(described) => described,
+                Err(error) => {
+                    self.keep_copy(copy);
+                    return Err(error);
+                }
+            };
         loaded._copy = copy;
+        // Equal lists share one allocation, so the data made from either data
+        // set holds the list the engine gives.
+        let current = &self.metadata.current().properties;
+        if metadata.properties == *current {
+            metadata.properties = Arc::clone(current);
+            loaded.properties = Arc::clone(current);
+        }
         let loaded = Arc::new(loaded);
         self.loaded.store(Arc::clone(&loaded));
-        self.evidence_key_filter.keys.store(Arc::new(evidence_keys));
+        self.evidence_key_filter.replace(evidence_keys);
         self.metadata.replace(metadata);
         // Recorded only once the new data set is in use, so the update
         // service never skips a file the engine failed to load.
@@ -656,6 +656,7 @@ impl IpIntelligenceOnPremiseEngine {
             manager: Arc::clone(&current.manager),
             readable: Arc::clone(&current.readable),
             file_properties: current.file_properties.clone(),
+            properties: Arc::clone(&current.properties),
             missing: Arc::clone(&current.missing),
             fiftyone_properties: Arc::clone(&current.fiftyone_properties),
             components: Arc::clone(&current.components),
@@ -670,13 +671,21 @@ impl IpIntelligenceOnPremiseEngine {
 /// so a lower order is tried first.
 struct DataFileEvidenceKeys {
     keys: ArcSwap<EvidenceKeyFilterWhitelist>,
+    /// How many times the keys were replaced.
+    replaced: AtomicU64,
 }
 
 impl DataFileEvidenceKeys {
     fn new(manager: &Manager) -> Self {
         DataFileEvidenceKeys {
             keys: ArcSwap::from_pointee(Self::whitelist(manager)),
+            replaced: AtomicU64::new(0),
         }
+    }
+
+    fn replace(&self, keys: EvidenceKeyFilterWhitelist) {
+        self.keys.store(Arc::new(keys));
+        self.replaced.fetch_add(1, Ordering::Release);
     }
 
     fn whitelist(manager: &Manager) -> EvidenceKeyFilterWhitelist {
@@ -695,6 +704,10 @@ impl EvidenceKeyFilter for DataFileEvidenceKeys {
 
     fn named_keys(&self) -> Option<Vec<String>> {
         self.keys.load().named_keys()
+    }
+
+    fn keys_version(&self) -> u64 {
+        self.replaced.load(Ordering::Acquire)
     }
 }
 
@@ -851,8 +864,11 @@ struct LoadedDataSet {
     manager: Arc<Manager>,
     readable: Arc<ReadableNames>,
     /// Each data file property's place among the data file's properties and
-    /// its number of values, by name.
+    /// its number of values, by name in lower case.
     file_properties: HashMap<String, FilePropertyPlace>,
+    /// The property metadata of this data set, which every data made from it
+    /// holds.
+    properties: Arc<[PropertyMetaData]>,
     /// Why a property is missing, from the metadata of this data set, added to
     /// every result a lookup writes.
     missing: Arc<MissingPropertySource>,
@@ -865,6 +881,20 @@ struct LoadedDataSet {
     /// replaced and the last lookup holding it, whose results are freed
     /// first, has been dropped.
     _copy: Option<OperationalCopy>,
+}
+
+impl LoadedDataSet {
+    /// The place of the data file property named `name`, ignoring case.
+    fn file_property(&self, name: &str) -> Option<&FilePropertyPlace> {
+        self.file_properties.get(&name.to_lowercase())
+    }
+
+    /// The metadata of the property named `name`, ignoring case.
+    fn listed_property(&self, name: &str) -> Option<&FiftyOneAspectPropertyMetaData> {
+        self.fiftyone_properties
+            .iter()
+            .find(|property| property.name().eq_ignore_ascii_case(name))
+    }
 }
 
 /// The properties a lookup reads, being every data file property the data
@@ -2130,6 +2160,35 @@ mod tests {
             client_ip,
             loaded,
         }
+    }
+
+    /// Every property the data file holds has a typed accessor, so a
+    /// property added to the data file without its accessor fails here
+    /// rather than being readable only by name.
+    #[test]
+    fn each_property_of_the_data_file_has_a_typed_accessor() {
+        let Some(data_file) = ipi_data_file() else {
+            eprintln!("no usable IP-intelligence data file; skipping the typed accessors");
+            return;
+        };
+        let engine = IpIntelligenceOnPremiseEngine::builder(&data_file)
+            .auto_update(false)
+            .build()
+            .expect("the IP Intelligence data file should build an engine");
+        let reader = lookup_reader(&engine, "1.1.1.1");
+        let missing: Vec<&String> = reader
+            .property_names()
+            .iter()
+            .filter(|name| {
+                !TYPED_PROPERTY_NAMES
+                    .iter()
+                    .any(|typed| typed.to_lowercase() == **name)
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the data file's properties without a typed accessor in IpIntelligenceData: {missing:?}"
+        );
     }
 
     /// The reader resolves each typed accessor's position once, being the

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -26,7 +26,8 @@
 //! are exercised against hand-built requests.
 
 use std::any::Any;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use fiftyone_javascript_builder::JavaScriptBuilderElement;
 use fiftyone_pipeline_core::{
@@ -1483,14 +1484,107 @@ fn vary_is_kept_once_every_element_is_complete() {
     let first = vary_names(&web, &options);
     assert!(first.iter().any(|h| h == "x-learned"), "{first:?}");
 
-    // The list is collected once after every filter is complete, so a later
-    // change to a filter does not reach it.
+    // The list is collected again only when a filter gives a new number for
+    // its keys, and this one always gives 0.
     element
         .later
         .set(EvidenceKeyFilterWhitelist::new(["header.x-later"]))
         .unwrap();
     assert_eq!(vary_names(&web, &options), first);
     assert!(!web.vary_whitelist().include("header.x-later"));
+}
+
+/// A filter that accepts `header.x-common` and one further header, which it
+/// can replace, and that counts how often its keys are listed.
+struct ReplacedFilter {
+    header: Mutex<String>,
+    version: AtomicU64,
+    listed: AtomicUsize,
+}
+
+impl ReplacedFilter {
+    fn keys(&self) -> [String; 2] {
+        [
+            "header.x-common".to_owned(),
+            self.header.lock().unwrap().clone(),
+        ]
+    }
+
+    fn replace(&self, header: &str) {
+        *self.header.lock().unwrap() = header.to_owned();
+        self.version.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl EvidenceKeyFilter for ReplacedFilter {
+    fn include(&self, key: &str) -> bool {
+        self.keys().iter().any(|name| name == key)
+    }
+    fn named_keys(&self) -> Option<Vec<String>> {
+        self.listed.fetch_add(1, Ordering::SeqCst);
+        Some(self.keys().to_vec())
+    }
+    fn keys_version(&self) -> u64 {
+        self.version.load(Ordering::SeqCst)
+    }
+}
+
+/// An element that replaces the evidence it accepts, as an on-premise engine
+/// does when a data file is loaded.
+struct ReloadingElement(ReplacedFilter);
+
+impl FlowElement for ReloadingElement {
+    fn process(&self, _data: &mut FlowData) -> Result<()> {
+        Ok(())
+    }
+    fn data_key(&self) -> &str {
+        "reloading"
+    }
+    fn evidence_key_filter(&self) -> &dyn EvidenceKeyFilter {
+        &self.0
+    }
+    fn properties(&self) -> &[PropertyMetaData] {
+        &[]
+    }
+}
+
+/// The `Vary` list follows the keys a filter replaces, is collected once for
+/// each replacement, and leaves a list lent earlier as it was.
+#[test]
+fn vary_follows_the_keys_a_filter_replaces() {
+    let element = Arc::new(ReloadingElement(ReplacedFilter {
+        header: Mutex::new("header.x-first".to_owned()),
+        version: AtomicU64::new(0),
+        listed: AtomicUsize::new(0),
+    }));
+    let web = WebPipeline::build(vec![element.clone()], WebIntegrationOptions::default())
+        .expect("web pipeline builds");
+    let options = web.endpoint_options();
+    let has = |names: &[String], name: &str| names.iter().any(|h| h == name);
+
+    let first = vary_names(&web, &options);
+    assert!(
+        has(&first, "x-common") && has(&first, "x-first"),
+        "{first:?}"
+    );
+    let lent = web.vary_whitelist();
+
+    for (header, name) in [
+        ("header.x-second", "x-second"),
+        ("header.x-third", "x-third"),
+    ] {
+        element.0.replace(header);
+
+        let names = vary_names(&web, &options);
+        assert!(has(&names, "x-common") && has(&names, name), "{names:?}");
+        assert!(!has(&names, "x-first"), "{names:?}");
+        assert!(web.vary_whitelist().include(header));
+
+        let listed = element.0.listed.load(Ordering::SeqCst);
+        assert_eq!(vary_names(&web, &options), names);
+        assert_eq!(element.0.listed.load(Ordering::SeqCst), listed);
+    }
+    assert!(lent.include("header.x-first") && !lent.include("header.x-second"));
 }
 
 #[test]

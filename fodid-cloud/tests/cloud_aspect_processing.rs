@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -120,6 +120,33 @@ fn an_identifier_and_a_null_with_its_reason_are_read() {
     assert_eq!(
         text(&data, "idproblicnullreason").as_deref(),
         Some("No licence identifier for this request.")
+    );
+}
+
+/// A 51Did with no value gives the reason in the response, and one the
+/// Resource Key leaves out says so.
+#[test]
+fn a_51did_with_no_value_gives_its_reason() {
+    let data = processed(
+        r#"{"fodid":{"idproblic":null,
+            "idproblicnullreason":"No licence identifier for this request."}}"#,
+    );
+
+    let fodid = data.get(FODID_DATA_KEY).expect("identifier data present");
+    let reason = "No licence identifier for this request.";
+    assert_eq!(fodid.id_prob_lic().no_value_message(), Some(reason));
+    assert_eq!(fodid.id_prob_lic_fod_id().no_value_message(), Some(reason));
+    assert_eq!(fodid.get("IdProbLic").unwrap_err().message, reason);
+
+    let missing = fodid.id_rand_lic();
+    let missing = missing.no_value_message().unwrap();
+    assert!(
+        missing.starts_with(
+            "Property 'IdRandLic' not found in data for element 'fodid'. This is because \
+             your resource key does not include access to this property. The properties \
+             included for your key under 'fodid' are IdProbGlobal,IdProbLic."
+        ),
+        "{missing}"
     );
 }
 

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -124,10 +124,11 @@ pub trait JavaScriptBuilderSteps: Send + Sync + RefUnwindSafe {
     /// They are written into the script as one JSON object, each name and
     /// value as it is given, so a name should be given once and both should
     /// already be encoded for a URL. The default gives every `query.`
-    /// evidence value apart from the session id and sequence, named by the
-    /// text after `query.` in the key as it was given, with the name and value
-    /// encoded as .NET's `WebUtility.UrlEncode` encodes them, in the order the
-    /// evidence was added.
+    /// evidence value whose key an element in the pipeline accepts, apart from
+    /// the session id and sequence, named by the text after `query.` in the key
+    /// as it was given, with the name and value encoded as .NET's
+    /// `WebUtility.UrlEncode` encodes them, in the order the evidence was
+    /// added.
     fn get_parameters(&self, context: &JavaScriptBuilderContext<'_>) -> Vec<(String, String)> {
         default_steps::get_parameters(context)
     }

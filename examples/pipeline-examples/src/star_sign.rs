@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -49,28 +49,23 @@ pub const UNKNOWN_STAR_SIGN: &str = "Unknown";
 
 /// One row of the star-sign table.
 ///
-/// A sign runs from `start` (a month and day, inclusive of the day after) up to
-/// `end`. The comparison is on the month-and-day only, the year is irrelevant, so
-/// a date is just reduced to its `(month, day)` before it is tested against the
-/// boundaries.
+/// A sign runs from `start` to `end`, and both days are in it. The comparison is
+/// on the month-and-day only, the year is irrelevant, so a date is just reduced
+/// to its `(month, day)` before it is tested against the boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StarSignBoundary {
     /// The sign's name, for example `"Aries"`.
     pub name: &'static str,
-    /// The first month-and-day of the sign, exclusive of the boundary itself
-    /// (a strict `>` comparison).
+    /// The first month-and-day of the sign.
     pub start: (u32, u32),
-    /// The last month-and-day of the sign, exclusive of the boundary itself
-    /// (a strict `<` comparison).
+    /// The last month-and-day of the sign. It comes before the first for a sign
+    /// that runs over the end of the year, as Capricorn does.
     pub end: (u32, u32),
 }
 
 /// The twelve star signs with their date boundaries.
 ///
-/// The comparison is strict on both ends, which leaves the boundary days
-/// themselves (and the year-wrapping Capricorn span) resolving to
-/// [`UNKNOWN_STAR_SIGN`]. This is preserved deliberately rather than silently
-/// "fixing" the astrology.
+/// Between them they cover every day of the year.
 pub const STAR_SIGNS: [StarSignBoundary; 12] = [
     StarSignBoundary {
         name: "Aries",
@@ -139,9 +134,8 @@ pub const STAR_SIGNS: [StarSignBoundary; 12] = [
 ///
 /// This is the shared lookup the bins call once they have parsed a birth date,
 /// whether the boundaries came from the hard-coded [`STAR_SIGNS`] table or were
-/// read from an on-premise data file. It uses a strict month-and-day comparison
-/// and returns `None` when no sign matches (the caller then stores
-/// [`UNKNOWN_STAR_SIGN`]).
+/// read from an on-premise data file. It returns `None` when no sign matches
+/// (the caller then stores [`UNKNOWN_STAR_SIGN`]).
 pub fn star_sign_for(
     boundaries: &[StarSignBoundary],
     month: u32,
@@ -150,7 +144,13 @@ pub fn star_sign_for(
     let value = (month, day);
     boundaries
         .iter()
-        .find(|sign| value > sign.start && value < sign.end)
+        .find(|sign| {
+            if sign.start <= sign.end {
+                value >= sign.start && value <= sign.end
+            } else {
+                value >= sign.start || value <= sign.end
+            }
+        })
         .map(|sign| sign.name)
 }
 
@@ -250,10 +250,34 @@ mod tests {
     }
 
     #[test]
+    fn every_day_of_the_year_has_a_sign() {
+        // A leap year, so that 29 February is one of the days.
+        let lengths = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        for (month, length) in (1u32..).zip(lengths) {
+            for day in 1..=length {
+                assert!(
+                    star_sign_for(&STAR_SIGNS, month, day).is_some(),
+                    "month {month}, day {day} has no star sign"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn first_and_last_days_are_in_the_sign() {
+        for sign in STAR_SIGNS {
+            for (month, day) in [sign.start, sign.end] {
+                assert_eq!(star_sign_for(&STAR_SIGNS, month, day), Some(sign.name));
+            }
+        }
+        // Capricorn runs over the end of the year.
+        assert_eq!(star_sign_for(&STAR_SIGNS, 12, 31), Some("Capricorn"));
+        assert_eq!(star_sign_for(&STAR_SIGNS, 1, 1), Some("Capricorn"));
+    }
+
+    #[test]
     fn unmatched_date_returns_none() {
-        // The strict boundary comparison leaves the boundary day itself
-        // unmatched.
-        assert_eq!(star_sign_for(&STAR_SIGNS, 4, 19), None);
+        assert_eq!(star_sign_for(&STAR_SIGNS[..1], 7, 15), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -102,7 +102,8 @@ pub(crate) fn sent_uri(extensions: &Extensions, uri: Uri) -> Uri {
 ///
 /// [`CapturedRequest`] holds no method, so the evidence built here has no
 /// request line. [`process_request_with_method`] gives it, as the middleware
-/// and the endpoint handlers do.
+/// and the endpoint handlers do. With no method, a target such as `http:a` is
+/// read as an authority, so it gives a host.
 ///
 /// The pipeline is configured to suppress process exceptions in the web
 /// integration, so a per-element failure is recorded on the flow data rather

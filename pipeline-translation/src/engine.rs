@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -127,6 +127,12 @@ impl TranslationEngine {
                 ));
             }
         }
+        // An Element accepts only the Evidence that can change its results,
+        // which none can with a fixed language.
+        let accepted: &[&str] = match fixed_language {
+            Some(_) => &[],
+            None => LANGUAGE_EVIDENCE_KEYS,
+        };
         TranslationEngine {
             data_key,
             source_data_key,
@@ -138,7 +144,7 @@ impl TranslationEngine {
             behavior,
             languages,
             empty_translator: Translator::new(behavior),
-            filter: EvidenceKeyFilterWhitelist::new(LANGUAGE_EVIDENCE_KEYS),
+            filter: EvidenceKeyFilterWhitelist::new(accepted),
             properties,
         }
     }
@@ -266,14 +272,19 @@ impl FlowElement for TranslationEngine {
             return self.populate(data, &self.empty_translator);
         };
 
-        let found = self
-            .languages
-            .try_get_translator(&language)
-            .map_err(|error| Error::Pipeline {
-                message: error.to_string(),
-            })?;
+        // A fixed language is one locale, not an Accept-Language value.
+        let found = match self.fixed_language {
+            Some(_) => self.languages.translator(&language),
+            None => self
+                .languages
+                .try_get_translator(&language)
+                .map_err(|error| Error::Pipeline {
+                    message: error.to_string(),
+                })?
+                .map(|(_, translator)| translator),
+        };
         match found {
-            Some((_, translator)) => self.populate(data, translator),
+            Some(translator) => self.populate(data, translator),
             None if self.behavior == MissingTranslationBehavior::FlowError => {
                 let message =
                     format!("There was no translator configured for the language '{language}'.");

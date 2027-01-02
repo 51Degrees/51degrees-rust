@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -326,7 +326,30 @@ fn property_values_are_read_from_the_data_file() {
         Some(ValueMetaData::new("N/A"))
     );
     assert_eq!(engine.property_value("Ip", "n/a").expect("searched"), None);
-    assert_eq!(engine.property_values("asn").expect("no error"), None);
+    for (name, other, value) in [("Asn", "asn", "AS13335"), ("Ip", "IP", "N/A")] {
+        assert_eq!(
+            engine.property_values(other).expect("read"),
+            engine.property_values(name).expect("read"),
+            "{other}"
+        );
+        assert_eq!(
+            engine.property_value_range(other, 0..1).expect("read"),
+            engine.property_value_range(name, 0..1).expect("read"),
+            "{other}"
+        );
+        assert_eq!(
+            engine.property_value_count(other),
+            engine.property_value_count(name),
+            "{other}"
+        );
+        let found = engine.property_value(other, value).expect("searched");
+        assert!(found.is_some(), "{other}");
+        assert_eq!(
+            found,
+            engine.property_value(name, value).expect("searched"),
+            "{other}"
+        );
+    }
     assert_eq!(
         engine.property_values("NotAProperty").expect("no error"),
         None

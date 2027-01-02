@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -25,8 +25,12 @@
 //! `Manager::required_property_index`, so a lock on that path makes threads
 //! queue on one another and total throughput falls as threads are added.
 //!
-//! This is its own test binary so no other test competes for the CPU while it
-//! measures. It needs the Lite Hash data file and skips when the file is
+//! Each thread counts its lookups against the processor time it used itself,
+//! so other work on the machine doesn't change the result. The same threads
+//! also look the names up in a table each has to itself. That shows how far
+//! this machine lets threads add up when they share nothing.
+//!
+//! This is its own test binary so no other test runs beside it. It needs the Lite Hash data file and skips when the file is
 //! absent or the machine has a single CPU. It also skips in an unoptimised
 //! build, where hashing the name costs so much more than the lock that a
 //! shared lock still lets four threads do more than one. Run it with
@@ -35,18 +39,21 @@
 
 #![cfg(feature = "dd")]
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Barrier};
-use std::time::{Duration, Instant};
+use std::sync::Barrier;
+use std::time::Duration;
 
 use fiftyone_native::{dd, PerformanceProfile};
 
-/// How long each measurement runs.
-const WINDOW_MILLISECONDS: u64 = 300;
+/// The processor time each thread uses in a measurement.
+const THREAD_TIME: Duration = Duration::from_millis(300);
 
-/// Measurements per thread count. The best is kept, so a moment of noise on a
-/// shared machine does not decide the result.
+/// Lookups between two reads of the thread's clock, so that reading it takes
+/// next to none of the time measured.
+const LOOKUPS_PER_READ: u64 = 100_000;
+
+/// Measurements per thread count, which are averaged.
 const ROUNDS: usize = 3;
 
 /// The most threads measured, which keeps the test meaningful on the four CPU
@@ -80,53 +87,107 @@ fn lite_data_file() -> Option<PathBuf> {
     None
 }
 
-/// Lookups per second from `threads` threads resolving every property name
-/// in turn for one window.
-fn lookups_per_second(manager: &Arc<dd::Manager>, names: &Arc<Vec<String>>, threads: usize) -> f64 {
-    let stop = Arc::new(AtomicBool::new(false));
-    let done = Arc::new(AtomicU64::new(0));
-    let start = Arc::new(Barrier::new(threads + 1));
-    let workers: Vec<_> = (0..threads)
-        .map(|_| {
-            let (manager, names) = (Arc::clone(manager), Arc::clone(names));
-            let (stop, done, start) = (Arc::clone(&stop), Arc::clone(&done), Arc::clone(&start));
-            std::thread::spawn(move || {
-                start.wait();
-                let mut count = 0u64;
-                while !stop.load(Ordering::Relaxed) {
-                    for name in names.iter() {
-                        std::hint::black_box(manager.required_property_index(name));
-                    }
-                    count += names.len() as u64;
-                }
-                done.fetch_add(count, Ordering::Relaxed);
-            })
-        })
-        .collect();
-    start.wait();
-    let began = Instant::now();
-    std::thread::sleep(Duration::from_millis(WINDOW_MILLISECONDS));
-    stop.store(true, Ordering::Relaxed);
-    for worker in workers {
-        worker.join().expect("a lookup thread should not panic");
+/// The processor time the calling thread has used.
+#[cfg(unix)]
+fn thread_time() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the clock writes one timespec, which outlives the call.
+    let result = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(result, 0, "the thread's clock could not be read");
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// The processor time the calling thread has used.
+#[cfg(windows)]
+fn thread_time() -> Duration {
+    /// A number of 100 nanosecond units, in two halves.
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
     }
-    done.load(Ordering::Relaxed) as f64 / began.elapsed().as_secs_f64()
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn GetThreadTimes(
+            thread: *mut std::ffi::c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    let mut times = [FileTime::default(); 4];
+    let [creation, exit, kernel, user] = &mut times;
+    // SAFETY: the handle is the calling thread's own, and each pointer is to
+    // a time that outlives the call.
+    let result = unsafe { GetThreadTimes(GetCurrentThread(), creation, exit, kernel, user) };
+    assert_ne!(result, 0, "the thread's times could not be read");
+    let units = |time: FileTime| (u64::from(time.high) << 32) | u64::from(time.low);
+    Duration::from_nanos((units(times[2]) + units(times[3])) * 100)
 }
 
-/// The best of several measurements.
-fn best_lookups_per_second(
-    manager: &Arc<dd::Manager>,
-    names: &Arc<Vec<String>>,
+/// Lookups per second of processor time, added over `threads` threads that
+/// each resolve every property name in turn until they have used
+/// [`THREAD_TIME`]. Each thread calls `lookup` once for the function it looks
+/// a name up with.
+fn lookups_per_second<L: Fn(&str) -> bool>(
+    names: &[String],
     threads: usize,
+    lookup: impl Fn() -> L + Sync,
 ) -> f64 {
-    (0..ROUNDS)
-        .map(|_| lookups_per_second(manager, names, threads))
-        .fold(0.0, f64::max)
+    let start = Barrier::new(threads);
+    let measure = || {
+        let find = lookup();
+        start.wait();
+        let began = thread_time();
+        let mut count = 0u64;
+        loop {
+            let before = count;
+            while count - before < LOOKUPS_PER_READ {
+                for name in names {
+                    std::hint::black_box(find(name));
+                }
+                count += names.len() as u64;
+            }
+            let used = thread_time() - began;
+            if used >= THREAD_TIME {
+                return count as f64 / used.as_secs_f64();
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(measure)).collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().expect("a lookup thread should not panic"))
+            .sum()
+    })
 }
 
-/// Several threads together resolve at least as many property names a second
-/// as one thread alone. A shared lock on the lookup fails this by a wide
-/// margin, because every lookup then writes to the same cache line.
+/// How many times the lookups of one thread `threads` threads do together,
+/// averaged over the rounds.
+fn scaling<L: Fn(&str) -> bool>(
+    names: &[String],
+    threads: usize,
+    lookup: impl Fn() -> L + Sync,
+) -> f64 {
+    let average = |threads| {
+        let total: f64 = (0..ROUNDS)
+            .map(|_| lookups_per_second(names, threads, &lookup))
+            .sum();
+        total / ROUNDS as f64
+    };
+    average(threads) / average(1)
+}
+
+/// Threads sharing a manager add up at least half as well as threads that
+/// share nothing. A shared lock on the lookup fails this, because every
+/// lookup then writes to the same cache line.
 #[test]
 fn property_lookups_add_up_across_threads() {
     if cfg!(debug_assertions) {
@@ -146,7 +207,7 @@ fn property_lookups_add_up_across_threads() {
     }
     let manager = dd::Manager::open(&data_file, PerformanceProfile::Default)
         .expect("the Lite Hash data file should load");
-    let names = Arc::new(manager.property_names());
+    let names = manager.property_names();
     assert!(!names.is_empty(), "the data file should list properties");
     assert!(
         names
@@ -155,15 +216,20 @@ fn property_lookups_add_up_across_threads() {
         "every listed property should resolve to an index"
     );
 
-    let one = best_lookups_per_second(&manager, &names, 1);
-    let many = best_lookups_per_second(&manager, &names, threads);
+    let alone = scaling(&names, threads, || {
+        let table: HashMap<String, usize> = names.iter().cloned().zip(0..).collect();
+        move |name: &str| table.contains_key(name)
+    });
+    let shared = scaling(&names, threads, || {
+        |name: &str| manager.required_property_index(name).is_some()
+    });
     eprintln!(
-        "property lookups a second: 1 thread {one:.0}, {threads} threads {many:.0} ({:.2}x)",
-        many / one
+        "{threads} threads do {shared:.2} times the property lookups of one, and {alone:.2} \
+         times with nothing shared"
     );
     assert!(
-        many >= one,
-        "{threads} threads resolved {many:.0} property names a second against \
-         {one:.0} for one thread, so lookups are queueing on a shared lock"
+        shared >= alone / 2.0,
+        "{threads} threads did {shared:.2} times the property lookups of one thread, against \
+         {alone:.2} times with nothing shared, so lookups are queueing on a shared lock"
     );
 }

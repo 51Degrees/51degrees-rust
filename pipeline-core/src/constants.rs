@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -93,6 +93,31 @@ pub const EVIDENCE_REQUEST_PATH_KEY: &str = "server.request-path";
 /// the request carried no query string, so that a missing key always means
 /// the integration does not supply the request line.
 pub const EVIDENCE_REQUEST_QUERY_KEY: &str = "server.request-query";
+
+/// The complete key to use when the scheme of the connection the request came
+/// over is passed as evidence, `http` or `https` in lowercase.
+///
+/// It is empty where the integration knows that its server does not say
+/// whether the connection is secured. It never comes from a header or from the
+/// request target. A missing key means that there was no connection or that
+/// the integration does not supply the scheme.
+pub const EVIDENCE_REQUEST_SCHEME_KEY: &str = "server.request-scheme";
+
+/// The query evidence the cloud request engine, usage sharing, and the
+/// JavaScript builder leave out of what they pass on, whichever element
+/// accepts it. The headers and the request line of these names have keys of
+/// their own. Each is a whole key in lowercase. A key with another prefix, such
+/// as `header.host`, is not one of them.
+pub const EVIDENCE_NEVER_PASSED_ON: &[&str] = &[
+    "query.signature",
+    "query.signature-input",
+    "query.signature-agent",
+    "query.host",
+    "query.protocol",
+    "query.request-method",
+    "query.request-path",
+    "query.request-query",
+];
 
 /// The key under which a web integration gives the elements the whole web
 /// request, whether or not any element accepts it, read with

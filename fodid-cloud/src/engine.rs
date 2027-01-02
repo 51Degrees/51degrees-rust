@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -40,7 +40,7 @@ use fiftyone_pipeline_core::{
 };
 use fiftyone_pipeline_engines::{
     default_missing_property_reason, AspectEngine, AspectPropertyMetaData, EngineDeployment,
-    MissingPropertyResult,
+    MissingPropertyResult, MissingPropertySource,
 };
 
 use crate::dto::map_fodid_portion;
@@ -151,6 +151,8 @@ pub struct FodIdCloudEngine {
     properties: OnceCell<Vec<PropertyMetaData>>,
     /// The aspect view of the same metadata.
     aspect_properties: OnceCell<Vec<AspectPropertyMetaData>>,
+    /// Why a 51Did is missing from a response, given with a Resource Key.
+    missing: OnceCell<Arc<MissingPropertySource>>,
 
     /// The shared default core metadata, returned before discovery completes.
     default_properties: Vec<PropertyMetaData>,
@@ -231,10 +233,12 @@ impl FodIdCloudEngine {
         };
         match Self::derive_metadata(products) {
             Some((core, aspect)) => {
+                self.set_missing(&aspect);
                 let _ = self.aspect_properties.set(aspect);
                 let _ = self.properties.set(core);
             }
             None => {
+                self.set_missing(&[]);
                 let _ = self.aspect_properties.set(Vec::new());
                 if self.properties.set(Vec::new()).is_ok()
                     && self.request_engine.resource_key().is_some()
@@ -249,6 +253,21 @@ impl FodIdCloudEngine {
         }
     }
 
+    /// Set the reason for each 51Did missing from a response. The reasons
+    /// name a Resource Key, so a License Key alone sets none, as for the
+    /// other cloud engines.
+    fn set_missing(&self, properties: &[AspectPropertyMetaData]) {
+        if self.request_engine.resource_key().is_some() {
+            let _ = self.missing.set(Arc::new(MissingPropertySource::new(
+                FODID_ELEMENT_DATA_KEY,
+                ENGINE_NAME,
+                EngineDeployment::Cloud,
+                self.data_source_tier(),
+                properties.to_vec(),
+            )));
+        }
+    }
+
     /// Take the `fodid` portion of the cloud response through the shared
     /// Cloud Aspect Engine processing in
     /// [`fiftyone_cloud_request_engine::aspect`] and build the element data
@@ -257,10 +276,19 @@ impl FodIdCloudEngine {
     /// Returns an [`Error::PipelineConfiguration`] when there is no cloud
     /// request data, which almost always means no [`CloudRequestEngine`] ran
     /// before this engine. A response with no `fodid` portion gives empty
-    /// data and no error.
+    /// data and no error. The data gives the reason for each 51Did the
+    /// portion leaves out.
     fn build_data(&self, data: &FlowData) -> Result<Option<FodIdDataBase>> {
         match aspect_response(data, FODID_ELEMENT_DATA_KEY, ENGINE_NAME)? {
-            AspectResponse::Portion(portion) => Ok(Some(map_fodid_portion(&portion))),
+            AspectResponse::Portion(portion) => {
+                let mut element = map_fodid_portion(&portion);
+                if let Some(missing) = self.missing.get() {
+                    element
+                        .base_mut()
+                        .add_missing_property_source(Arc::clone(missing));
+                }
+                Ok(Some(element))
+            }
             AspectResponse::NoResponse => Ok(None),
         }
     }
@@ -285,7 +313,9 @@ impl FlowElement for FodIdCloudEngine {
                     FODID_ELEMENT_DATA_KEY,
                     module_path!(),
                 );
-                FodIdDataBase::new()
+                let mut element = FodIdDataBase::new();
+                element.base_mut().mark_cloud_request_failed();
+                element
             }
         };
         data.get_or_add(FODID_DATA_KEY, || element)?;
@@ -395,6 +425,7 @@ impl FodIdCloudEngineBuilder {
             evidence_filter: EvidenceKeyFilterWhitelist::new(Vec::<String>::new()),
             properties: OnceCell::new(),
             aspect_properties: OnceCell::new(),
+            missing: OnceCell::new(),
             default_properties: default_property_metadata(),
             default_aspect_properties: default_aspect_property_metadata(),
         })

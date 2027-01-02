@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -48,12 +48,6 @@ const RESOURCE_EVIDENCE: &str = "RESOURCE-VALUE-0001";
 /// A licence key a caller passes as evidence under the spelling `licence`.
 /// It is not a real key.
 const LICENCE_EVIDENCE: &str = "LICENCE-VALUE-0002";
-
-/// [`LICENCE_EVIDENCE`] as a message shows it: left out whole.
-const LICENCE_EVIDENCE_MASKED: &str = "(hidden)";
-
-/// [`RESOURCE_EVIDENCE`] as a message may show it.
-const RESOURCE_EVIDENCE_MASKED: &str = "***************0001";
 
 /// Every log record, as "LEVEL message".
 static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -222,20 +216,20 @@ fn a_licence_key_the_service_repeats_in_a_warning_is_left_out_whole() {
 }
 
 /// Evidence that clashes is logged with every other entry ending in the same
-/// field. A resource key given as evidence can be one of those, so its value
-/// is masked.
+/// field, by its key alone. A resource key given as evidence can be one of
+/// those.
 #[test]
-fn a_resource_key_given_as_evidence_is_masked_in_a_conflict_warning() {
+fn a_conflict_warning_gives_the_key_alone_of_evidence_the_engine_supplies() {
     let _serial = start();
     process(
         FakeCloud {
-            evidence_keys: r#"["header.source","cookie.source","query.resource"]"#,
+            evidence_keys: r#"["header.source","server.source","server.resource"]"#,
             data: (200, r#"{"device":{"ismobile":true}}"#.to_owned()),
         },
         &[
             ("header.source", "first"),
-            ("cookie.source", "second"),
-            ("query.resource", RESOURCE_EVIDENCE),
+            ("server.source", "second"),
+            ("server.resource", RESOURCE_EVIDENCE),
         ],
     );
     let logged = take_logged();
@@ -245,26 +239,26 @@ fn a_resource_key_given_as_evidence_is_masked_in_a_conflict_warning() {
         logged
             .iter()
             .any(|record| record.contains("evidence conflicts with")
-                && record.contains(&format!("query.resource={RESOURCE_EVIDENCE_MASKED}"))),
-        "the conflict was not logged with the masked key: {logged:?}"
+                && record.contains("'server.resource'")),
+        "the conflict was not logged: {logged:?}"
     );
 }
 
 /// A licence key given as evidence under the spelling `licence` is never
-/// sent, and a conflict warning that names it shows it masked, as for the
+/// sent, and a conflict warning gives its evidence key alone, as for the
 /// spelling `license`.
 #[test]
-fn a_licence_key_given_as_evidence_is_left_out_whole_in_a_conflict_warning() {
+fn a_conflict_warning_gives_the_key_alone_of_evidence_that_is_never_sent() {
     let _serial = start();
     process(
         FakeCloud {
-            evidence_keys: r#"["header.ence","cookie.ence","query.licence"]"#,
+            evidence_keys: r#"["header.ence","server.ence","server.licence"]"#,
             data: (200, r#"{"device":{"ismobile":true}}"#.to_owned()),
         },
         &[
             ("header.ence", "first"),
-            ("cookie.ence", "second"),
-            ("query.licence", LICENCE_EVIDENCE),
+            ("server.ence", "second"),
+            ("server.licence", LICENCE_EVIDENCE),
         ],
     );
     let logged = take_logged();
@@ -275,8 +269,8 @@ fn a_licence_key_given_as_evidence_is_left_out_whole_in_a_conflict_warning() {
         logged
             .iter()
             .any(|record| record.contains("evidence conflicts with")
-                && record.contains(&format!("query.licence={LICENCE_EVIDENCE_MASKED}"))),
-        "the conflict was not logged with the masked key: {logged:?}"
+                && record.contains("'server.licence'")),
+        "the conflict was not logged: {logged:?}"
     );
 }
 
@@ -306,4 +300,32 @@ fn a_resource_key_the_service_repeats_shows_its_last_four_characters() {
             "{error}"
         );
     }
+}
+
+/// The key is matched with some of its characters escaped for JSON and others
+/// percent-encoded.
+#[test]
+fn a_license_key_escaped_in_a_warning_is_left_out_whole() {
+    let _serial = start();
+    process(
+        FakeCloud {
+            evidence_keys: r#"["header.user-agent"]"#,
+            data: (
+                200,
+                r#"{"device":{},"warnings":["the license '\u004CICENCEKEY012%33456789' expires"]}"#
+                    .to_owned(),
+            ),
+        },
+        &[("header.user-agent", "UA")],
+    );
+    let logged = take_logged();
+
+    assert_none_shows(&logged, "ICENCEKEY");
+    assert_none_shows(&logged, "6789");
+    assert!(
+        logged
+            .iter()
+            .any(|record| record.contains("the license '(hidden)' expires")),
+        "{logged:?}"
+    );
 }

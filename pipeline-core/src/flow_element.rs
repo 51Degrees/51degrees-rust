@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -161,8 +161,10 @@ pub trait FlowElement: Send + Sync {
     /// `false` until then. A consumer that keeps the filter's keys, such as the
     /// web `Vary` list, collects them again until this is `true`, because the
     /// [cloud request engine specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/pipeline-elements/cloud-request-engine.md#consequences-for-consumers-of-the-engine)
-    /// forbids keeping a result obtained before discovery completed. An
-    /// element that wraps another forwards this.
+    /// forbids keeping a result obtained before discovery completed. The web
+    /// endpoints for the client's JavaScript and JSON let no response be cached
+    /// until then, so an element that always returns `false` turns their
+    /// caching off. An element that wraps another forwards this.
     fn is_evidence_key_filter_complete(&self) -> bool {
         true
     }
@@ -220,6 +222,26 @@ pub trait FlowElement: Send + Sync {
     /// requires. An element that wraps another forwards this.
     fn must_run_last(&self) -> bool {
         false
+    }
+
+    /// The text the pipeline writes about an error or a warning of any
+    /// element, as it is to be written: in a log entry, in a panic, in the
+    /// error [`FlowData::process`] returns, and in the JSON builder's lists.
+    /// The default gives `text` back.
+    ///
+    /// The pipeline asks each of its elements in turn, those added on their
+    /// own first and then the members of its parallel groups. For an error it
+    /// asks about each text the error holds, as the error holds it, and masks
+    /// anything with the shape of a key afterwards. An element can leave values
+    /// of its own out of the text here, as the cloud request engine does. `data` is the flow data being processed, which in a
+    /// parallel group is the one its member was given, so what the group's
+    /// other elements added is not in it. An element that logs about a request
+    /// on another thread can give one that holds the request's evidence alone.
+    /// The error or warning in the flow data stays as it was given. Where this
+    /// panics, in a program built to unwind, the text stays as it was. An
+    /// element that wraps another passes the call on to it.
+    fn error_log_text(&self, text: String, _data: &FlowData) -> String {
+        text
     }
 
     /// The fully qualified name of the element's type, for example

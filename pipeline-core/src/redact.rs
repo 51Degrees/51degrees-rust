@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -55,6 +55,9 @@ const MASK: char = '*';
 /// How many characters at the end of a key a message shows.
 const VISIBLE_CHARACTERS: usize = 4;
 
+/// How many [`MASK`] characters in a row [`hide_apart`] reads as a masked key.
+const MASKED_RUN: usize = 12;
+
 /// Query-string parameter names whose value is a credential. Matched without
 /// regard to case.
 const CREDENTIAL_PARAMETERS: [&str; 6] = [
@@ -73,6 +76,9 @@ const KEY_SEPARATOR: u8 = b'|';
 /// [`KEY_SEPARATOR`] percent-encoded, in lower case, as it is matched against
 /// lower-cased text.
 const ENCODED_KEY_SEPARATOR: &[u8] = b"%7c";
+
+/// The ones of [`CREDENTIAL_PARAMETERS`] whose value is a License Key.
+const LICENSE_KEY_PARAMETERS: [&str; 4] = ["license", "licence", "licensekey", "licensekeys"];
 
 /// Path segments after which the next segment of a URL is a credential. The
 /// 51Did routes take the resource key as part of the route rather than as a
@@ -160,39 +166,400 @@ pub fn redact_with<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, s
 /// What takes the place of a value [`hide_with`] leaves out whole.
 pub const HIDDEN: &str = "(hidden)";
 
+/// The values to hide for a License Key setting, being the setting whole and
+/// each part of it that `,` or `|` separates.
+pub fn license_keys(setting: &str) -> Vec<String> {
+    let mut keys = vec![setting.to_owned()];
+    keys.extend(
+        setting
+            .split([',', '|'])
+            .map(str::trim)
+            .filter(|key| !key.is_empty() && *key != setting)
+            .map(str::to_owned),
+    );
+    keys
+}
+
 /// Leave `secrets` out of `text` whole, writing [`HIDDEN`] in place of each,
 /// and then mask anything else that has the shape of a credential, as
 /// [`redact`] does.
 ///
-/// This is for a value no part of which may reach a message, being a License
-/// Key, a sealed Human Confidence result or its transaction, as
-/// [What a package never exposes](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/human-confidence.md#what-a-package-never-exposes)
-/// asks: "in whole or in part". Each secret is found as it is and in its
-/// percent-encoded form, the longest first, so a short one that is part of a
-/// longer one can't break it up before it's found. A secret that is only
-/// whitespace is ignored.
+/// This is for a License Key, a sealed Human Confidence result, or its
+/// transaction. Each secret is found as [`leave_out`] finds it. Where there is one, every run of 12 or more `*` is left out too, with
+/// up to 4 characters after it, whatever they are, because that is how a
+/// masked key is written.
 ///
 /// The text comes back borrowed when there was nothing to hide or mask.
 pub fn hide_with<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, str> {
-    let mut current: Cow<'a, str> = Cow::Borrowed(text);
-    let mut known: Vec<&str> = secrets
+    hide_apart(text, secrets, &[] as &[&str])
+}
+
+/// As [`hide_with`] for `license_keys`, and then for `others`, being the other
+/// values of a request, such as a sealed Human Confidence result.
+///
+/// The places of a License Key are found first, with each key in the value of a
+/// `license`, `licence`, `licenseKey` or `licenseKeys` query parameter, whatever
+/// it is, which is left out whole too. A match of one of `others`
+/// that overlaps one is not left out. One that only touches it is left out on
+/// its own.
+pub fn hide_apart<'a, S: AsRef<str>, T: AsRef<str>>(
+    text: &'a str,
+    license_keys: &[S],
+    others: &[T],
+) -> Cow<'a, str> {
+    let held = license_keys
         .iter()
-        .map(|secret| secret.as_ref().trim())
-        .filter(|secret| !secret.is_empty())
-        .collect();
-    known.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    for secret in known {
-        for form in [secret.to_owned(), percent_encode(secret)] {
-            if current.contains(form.as_str()) {
-                current = Cow::Owned(current.replace(form.as_str(), HIDDEN));
-            }
-        }
-    }
+        .any(|key| !key.as_ref().trim().is_empty());
+    let mut keys = find(text, license_keys, held, &[]);
+    collect_parameter_values(text, &LICENSE_KEY_PARAMETERS, &mut keys);
+    // A value already left out whole stays as it is.
+    keys.retain(|&(start, _)| !text[start..].starts_with(HIDDEN));
+    join(&mut keys);
+    let mut matches = find(text, others, false, &keys);
+    // Text can be cleaned more than once, and what an earlier time wrote
+    // stays as it is.
+    let written: Vec<usize> = text.match_indices(HIDDEN).map(|(at, _)| at).collect();
+    matches.retain(|&(start, end)| {
+        let before = written.partition_point(|&at| at <= start);
+        before == 0 || end > written[before - 1] + HIDDEN.len()
+    });
+    matches.extend(keys);
+    let mut current = write_hidden(text, matches);
     if let Some(replaced) = redact_by_shape(&current) {
         current = Cow::Owned(replaced);
     }
     current
 }
+
+/// Leave `secrets` out of `text` whole, writing [`HIDDEN`] in place of each,
+/// and leave everything else as it is.
+///
+/// Each secret is found in any letter case, as it is, escaped as in a JSON
+/// string, percent-encoded as in a URL or a form, or with both, whichever of
+/// its characters are encoded, and in JSON quoted in a JSON string. Every one
+/// is looked for in the text as it came, and matches that overlap or touch
+/// are left out as one. A secret that is only whitespace is ignored.
+///
+/// The text comes back borrowed when it holds none of them.
+pub fn leave_out<'a, S: AsRef<str>>(text: &'a str, secrets: &[S]) -> Cow<'a, str> {
+    write_hidden(text, find(text, secrets, false, &[]))
+}
+
+/// Put `matches` in order with the ones that overlap or touch joined.
+fn join(matches: &mut Vec<(usize, usize)>) {
+    matches.sort();
+    matches.dedup_by(|next, last| {
+        let joined = next.0 <= last.1;
+        if joined {
+            last.1 = last.1.max(next.1);
+        }
+        joined
+    });
+}
+
+/// `text` with [`HIDDEN`] in place of each of `matches`, no two of which
+/// overlap.
+fn write_hidden(text: &str, mut matches: Vec<(usize, usize)>) -> Cow<'_, str> {
+    if matches.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    matches.sort_unstable();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, end) in matches {
+        out.push_str(&text[copied..start]);
+        out.push_str(HIDDEN);
+        copied = end;
+    }
+    out.push_str(&text[copied..]);
+    Cow::Owned(out)
+}
+
+/// The ranges of the matches of `secrets` in `text`, in order, with the ones
+/// that overlap or touch joined, and without any match that overlaps one of
+/// `taken`, which is in order too.
+///
+/// The text is read as written, with its JSON escapes decoded, with any that
+/// leaves decoded again, and each of those with its percent-encoding decoded
+/// up to twice. Where `masked` is set, every masked key is found too, as
+/// [`Reading::collect_masked`] finds it.
+fn find<S: AsRef<str>>(
+    text: &str,
+    secrets: &[S],
+    masked: bool,
+    taken: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let mut matches = Vec::new();
+    let secrets: Vec<String> = secrets
+        .iter()
+        .map(|secret| secret.as_ref().trim())
+        .filter(|secret| !secret.is_empty() && secret.len() <= text.len())
+        .map(str::to_owned)
+        .collect();
+    if secrets.is_empty() && !masked {
+        return matches;
+    }
+    // Changing the case of ASCII alone keeps every byte in its place, so a
+    // position in one text is the same position in the other.
+    let written = Reading {
+        text: text.to_ascii_lowercase().into_bytes(),
+        escapes: Vec::new(),
+        from: None,
+    };
+    let mut secrets: Vec<String> = secrets.iter().map(|s| s.to_ascii_lowercase()).collect();
+    // Equal values are taken as one.
+    secrets.sort_unstable();
+    secrets.dedup();
+    // A form writes a space as '+'.
+    let spaced = secrets.iter().any(|secret| secret.contains(' '));
+    let once = written.without_json_escapes();
+    let twice = once.as_ref().and_then(Reading::without_json_escapes);
+    for reading in std::iter::once(&written).chain(&once).chain(&twice) {
+        reading.collect(&secrets, masked, taken, &mut matches);
+        for marks in [&b"%"[..], &b"%+"[..]] {
+            if marks.contains(&b'+') && !(spaced && reading.text.contains(&b'+')) {
+                continue;
+            }
+            // The second time is for an address inside another address.
+            let once = reading.without_percent_encoding(marks);
+            let twice = once
+                .as_ref()
+                .and_then(|once| once.without_percent_encoding(b"%"));
+            for decoded in once.iter().chain(&twice) {
+                decoded.collect(&secrets, masked, taken, &mut matches);
+            }
+        }
+    }
+    matches
+}
+
+/// A text in lower case, as written or with its escapes decoded.
+struct Reading<'a> {
+    text: Vec<u8>,
+    /// Where each decoded escape ends, in this reading and in the one it was
+    /// decoded from, in order.
+    escapes: Vec<(usize, usize)>,
+    /// The reading this one was decoded from, or `None` for the text as
+    /// written.
+    from: Option<&'a Reading<'a>>,
+}
+
+impl Reading<'_> {
+    /// This reading with its JSON escapes decoded, or `None` where it has
+    /// none.
+    fn without_json_escapes(&self) -> Option<Reading<'_>> {
+        self.text
+            .contains(&b'\\')
+            .then(|| self.decode(b"\\", json_escape))
+            .filter(|decoded| !decoded.escapes.is_empty())
+    }
+
+    /// This reading with the bytes percent-encoded after one of `marks`
+    /// decoded, or `None` where it has none.
+    fn without_percent_encoding(&self, marks: &[u8]) -> Option<Reading<'_>> {
+        self.text
+            .iter()
+            .any(|byte| marks.contains(byte))
+            .then(|| self.decode(marks, percent_escape))
+            .filter(|decoded| !decoded.escapes.is_empty())
+    }
+
+    /// This reading with its escapes decoded. An escape starts with one of
+    /// `marks`, and `read` adds what the one at the start of a text stands
+    /// for and gives its length, or 0 where it is not one.
+    fn decode(&self, marks: &[u8], read: fn(&[u8], &mut Vec<u8>) -> usize) -> Reading<'_> {
+        let mut text = Vec::with_capacity(self.text.len());
+        let mut escapes = Vec::new();
+        let mut at = 0;
+        while at < self.text.len() {
+            if marks.contains(&self.text[at]) {
+                let start = text.len();
+                let length = read(&self.text[at..], &mut text);
+                if length > 0 {
+                    text[start..].make_ascii_lowercase();
+                    at += length;
+                    escapes.push((text.len(), at));
+                    continue;
+                }
+            }
+            text.push(self.text[at]);
+            at += 1;
+        }
+        Reading {
+            text,
+            escapes,
+            from: Some(self),
+        }
+    }
+
+    /// Where in the text as written the place `at` of this reading is.
+    fn place(&self, at: usize) -> usize {
+        let Some(from) = self.from else {
+            return at;
+        };
+        let before = self.escapes.partition_point(|&(decoded, _)| decoded <= at);
+        from.place(match before.checked_sub(1).map(|last| self.escapes[last]) {
+            Some((decoded, written)) => at - decoded + written,
+            None => at,
+        })
+    }
+
+    /// Add what [`Reading::collect_matches`] finds and, where `masked` is set,
+    /// what [`Reading::collect_masked`] does, and put `matches` in order with
+    /// the ones that overlap or touch joined.
+    fn collect(
+        &self,
+        values: &[String],
+        masked: bool,
+        taken: &[(usize, usize)],
+        matches: &mut Vec<(usize, usize)>,
+    ) {
+        // Joined after each value.
+        for value in values {
+            self.collect_matches(value.as_bytes(), taken, matches);
+            join(matches);
+        }
+        if masked {
+            self.collect_masked(matches);
+            join(matches);
+        }
+    }
+
+    /// Add the range in the text as written of every run of [`MASKED_RUN`] or
+    /// more [`MASK`] characters with up to [`VISIBLE_CHARACTERS`] after it.
+    fn collect_masked(&self, matches: &mut Vec<(usize, usize)>) {
+        let text = &self.text;
+        let mut end = 0;
+        while let Some(before) = text[end..].iter().position(|&byte| byte == MASK as u8) {
+            let start = end + before;
+            end = start
+                + text[start..]
+                    .iter()
+                    .take_while(|&&byte| byte == MASK as u8)
+                    .count();
+            if end - start < MASKED_RUN {
+                continue;
+            }
+            let mut shown = end;
+            for _ in 0..VISIBLE_CHARACTERS {
+                shown = (shown + 1).min(text.len());
+                // The rest of a character of more than one byte.
+                while text.get(shown).is_some_and(|byte| byte & 0xc0 == 0x80) {
+                    shown += 1;
+                }
+            }
+            matches.push((self.place(start), self.place(shown)));
+        }
+    }
+
+    /// Add the range in the text as written of every match of `value` that
+    /// overlaps none of `taken`, the ones that overlap each other joined.
+    fn collect_matches(
+        &self,
+        value: &[u8],
+        taken: &[(usize, usize)],
+        matches: &mut Vec<(usize, usize)>,
+    ) {
+        if value.len() > self.text.len() {
+            return;
+        }
+        // For each part match, the longest shorter one that ends at the
+        // same place.
+        let mut shorter = vec![0usize; value.len()];
+        let next = |shorter: &[usize], mut matched: usize, byte: u8| {
+            while matched > 0 && value[matched] != byte {
+                matched = shorter[matched - 1];
+            }
+            matched + usize::from(value[matched] == byte)
+        };
+        let mut matched = 0;
+        for index in 1..value.len() {
+            matched = next(&shorter, matched, value[index]);
+            shorter[index] = matched;
+        }
+        matched = 0;
+        for (index, &byte) in self.text.iter().enumerate() {
+            matched = next(&shorter, matched, byte);
+            if matched < value.len() {
+                continue;
+            }
+            let start = self.place(index + 1 - matched);
+            let end = self.place(index + 1);
+            matched = shorter[matched - 1];
+            let after = taken.partition_point(|range| range.1 <= start);
+            if taken.get(after).is_some_and(|range| range.0 < end) {
+                continue;
+            }
+            match matches.last_mut() {
+                Some(last) if last.0 <= start && start <= last.1 => {
+                    last.1 = last.1.max(end);
+                }
+                _ => matches.push((start, end)),
+            }
+        }
+    }
+}
+
+/// Read the JSON escape at the start of `text`, for [`Reading::decode`].
+fn json_escape(text: &[u8], out: &mut Vec<u8>) -> usize {
+    match text.get(1) {
+        Some(&byte @ (b'"' | b'\\' | b'/')) => out.push(byte),
+        Some(b'b') => out.push(0x08),
+        Some(b'f') => out.push(0x0c),
+        Some(b'n') => out.push(b'\n'),
+        Some(b'r') => out.push(b'\r'),
+        Some(b't') => out.push(b'\t'),
+        Some(b'u') => {
+            let Some(first) = unicode_escape(text) else {
+                return 0;
+            };
+            let pair = unicode_escape(&text[6..])
+                .and_then(|second| char::decode_utf16([first, second]).next())
+                .and_then(Result::ok)
+                .filter(|read| read.len_utf16() == 2);
+            let read = pair
+                .or_else(|| char::from_u32(first.into()))
+                .unwrap_or(char::REPLACEMENT_CHARACTER);
+            out.extend_from_slice(read.encode_utf8(&mut [0; 4]).as_bytes());
+            return if pair.is_some() { 12 } else { 6 };
+        }
+        _ => return 0,
+    }
+    2
+}
+
+/// The number the `\u` escape at the start of `text` holds.
+fn unicode_escape(text: &[u8]) -> Option<u16> {
+    let digits = text.get(..6)?.strip_prefix(b"\\u")?;
+    digits.iter().try_fold(0, |number: u16, &digit| {
+        Some(number << 4 | u16::from(hex_digit(digit)?))
+    })
+}
+
+/// Read the percent-encoded byte at the start of `text`, or the '+' a form
+/// writes for a space, for [`Reading::decode`].
+fn percent_escape(text: &[u8], out: &mut Vec<u8>) -> usize {
+    match *text {
+        [b'+', ..] => {
+            out.push(b' ');
+            1
+        }
+        [_, high, low, ..] => match (hex_digit(high), hex_digit(low)) {
+            (Some(high), Some(low)) => {
+                out.push(high << 4 | low);
+                3
+            }
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// The value of a hexadecimal digit.
+fn hex_digit(digit: u8) -> Option<u8> {
+    char::from(digit).to_digit(16).map(|value| value as u8)
+}
+
 /// Mask every occurrence of `needle`, or return `None` when the needle is not
 /// there, so the caller can keep a borrowed value.
 fn mask_all(haystack: &str, needle: &str) -> Option<String> {
@@ -226,9 +593,11 @@ fn percent_encode(value: &str) -> String {
 /// example) show its last 4 characters once.
 fn redact_by_shape(text: &str) -> Option<String> {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
-    collect_parameter_values(text, &mut ranges);
+    collect_parameter_values(text, &CREDENTIAL_PARAMETERS, &mut ranges);
     collect_route_segments(text, &mut ranges);
     collect_key_shaped_runs(text, &mut ranges);
+    // A value already left out whole stays as it is.
+    ranges.retain(|&(start, _)| !text[start..].starts_with(HIDDEN));
     if ranges.is_empty() {
         return None;
     }
@@ -256,12 +625,15 @@ fn redact_by_shape(text: &str) -> Option<String> {
     (out != text).then_some(out)
 }
 
-/// Find each key in the value of every credential-carrying query parameter.
-fn collect_parameter_values(text: &str, ranges: &mut Vec<(usize, usize)>) {
+/// Find each key in the value of every query parameter with one of `names`,
+/// which are in lower case.
+fn collect_parameter_values(text: &str, names: &[&str], ranges: &mut Vec<(usize, usize)>) {
     let lowered = text.to_ascii_lowercase();
-    for name in CREDENTIAL_PARAMETERS {
+    for name in names {
+        // A name inside a value already covered adds nothing to it.
+        let mut covered = 0;
         for (index, _) in lowered.match_indices(name) {
-            if !is_parameter_start(&lowered, index) {
+            if index < covered || !is_parameter_start(&lowered, index) {
                 continue;
             }
             let after_name = index + name.len();
@@ -271,6 +643,7 @@ fn collect_parameter_values(text: &str, ranges: &mut Vec<(usize, usize)>) {
             let start = after_name + 1;
             let end = start + value_length(&text[start..], is_parameter_value_end);
             collect_keys(lowered.as_bytes(), start, end, ranges);
+            covered = end;
         }
     }
 }
@@ -330,7 +703,12 @@ fn is_parameter_value_end(byte: u8) -> bool {
 /// Only text that looks like a URL is examined, so prose that happens to carry
 /// the word `key` is left alone.
 fn collect_route_segments(text: &str, ranges: &mut Vec<(usize, usize)>) {
+    // A URL inside the path of one already read has no segment left to find.
+    let mut covered = 0;
     for (scheme_index, _) in text.match_indices("://") {
+        if scheme_index < covered {
+            continue;
+        }
         let mut cursor = scheme_index + "://".len();
         // Step over the authority, which is everything up to the first slash.
         cursor += value_length(&text[cursor..], |byte| byte == b'/' || is_url_end(byte));
@@ -352,6 +730,7 @@ fn collect_route_segments(text: &str, ranges: &mut Vec<(usize, usize)>) {
             previous = Some(segment);
             cursor += length;
         }
+        covered = cursor;
     }
 }
 
@@ -401,6 +780,14 @@ mod tests {
     /// [`NOT_A_KEY`] as a message shows it, with its last 4 characters.
     const NOT_A_KEY_MASKED: &str = "********************0000";
 
+    /// Fail where `text` holds any four characters of `key` in a row.
+    fn assert_no_part_of(text: &str, key: &str) {
+        for start in 0..=key.len() - 4 {
+            let part = &key[start..start + 4];
+            assert!(!text.contains(part), "'{part}' of the key is in: {text}");
+        }
+    }
+
     #[test]
     fn text_with_nothing_to_remove_is_borrowed() {
         let out = redact("cloud request failed with status 503");
@@ -420,7 +807,7 @@ mod tests {
     }
 
     #[test]
-    fn a_licence_parameter_value_is_masked_whatever_the_spelling() {
+    fn a_license_parameter_value_is_masked_whatever_the_spelling() {
         for name in ["license", "licence", "License"] {
             let text =
                 format!("https://cloud/json?resource=abcdefghijkl&{name}=licencevalue1234&x=1");
@@ -533,6 +920,32 @@ mod tests {
     }
 
     #[test]
+    fn a_license_parameter_value_is_hidden_whole_whatever_else_is_left_out() {
+        for name in ["license", "licence", "licenseKey", "LicenseKeys"] {
+            for other in ["e", "=", "T", name] {
+                let shown = |text: &str| {
+                    hide_apart(text, &[] as &[&str], &[other])
+                        .into_owned()
+                        .replace(HIDDEN, "#")
+                };
+                let text = shown(&format!("a {name}=TESTKEY1234&b"));
+                assert!(text.ends_with("#&b"), "{name}, {other}: {text}");
+                for part in ["STK", "Y1234", "1234"] {
+                    assert!(!text.contains(part), "{name}, {other}: {text}");
+                }
+            }
+        }
+        assert_eq!(
+            hide_apart(
+                "?LicenseKeys=TESTKEY1234|OTHERKEY5678&a=b",
+                &["KEY1234"],
+                &["|"]
+            ),
+            "?LicenseKeys=(hidden)(hidden)(hidden)&a=b"
+        );
+    }
+
+    #[test]
     fn hide_with_leaves_no_part_of_a_known_value() {
         let out = hide_with(
             "refused 'plain-old-credential' and 'a%2Fb%2Bc-value'",
@@ -543,10 +956,303 @@ mod tests {
     }
 
     #[test]
+    fn hide_with_finds_a_value_in_any_letter_case() {
+        let out = hide_with(
+            "É refused 'PLAIN-old-credential' and 'A%2fb%2Bc-Value', é",
+            &["plain-old-credential", "a/b+c-value"],
+        );
+        assert_eq!(out, "É refused '(hidden)' and '(hidden)', é");
+    }
+
+    #[test]
     fn hide_with_hides_the_longer_of_two_overlapping_values_whole() {
         let out = hide_with("value: ABCDEFGH", &["CDEF", "ABCDEFGH"]);
         assert_eq!(out, "value: (hidden)");
     }
+
+    /// The text is the same for every other value that overlaps the key, in
+    /// any form.
+    #[test]
+    fn the_text_is_the_same_for_every_value_that_overlaps_the_key() {
+        let key = "TESTKEY/NOTREAL1234";
+        let (before, after) = ("Sorry. The key is ", " for this account, sorry");
+        let same_length = |part: &str| {
+            let letters: String = part.chars().map(|_| 'Z').collect();
+            [part.to_owned(), letters]
+        };
+        let check = |text: &str, key: &str, sealed: &str, expected: &str| {
+            let shown = hide_apart(text, &[key], &[sealed]);
+            assert_no_part_of(&shown, key);
+            assert_eq!(shown, expected, "{sealed}");
+        };
+        for (written, key) in [
+            (key, key),
+            (r"TESTKEY\/NOTREAL\u00311234", "TESTKEY/NOTREAL11234"),
+            ("TESTKEY%2fNOTREAL1234", key),
+        ] {
+            let text = format!("{before}{written}{after}");
+            let shown = format!("{before}(hidden){after}");
+            for count in 1..=key.len() {
+                for part in same_length(&key[..count]) {
+                    for sealed in [
+                        format!("{before}{part}"),
+                        format!("is {}", percent_encode(&part)),
+                        format!("is {}", part.replace('/', r"\/")),
+                    ] {
+                        check(&text, key, &sealed, &shown);
+                    }
+                }
+                for part in same_length(&key[key.len() - count..]) {
+                    for sealed in [format!("{part}{after}"), format!("{part} for")] {
+                        check(&text, key, &sealed, &shown);
+                    }
+                }
+            }
+            for part in same_length(key) {
+                check(&text, key, &format!("is {part} for"), &shown);
+                check(&text, key, &part, &shown);
+            }
+        }
+    }
+
+    /// Of the matches of a value that overlaps itself, only those that
+    /// overlap the key stay in the text.
+    #[test]
+    fn only_the_matches_clear_of_the_key_are_left_out() {
+        for (text, key, value, expected) in [
+            // A match overlaps the start of the key.
+            (
+                "aaaaaaaaaaaaaaaaaaKEY1234 b",
+                "aKEY1234",
+                "aaaaaaaaa",
+                "(hidden)(hidden) b",
+            ),
+            // A match overlaps the end of the key.
+            (
+                "b 1234KEYaaaaaaaaaaa",
+                "1234KEYa",
+                "aaaaaaaaa",
+                "b (hidden)(hidden)",
+            ),
+            // Two matches overlap each other, and one the key as well.
+            ("xabababKEY", "bKEY", "abab", "x(hidden)a(hidden)"),
+            // A value that touches the key is left out on its own.
+            ("SEALEDKEYONE", "KEYONE", "SEALED", "(hidden)(hidden)"),
+        ] {
+            let shown = hide_apart(text, &[key], &[value]);
+            assert_no_part_of(&shown, key);
+            assert_eq!(shown, expected);
+        }
+        for key in ["aKEY1234", "1234KEYa", "KEY1234"] {
+            let shown = hide_apart(&format!("aaaa{key}aaaa, aaa"), &[key], &["aa"]).into_owned();
+            assert_no_part_of(&shown, key);
+            assert_eq!(shown, "(hidden)(hidden)(hidden), (hidden)");
+        }
+        assert_eq!(hide_with("is abcabcabc.", &["abcabc"]), "is (hidden).");
+        assert_eq!(
+            hide_with("a KEYONEKEYTWO b", &["KEYONE", "KEYTWO"]),
+            "a (hidden) b"
+        );
+    }
+
+    #[test]
+    fn a_value_is_hidden_beside_text_that_is_almost_the_same() {
+        let run = "a".repeat(800);
+        let part = "a".repeat(200);
+        let pairs = "ab".repeat(100);
+        for (sealed, almost) in [
+            (format!("{}b{}", &part[..100], &part[..100]), &run),
+            (format!("ab{part}"), &run),
+            (format!("{part}b"), &run),
+            (format!("{pairs}a"), &format!("{pairs}b").repeat(4)),
+            ("Ab1.".repeat(50), &"ab1,".repeat(200)),
+            ("+".repeat(200), &"+-".repeat(400)),
+        ] {
+            let text = format!("Refused secret+key123 and {sealed} {almost}");
+            let shown = hide_apart(&text, &["SECRET+KEY123"], &[&sealed]);
+            let expected = format!("Refused (hidden) and (hidden) {almost}");
+            assert!(shown == expected.as_str(), "{}", &sealed[..4]);
+        }
+    }
+
+    /// Each reading of the text, and the exact part of it that is replaced.
+    #[test]
+    fn a_value_is_found_whichever_of_its_characters_are_escaped() {
+        for (text, key) in [
+            (r"SECRET\u002BKEY", "SECRET+KEY"),
+            (r"\u0053ECRET\u002bKE\u0059", "SECRET+KEY"),
+            (r"a\/b\u002Bc-value", "a/b+c-value"),
+            ("a%2fb%3dc-value", "a/b=c-value"),
+            (r"a%2fb\u003dc\u002Dvalue", "a/b=c-value"),
+            (r"a\u00252fb=c-value", "a/b=c-value"),
+            (r"SECRET\\u002BKEY", "SECRET+KEY"),
+            (r"\\u0053ECRET\\\/KEY", "SECRET/KEY"),
+            (r#"q\"b\\\b\f\n\r\tz"#, "q\"b\\\u{8}\u{c}\n\r\tz"),
+            (r"k\u00e9y%C3%A9", "k\u{e9}y\u{e9}"),
+            (r"k\ud83d\ude00\ud83dy", "k\u{1f600}\u{fffd}y"),
+            ("a%252Fb%253dc-value", "a/b=c-value"),
+            ("SECRET%2DKEY%41", "SECRET-KEYA"),
+            ("two+words%2B1", "two words+1"),
+            ("two%20words+1", "two words+1"),
+        ] {
+            let text = format!("é Refused {text}, é \\u12 %zz %");
+            assert_eq!(
+                leave_out(&text, &[key]),
+                "é Refused (hidden), é \\u12 %zz %"
+            );
+        }
+        let text = r"SECRET\u002CKEY and SECRET%2CKEY and SECRET KEY";
+        assert!(matches!(leave_out(text, &["SECRET+KEY"]), Cow::Borrowed(_)));
+    }
+
+    /// The text is the same for any characters after the run, and for any other
+    /// value beside it.
+    #[test]
+    fn a_masked_key_is_left_out_whatever_characters_follow_it() {
+        let key = "SECRET+KEY123456";
+        let stars = mask(key).replace("3456", "");
+        for shown in [
+            "3456",
+            "3457",
+            "zzzz",
+            "éüñ€",
+            r"3\/56",
+            r"\u0033456",
+            "%33456",
+        ] {
+            let text = format!("no route for x{stars}{shown}, sorry");
+            let others = ["none", "****3456", "x************3456", "3456, sorry"];
+            for other in others {
+                assert_eq!(
+                    hide_apart(&text, &[key], &[other]),
+                    "no route for x(hidden), sorry",
+                    "{shown} {other}"
+                );
+            }
+        }
+        let text = format!("{stars}3456");
+        // A masked key is left out whatever the License Key is.
+        assert_eq!(hide_with(&text, &["a key longer than this text"]), HIDDEN);
+        assert_eq!(hide_with(&text[..stars.len() + 2], &[key]), HIDDEN);
+        assert_eq!(hide_with(&text[1..], &[key]), text[1..]);
+        assert_eq!(hide_with(&text, &[" "]), text);
+        assert_eq!(leave_out(&text, &[key]), text);
+        assert_eq!(hide_with(&format!("{text}{text}"), &[key]), HIDDEN);
+    }
+
+    #[test]
+    fn a_value_after_escaped_characters_is_hidden() {
+        for escape in [r"\u0061", r"\/", "%61", r"\u0025", "+", "*"] {
+            let text = escape.repeat(2_000 / escape.len()) + " SECRET KEY";
+            let sealed = "a".repeat(200) + "b c";
+            let shown = hide_with(&text, &["SECRET KEY", &sealed]);
+            // A run of `*` is a masked key, and joins the key it reaches.
+            let expected = match escape {
+                "*" => HIDDEN.to_owned(),
+                _ => text.replace("SECRET KEY", HIDDEN),
+            };
+            assert!(shown == expected.as_str(), "{escape}");
+        }
+    }
+
+    #[test]
+    fn repeated_keys_are_masked_by_shape() {
+        let part = "*".repeat(3) + "//b/key/";
+        for (text, expected) in [
+            (
+                "license=".repeat(200),
+                format!("license={}nse=", "*".repeat(1_588)),
+            ),
+            (
+                "a://b/key/c".repeat(200),
+                format!("a://b/key/{}*", part.repeat(199)),
+            ),
+        ] {
+            assert!(redact(&text) == expected.as_str());
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_not_in_the_text_changes_nothing() {
+        let sealed = "a+".repeat(500);
+        assert_eq!(
+            hide_apart("a* key1234", &["KEY1234"], &[&sealed]),
+            "a* (hidden)"
+        );
+    }
+
+    #[test]
+    fn equal_values_are_taken_as_one() {
+        let equal = ["secret", " SECRET ", "Secret", "secret"];
+        for (text, expected) in [("xxx", "xxx"), ("x Secret, x", "x (hidden), x")] {
+            assert_eq!(leave_out(text, &["secret"]), expected);
+            assert_eq!(leave_out(text, &equal), expected);
+        }
+    }
+
+    /// A `\` or a `%` that starts no escape is read as it is.
+    #[test]
+    fn a_mark_that_starts_no_escape_is_read_as_it_is() {
+        for (text, expected) in [
+            ("xxxx", "xxxx"),
+            (r"%xxxx\", r"%xxxx\"),
+            (r"%xx a b xx\", r"%xx (hidden) xx\"),
+        ] {
+            assert_eq!(leave_out(text, &["a b"]), expected);
+        }
+    }
+
+    /// Places that overlap are joined, for one value whose matches overlap and
+    /// for several values found in one place.
+    #[test]
+    fn places_that_overlap_are_joined() {
+        let run = "a".repeat(1000);
+        assert_eq!(leave_out(&run, &["aa"]), HIDDEN);
+
+        let words = "abcdefgh.".repeat(500);
+        let values: Vec<&str> = (2..=8).map(|end| &"abcdefgh"[..end]).collect();
+        assert_eq!(leave_out(&words, &values), "(hidden).".repeat(500));
+    }
+
+    /// What is written in place of a key is not searched for another value.
+    #[test]
+    fn a_value_that_is_a_piece_of_the_placeholder_is_not_found_in_it() {
+        let key = "TESTKEY/NOTREAL1234";
+        for sealed in ["hidden", "(hidden)", "(hid", "dd", "n)"] {
+            let shown = hide_apart(&format!("Refused {key}."), &[key], &[sealed]).into_owned();
+            assert_no_part_of(&shown, key);
+            assert_eq!(shown, "Refused (hidden).", "{sealed}");
+            assert_eq!(hide_apart(&shown, &[key], &[sealed]), shown, "{sealed}");
+        }
+    }
+
+    #[test]
+    fn a_value_already_left_out_stays_as_it_is() {
+        let text = "?license=SECRET1234&a=b, /key/x, hidden d";
+        let once = hide_apart(text, &["SECRET1234"], &["d"]).into_owned();
+        assert_eq!(once, "?license=(hidden)&a=b, /key/x, hi(hidden)en (hidden)");
+        assert_eq!(hide_apart(&once, &["SECRET1234"], &["d"]), once);
+        let url = "https://a.test/key/SECRET1234/b";
+        assert_eq!(
+            hide_with(url, &["SECRET1234"]),
+            "https://a.test/key/(hidden)/b"
+        );
+    }
+
+    #[test]
+    fn a_setting_gives_itself_and_each_part_of_it() {
+        for (setting, keys) in [
+            ("KEY1", vec!["KEY1"]),
+            (
+                "KEY1, KEY2|KEY3",
+                vec!["KEY1, KEY2|KEY3", "KEY1", "KEY2", "KEY3"],
+            ),
+            (",KEY1,|,", vec![",KEY1,|,", "KEY1"]),
+        ] {
+            assert_eq!(license_keys(setting), keys);
+        }
+    }
+
     #[test]
     fn a_blank_secret_is_ignored() {
         let out = redact_with("nothing to see", &["   ", ""]);

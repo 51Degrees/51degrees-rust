@@ -25,11 +25,11 @@
 //! On-premise IP Intelligence data-file update console example.
 //!
 //! Demonstrates the data-file update mechanisms the on-premise engine exposes:
-//! a programmatic reload from disk, the file-system-watcher and automatic-update
-//! switches, and how the engine reports its data-file state. Automatic updates
-//! and the location properties need the Enterprise data file, and the run says
-//! so. The descriptive block the documentation tooling renders lives at the
-//! bottom of the file.
+//! a programmatic reload from disk, the file-system-watcher, automatic-update
+//! and update-on-start-up switches, and how the engine reports its data-file
+//! state. Automatic updates and the location properties need the Enterprise
+//! data file, and the run says so. The descriptive block the documentation
+//! tooling renders lives at the bottom of the file.
 //!
 //! @snippet ipi-onprem-update-data-file.rs example
 
@@ -122,6 +122,10 @@ pub fn run(options: &ExampleOptions, out: &mut dyn Write) -> anyhow::Result<()> 
         // The product to ask for. Empty, which is no product, unless one was
         // given.
         .data_update_product(options.product.clone().unwrap_or_default())
+        // With `true` the build waits while the service checks the update URL
+        // once, so the engine starts with the newest data. Left off here, which
+        // is the default, so building the engine makes no network call.
+        .update_on_startup(false)
         // The file-system watcher reloads the engine when the file on disk
         // changes. Left off here so the example does not hold a watch handle.
         .file_system_watcher(false)
@@ -188,6 +192,14 @@ pub fn run(options: &ExampleOptions, out: &mut dyn Write) -> anyhow::Result<()> 
         "Automatic updates download from the 51Degrees Distributor at \
          {UPDATE_URL}, asking for the product of the data file in use, or for \
          the product given as the third argument."
+    )?;
+    writeln!(
+        out,
+        "To update on start-up, call update_on_startup(true) on the engine's \
+         builder. Building the engine then waits while the service checks the \
+         Distributor once, so the engine starts with the newest data. It needs a \
+         license key and a data file the process can replace. This run leaves it \
+         off."
     )?;
     if options.license_key.is_none() {
         writeln!(
@@ -363,6 +375,8 @@ mod tests {
         // The run names the Distributor and says it has no license key.
         assert!(printed.contains("Distributor"));
         assert!(printed.contains("Automatic updates need a license key"));
+        // The run explains the update on start-up, which it leaves off.
+        assert!(printed.contains("update_on_startup(true)"));
         assert!(printed.contains(examples_shared::FIND_OUT_MORE_HEADING));
         // The ASN file carries no location properties, so the run says so.
         // _51DEGREES_IPI_PATH can name another file.
@@ -442,12 +456,14 @@ mod tests {
  * 1. Build an on-premise engine and read its data-file state through the
  *    `OnPremiseAspectEngine` trait: the file path, its publish date and any
  *    configured remote update URL.
- * 2. Configure the two automatic update switches, `auto_update` (poll a remote
- *    URL for a newer file) and `file_system_watcher` (reload when the file on
+ * 2. Configure the automatic update switches, `auto_update` (poll a remote
+ *    URL for a newer file), `update_on_startup` (check that URL once while the
+ *    engine is built) and `file_system_watcher` (reload when the file on
  *    disk changes). Automatic updates are on when a license key is given, as
  *    the second argument or `_51DEGREES_LICENSE_KEY`, and the run then checks
  *    the Distributor once. The watcher is left off so the example does not
- *    hold a watch handle.
+ *    hold a watch handle. The update on start-up is left off too, and the run
+ *    explains how to turn it on.
  * 3. Trigger a *programmatic* update by calling `refresh`, which reloads the
  *    data set from the data file on disk in place. Concurrent lookups keep
  *    reading the data set they started with, so this is safe on a live

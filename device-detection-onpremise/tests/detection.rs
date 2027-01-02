@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -161,6 +161,35 @@ fn detect(
         .clone()
 }
 
+/// Device data holds the engine's own property list, before and after a
+/// refresh from the same file, so the JSON builder reads one list.
+#[test]
+fn device_data_holds_the_property_list_of_the_engine() {
+    let Some(engine) = build_engine() else {
+        eprintln!("no Lite Hash data file found; skipping the property list test");
+        return;
+    };
+    let pipeline = Pipeline::builder()
+        .add_element(Arc::clone(&engine) as Arc<dyn FlowElement>)
+        .build()
+        .expect("pipeline builds");
+    for _ in 0..2 {
+        let mut data = pipeline.create_flow_data_with(
+            Evidence::builder()
+                .add("header.user-agent", MOBILE_USER_AGENT)
+                .build(),
+        );
+        data.process().expect("processing succeeds");
+        let held = data.get(DEVICE_DATA_KEY).unwrap().source_properties();
+        assert!(!engine.properties().is_empty());
+        assert!(std::ptr::eq(
+            held.expect("the data holds a list"),
+            engine.properties()
+        ));
+        engine.refresh(None).expect("the same file loads");
+    }
+}
+
 #[test]
 fn detects_a_desktop_user_agent() {
     let Some(engine) = build_engine() else {
@@ -306,11 +335,16 @@ fn refresh_round_trips() {
     // Detect once before the refresh.
     let before = detect(engine.clone(), MOBILE_USER_AGENT);
     assert!(*before.is_mobile().value().unwrap());
+    let keys_version = engine.evidence_key_filter().keys_version();
 
     // Refresh reloads the data file in place and hot-swaps it.
     engine
         .refresh(None)
         .expect("refresh from the on-disk file succeeds");
+    assert!(
+        engine.evidence_key_filter().keys_version() > keys_version,
+        "a refresh gives the evidence keys a new version"
+    );
 
     // The engine still detects correctly after the swap, proving the reloaded
     // data set is live.
@@ -662,8 +696,8 @@ fn paid_tier_data_resolves_hardware_vendor() {
 /// reader returned that does not parse as the declared bool, integer or double)
 /// is a real type-mapping defect and fails this test, naming every offender.
 ///
-/// Several diverse user agents are looked up so a wide cross-section of the 285
-/// properties resolves. Skips cleanly when no data file is present.
+/// Several diverse user agents are looked up so a wide cross-section of the
+/// generated properties resolves. Skips cleanly when no data file is present.
 #[test]
 fn every_present_property_unpacks_as_its_declared_type() {
     let Some(engine) = build_engine() else {
@@ -729,6 +763,63 @@ fn every_present_property_unpacks_as_its_declared_type() {
         present_count > 0,
         "expected at least some properties to resolve for the sample user agents"
     );
+}
+
+/// The nine properties of the TAC file that `DeviceData` first lacked, each read
+/// through its own accessor. An accessor of the wrong type gives a no-value
+/// where the property has a value, so each accessor must have a value exactly
+/// where the property read by name does. The Lite file has none of the nine, so
+/// this skips on it.
+#[test]
+fn the_accessors_of_tac_properties_read_what_the_data_file_holds() {
+    let Some(engine) = build_engine() else {
+        eprintln!("no usable device-detection data file; skipping the TAC accessors check");
+        return;
+    };
+    let mut read = std::collections::BTreeSet::new();
+    for user_agent in [
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 \
+         (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
+         Chrome/120.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+    ] {
+        let device = detect(Arc::clone(&engine), user_agent);
+        macro_rules! check {
+            ($($name:literal => $accessor:ident),* $(,)?) => {
+                $(
+                    let typed = device.$accessor();
+                    if let Ok(raw) = device.get($name) {
+                        read.insert($name);
+                        assert!(
+                            typed.value().is_ok(),
+                            "{} holds {raw:?}, and its accessor gave: {:?}",
+                            $name,
+                            typed.no_value_message()
+                        );
+                    } else {
+                        assert!(typed.value().is_err(), "{} has no value by name", $name);
+                    }
+                )*
+            };
+        }
+        check!(
+            "CrawlerLogos" => crawler_logos,
+            "HasWebDriver" => has_web_driver,
+            "HasWebDriverJavaScript" => has_web_driver_java_script,
+            "IsHeadless" => is_headless,
+            "IsVerifiediPhone" => is_verifiedi_phone,
+            "IsVerifiediPhoneJavaScript" => is_verifiedi_phone_java_script,
+            "IsVisible" => is_visible,
+            "IsVisibleJavaScript" => is_visible_java_script,
+            "ServiceWorkers" => service_workers,
+        );
+    }
+    if read.is_empty() {
+        eprintln!("the data file has none of the TAC properties; skipping the TAC accessors check");
+        return;
+    }
+    eprintln!("read through their accessors: {read:?}");
 }
 
 /// The start of the message for a property the data file lacks and whose

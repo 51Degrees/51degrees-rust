@@ -65,12 +65,10 @@
     transport are therefore not recorded, and every other factor is
     checked as normal. The third party route above does have them,
     because there the browser connects to the service itself.</p>
-    <p>A real deployment need not lose them either. Whatever terminates
-    the connection in front of the server, which is usually a CDN, works
-    the two fingerprints out and passes them on as the <code>ja4</code>
-    and <code>h2</code> request headers, which this example forwards to
-    the service as evidence with no code of its own. Where they arrive
-    this notice does not appear.</p>
+    <p>This server drops any <code>ja4</code>, <code>h2</code> or client
+    IP value the browser sends, because the browser can set them to
+    anything. It gives the service the address of its own connection to
+    the browser as the client IP instead.</p>
   </div>
 
   <h3 class="c-eg-page__heading">Result</h3>
@@ -238,9 +236,6 @@
   // "on" when this server mounted that route at start, and "off" when it
   // could not, in which case only the direct route is offered.
   var PROXY = "__PROXY__";
-  // Whether a JA4 or H2 fingerprint reached this server from whatever
-  // terminates the connection in front of it.
-  var FINGERPRINTS = "__FINGERPRINTS__";
   // The email address the deterministic identifier derives from when
   // the box is left as it ships.
   var DEFAULT_EMAIL = "demo@51did.example";
@@ -281,7 +276,7 @@
   if (/^http:/i.test(API)) {
     document.getElementById("plain-http").style.display = "";
   }
-  if (mode === "proxy" && FINGERPRINTS !== "present") {
+  if (mode === "proxy") {
     document.getElementById("proxy-note").style.display = "";
   }
 
@@ -322,15 +317,18 @@
   // verifies over the terminal's own connection and returns a sealed
   // result that tells the terminal nothing, the second redeems that
   // result here, where the licence key is. One version per shell, so a
-  // reader pastes rather than translates.
+  // reader pastes rather than translates. The sealed result is in
+  // sealedResult, or in result where there is none.
   var SHELLS = {
     bash: function (verify, redeem) {
       return "R=$(curl -s '" + verify
-        + "' | grep -o '\"result\":\"[^\"]*' | cut -d'\"' -f4)\n"
+        + "' | grep -oE '\"(sealedResult|result)\":\"[^\"]*'"
+        + " | sort -r | head -n 1 | cut -d'\"' -f4)\n"
         + "curl -s '" + redeem + "'\"$R\"\n";
     },
     powershell: function (verify, redeem) {
-      return "$R = (Invoke-RestMethod \"" + verify + "\").result\n"
+      return "$V = Invoke-RestMethod \"" + verify + "\"\n"
+        + "$R = if ($V.sealedResult) { $V.sealedResult } else { $V.result }\n"
         + "Invoke-RestMethod \"" + redeem + "$R\" | ConvertTo-Json\n";
     }
   };
@@ -339,7 +337,7 @@
   function showShell(owid) {
     var safe = urlSafe(owid);
     var verify = API + "id/verify-full/" + RESOURCE + "/" + safe
-      + "?challenge=" + CHALLENGE;
+      + "?challenge=" + CHALLENGE + "&transaction=" + CHALLENGE;
     var redeem = location.origin + "/redeem?51did=" + safe
       + "&challenge=" + CHALLENGE + "&result=";
     var tabs = document.querySelectorAll(".c-eg-tabs__tab");
@@ -619,14 +617,18 @@
 
   owidPromise.then(function (owid) {
     // 2. Verify from THIS browser, so the cloud observes this live
-    // connection. The verdict returns only as an encrypted result.
+    // connection. The verdict returns only as an encrypted result. The
+    // challenge goes under both of its names, challenge and transaction.
     var evidence = javascriptEvidence();
     return fetch(API + "id/verify-full/" + RESOURCE + "/"
-        + owid + "?challenge=" + CHALLENGE
+        + owid + "?challenge=" + CHALLENGE + "&transaction=" + CHALLENGE
         + (evidence ? "&" + evidence : ""))
       .then(asJson)
       .then(function (verified) {
-        if (!verified.result) {
+        // sealedResult holds the encrypted result, and result holds the
+        // same value.
+        var sealed = verified.sealedResult || verified.result;
+        if (!sealed) {
           // A deployment holding no context secret answers in the
           // open, so there is nothing to redeem and both answers
           // are already here.
@@ -644,7 +646,7 @@
         // 3. Redeem on OUR server, which adds the licence key the
         // browser never sees.
         return fetch("/redeem?51did=" + owid
-            + "&result=" + encodeURIComponent(verified.result)
+            + "&result=" + encodeURIComponent(sealed)
             + "&challenge=" + CHALLENGE)
           .then(asJson)
           .then(function (redeemed) {

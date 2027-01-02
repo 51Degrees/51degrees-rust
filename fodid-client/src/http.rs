@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -27,6 +27,8 @@ use core::pin::Pin;
 #[cfg(feature = "reqwest-client")]
 use std::time::Duration;
 
+use crate::redact::{redact, HIDDEN};
+
 /// A boxed future that borrows for `'a` and is not required to be `Send`.
 ///
 /// Every awaitable operation in this crate resolves through this type, so
@@ -48,7 +50,10 @@ pub enum HttpMethod {
 }
 
 /// A single request the client asks a [`DidHttpClient`] to perform.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` leaves out the value of every header, and of every form field
+/// but the 51Did, and masks the resource key in the address.
+#[derive(Clone)]
 pub struct DidHttpRequest {
     /// The HTTP method.
     pub method: HttpMethod,
@@ -66,6 +71,27 @@ pub struct DidHttpRequest {
     /// key, so a transport sends every one of them and never copies a value
     /// into an error message or a log.
     pub headers: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for DidHttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |pairs: &[(String, String)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(name, value)| {
+                    let value = if name == "51did" { value } else { HIDDEN };
+                    (name.clone(), value.to_owned())
+                })
+                .collect()
+        };
+        f.debug_struct("DidHttpRequest")
+            .field("method", &self.method)
+            .field("url", &redact(&self.url))
+            .field("form", &shown(&self.form))
+            .field("user_agent", &self.user_agent)
+            .field("headers", &shown(&self.headers))
+            .finish()
+    }
 }
 
 /// Whatever the server answered, whatever the status.

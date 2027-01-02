@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -24,10 +24,14 @@
 //! same label.
 
 use crate::structured_field::{
-    parameter, serialize_member, string_parameter, BareItem, Dictionary, Item, Member,
+    parameter, serialize_member, string_only_parameter, BareItem, Dictionary, Item, Member,
 };
 
 /// One signature from the request, with the parameters it was made with.
+/// RFC 9421 section 2.3 gives `keyid`, `alg`, `nonce` and `tag` each "a
+/// String value", so each is read only where it is a String, and one written
+/// as any other type is not read.
+/// See <https://www.rfc-editor.org/rfc/rfc9421#section-2.3>
 #[derive(Debug, Clone)]
 pub(crate) struct SignatureCandidate {
     /// The components the signature covers, in the order the signer listed
@@ -59,31 +63,60 @@ impl SignatureCandidate {
         input
             .members()
             .iter()
-            .map(|(label, member)| {
-                let Member::InnerList(components, parameters) = member else {
-                    return None;
-                };
-                let Some(Member::Item(Item {
-                    value: BareItem::Bytes(bytes),
-                    ..
-                })) = signature.get(label)
-                else {
-                    return None;
-                };
-                Some(SignatureCandidate {
-                    covered_components: components.clone(),
-                    signature_params: serialize_member(member),
-                    signature: bytes.clone(),
-                    created: integer_parameter(parameters, "created"),
-                    expires: integer_parameter(parameters, "expires"),
-                    key_id: string_parameter(parameters, "keyid").map(str::to_owned),
-                    tag: string_parameter(parameters, "tag").map(str::to_owned),
-                    nonce: string_parameter(parameters, "nonce").map(str::to_owned),
-                    algorithm: string_parameter(parameters, "alg").map(str::to_owned),
-                })
-            })
+            .map(|(label, member)| SignatureCandidate::pair(member, signature.get(label)))
             .collect()
     }
+
+    /// Pair one `Signature-Input` member with the `Signature` member of the
+    /// same label. The input must be an inner list and the signature a byte
+    /// sequence, or the pair can't be read.
+    pub(crate) fn pair(member: &Member, signature: Option<&Member>) -> Option<SignatureCandidate> {
+        let Member::InnerList(components, parameters) = member else {
+            return None;
+        };
+        let Some(Member::Item(Item {
+            value: BareItem::Bytes(bytes),
+            ..
+        })) = signature
+        else {
+            return None;
+        };
+        Some(SignatureCandidate {
+            covered_components: components.clone(),
+            signature_params: serialize_member(member),
+            signature: bytes.clone(),
+            created: integer_parameter(parameters, "created"),
+            expires: integer_parameter(parameters, "expires"),
+            key_id: string_only_parameter(parameters, "keyid").map(str::to_owned),
+            tag: tag_parameter(parameters),
+            nonce: string_only_parameter(parameters, "nonce").map(str::to_owned),
+            algorithm: string_only_parameter(parameters, "alg").map(str::to_owned),
+        })
+    }
+}
+
+/// The label and value of the first `Signature-Input` member that is an inner
+/// list tagged with `tag` as a String.
+pub(crate) fn tagged_member<'a>(input: &'a Dictionary, tag: &str) -> Option<(&'a str, &'a Member)> {
+    input
+        .members()
+        .iter()
+        .find_map(|(label, member)| match member {
+            Member::InnerList(_, parameters)
+                if tag_parameter(parameters).as_deref() == Some(tag) =>
+            {
+                Some((label.as_str(), member))
+            }
+            _ => None,
+        })
+}
+
+/// The `tag` parameter where it is a String. RFC 9421 section 2.3 defines
+/// the tag as a String, so a tag written as a Token is no tag the element
+/// reads, for a request signature or a key directory response alike.
+/// See <https://www.rfc-editor.org/rfc/rfc9421#section-2.3>
+fn tag_parameter(parameters: &[(String, BareItem)]) -> Option<String> {
+    string_only_parameter(parameters, "tag").map(str::to_owned)
 }
 
 fn integer_parameter(parameters: &[(String, BareItem)], name: &str) -> Option<i64> {

@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -219,7 +219,7 @@ impl Pipeline {
                 .map(|e| {
                     FlowError::with_should_throw(
                         e.element_data_key.clone(),
-                        clone_error(&e.source),
+                        returned_error(&e.source, data),
                         e.should_throw,
                     )
                 })
@@ -237,7 +237,10 @@ impl Pipeline {
     /// suppressing says the caller carries on past failures.
     fn record_error(&self, data: &mut FlowData, data_key: &str, error: Error) {
         if self.suppress_process_exceptions {
-            log::debug!("Suppressed an error in element '{data_key}': {error}");
+            log::debug!(
+                "Suppressed an error in element '{data_key}': {}",
+                data.written_error(&error)
+            );
         }
         data.add_error(
             FlowError::new(data_key, error),
@@ -349,64 +352,15 @@ fn run_at_once(
     outcomes
 }
 
-/// Produce a value-equivalent copy of an [`Error`] for aggregation.
-///
-/// [`Error`] is not [`Clone`] because some variants may carry non-clonable
-/// sources in future. For the aggregate we only need to preserve the
-/// user-visible message, so we rebuild a configuration-style error carrying the
-/// original `Display` output. The dedicated variants that are clonable are
-/// preserved as themselves.
-fn clone_error(error: &Error) -> Error {
-    match error {
-        #[allow(deprecated)]
-        Error::PropertyMissing {
-            property,
-            element_data_key,
-            reason,
-        } => Error::PropertyMissing {
-            property: property.clone(),
-            element_data_key: element_data_key.clone(),
-            reason: reason.clone(),
+/// The copy of an element's error that processing returns, with its texts as
+/// the elements let them be written. A nested aggregate becomes a
+/// configuration error with the aggregate's message.
+fn returned_error(error: &Error, data: &FlowData) -> Error {
+    match data.written_error(error) {
+        aggregate @ Error::Aggregate(_) => Error::PipelineConfiguration {
+            message: aggregate.to_string(),
         },
-        Error::MissingProperty {
-            property,
-            element_data_key,
-            reason,
-            description,
-        } => Error::MissingProperty {
-            property: property.clone(),
-            element_data_key: element_data_key.clone(),
-            reason: reason.clone(),
-            description: description.clone(),
-        },
-        Error::NoValue(no_value) => Error::NoValue(no_value.clone()),
-        Error::PipelineConfiguration { message } => Error::PipelineConfiguration {
-            message: message.clone(),
-        },
-        Error::NotProcessed { message } => Error::NotProcessed {
-            message: message.clone(),
-        },
-        Error::CloudRequest {
-            status_code,
-            retry_after_seconds,
-            message,
-        } => Error::CloudRequest {
-            status_code: *status_code,
-            retry_after_seconds: *retry_after_seconds,
-            message: message.clone(),
-        },
-        Error::Native { status, message } => Error::Native {
-            status: status.clone(),
-            message: message.clone(),
-        },
-        Error::Pipeline { message } => Error::Pipeline {
-            message: message.clone(),
-        },
-        // Nested aggregates and any future non-clonable variants collapse to a
-        // configuration error carrying the rendered message.
-        other => Error::PipelineConfiguration {
-            message: other.to_string(),
-        },
+        written => written,
     }
 }
 
@@ -686,5 +640,13 @@ impl EvidenceKeyFilter for ElementEvidenceFilter {
 
     fn named_keys(&self) -> Option<Vec<String>> {
         self.element.evidence_key_filter().named_keys()
+    }
+
+    fn keys_version(&self) -> u64 {
+        self.element.evidence_key_filter().keys_version()
+    }
+
+    fn unlisted_vary_keys(&self) -> Vec<String> {
+        self.element.evidence_key_filter().unlisted_vary_keys()
     }
 }

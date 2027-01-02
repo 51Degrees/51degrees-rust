@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -51,6 +51,7 @@ use ahash::RandomState;
 
 use crate::ci_map::ci_get;
 use crate::error::NoValueError;
+use crate::property::PropertyMetaData;
 use crate::value::PropertyValue;
 
 /// The behavior every element-data type must provide.
@@ -189,6 +190,20 @@ pub trait ElementData: Any + Send {
     /// of another type counts as returning `None`, because only data of its
     /// own type shows that its type is `Sync`.
     fn as_sync(&self) -> Option<&(dyn ElementData + Sync)> {
+        None
+    }
+
+    /// The property metadata of the data source this data was made from, or
+    /// `None` when the data does not hold it. Defaults to `None`.
+    ///
+    /// A flow element's [`crate::FlowElement::properties`] can change when its
+    /// data source is refreshed. The JSON builder reads this list as well as
+    /// the element's, so a refresh leaves the JSON of an earlier flow data as
+    /// it is, as the
+    /// [data updates specification](https://github.com/51Degrees/specifications/blob/main/pipeline-specification/features/data-updates.md#aspect-engine-features)
+    /// requires. Data that returns `None` is written with the element's list
+    /// alone.
+    fn source_properties(&self) -> Option<&[PropertyMetaData]> {
         None
     }
 }

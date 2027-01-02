@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -45,6 +45,8 @@ use fiftyone_pipeline_engines::{
     DataFileConfiguration, DataFileConfigurationBuilder, DataUpdateResult, DataUpdateService,
     FiftyOneUrlFormatter, OnPremiseAspectEngine,
 };
+use reqwest::blocking::Client;
+use reqwest::Proxy;
 
 /// The licence key the requests carry. The stand-in takes any key.
 const KEY: &str = "ABCDEFGHIJKLMNOP";
@@ -162,8 +164,8 @@ impl Fixture {
         std::fs::write(&path, OLD_DATA).unwrap();
         let builder = DataFileConfiguration::builder(&path)
             .data_update_url(url)
-            // On, so the check polls the URL. Nothing registers the engine,
-            // so nothing polls in the background.
+            // Nothing registers the engine, so nothing polls in the
+            // background.
             .automatic_updates_enabled(true)
             .file_system_watcher_enabled(false);
         let data_file = Arc::new(AspectEngineDataFile::new(configure(builder).build()));
@@ -306,6 +308,8 @@ fn the_product_is_sent_as_the_300_spells_it() {
 fn a_304_to_the_second_request_needs_no_update() {
     let stand_in = not_newer(&PRODUCTS);
     let fixture = Fixture::new("not-modified", update_url(&stand_in), Some(TAC), |b| b);
+    fixture.engine.data_files()[0]
+        .set_data_published(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap());
 
     assert_eq!(fixture.check().unwrap(), AutoUpdateStatus::NotNeeded);
 
@@ -565,6 +569,26 @@ fn a_redirect_before_the_300_is_followed() {
         logged_for(&second.url()).contains(&requesting),
         "{requesting}"
     );
+}
+
+/// A service made from a client builder keeps the builder's other settings.
+#[test]
+fn a_service_from_a_client_builder_keeps_its_other_settings() {
+    let proxy = serving(&PRODUCTS);
+    let fixture = Fixture::new(
+        "builder-proxy",
+        "http://distributor.invalid/datafile".to_owned(),
+        None,
+        |b| b.data_update_product(TAC),
+    );
+    let origin = proxy.url().replace("/api/v2/download", "");
+    let builder = Client::builder().proxy(Proxy::http(origin).unwrap());
+
+    let service = DataUpdateService::with_client_builder(builder).unwrap();
+    let status = service.check_for_update(&fixture.engine, None);
+
+    assert_eq!(status.unwrap(), AutoUpdateStatus::Success);
+    assert_eq!(proxy.requests().len(), 1);
 }
 
 /// A 429 is the too many requests status, and the data file is unchanged.

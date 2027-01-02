@@ -1,6 +1,6 @@
 /* *********************************************************************
  * This Original Work is copyright of 51 Degrees Mobile Experts Limited.
- * Copyright 2026 51 Degrees Mobile Experts Limited, Davidson House,
+ * Copyright 2027 51 Degrees Mobile Experts Limited, Davidson House,
  * Forbury Square, Reading, Berkshire, United Kingdom RG1 3EU.
  *
  * This Original Work is licensed under the European Union Public Licence
@@ -124,9 +124,12 @@ fn assert_defaults(element: &AgentSignatureElement) {
     assert_eq!(element.max_lifetime(), Duration::ZERO);
     assert!(element.allow_legacy_signature_agent());
     assert!(!element.trust_forwarded_evidence());
+    assert_eq!(element.fixed_scheme(), None);
     assert_eq!(element.reachability_check_url(), None);
     assert!(!element.allow_inline_directory());
     assert_eq!(element.max_response_bytes(), 262_144);
+    assert_eq!(element.maximum_fetches(), 256);
+    assert_eq!(element.maximum_fetches_per_second(), 128);
     assert!(element.registries().is_empty());
 }
 
@@ -162,10 +165,13 @@ fn every_setting_is_read_as_dotnet_reads_it() {
         ("MaxLifetime", "01:00:00"),
         ("Registry", "https://example.com/registry.txt"),
         ("TrustForwardedEvidence", "true"),
+        ("FixedScheme", "https"),
         ("ReachabilityCheckUrl", reachability),
         ("AllowLegacySignatureAgent", "false"),
         ("AllowInlineDirectory", "True"),
         ("MaxResponseBytes", "1000"),
+        ("MaximumFetches", "300"),
+        ("MaximumFetchesPerSecond", "200"),
     ]));
     assert_eq!(element.cache_size(), 5);
     assert_eq!(element.cache_lifetime(), Duration::from_secs(2 * 60 * 60));
@@ -176,10 +182,13 @@ fn every_setting_is_read_as_dotnet_reads_it() {
     assert_eq!(element.max_lifetime(), Duration::from_secs(60 * 60));
     assert_eq!(element.registries(), ["https://example.com/registry.txt"]);
     assert!(element.trust_forwarded_evidence());
+    assert_eq!(element.fixed_scheme(), Some("https"));
     assert_eq!(element.reachability_check_url(), Some(reachability));
     assert!(!element.allow_legacy_signature_agent());
     assert!(element.allow_inline_directory());
     assert_eq!(element.max_response_bytes(), 1000);
+    assert_eq!(element.maximum_fetches(), 300);
+    assert_eq!(element.maximum_fetches_per_second(), 200);
 }
 
 #[test]
@@ -192,6 +201,19 @@ fn a_setting_is_found_with_or_without_set_in_any_case() {
     assert_eq!(element.cache_size(), 7);
     assert_eq!(element.wait_budget(), Duration::from_secs(2));
     assert_eq!(element.registries(), ["https://example.com/r.txt"]);
+}
+
+#[test]
+fn a_fixed_scheme_is_http_or_https() {
+    for scheme in ["", "HTTPS", "https ", "ftp", "https:"] {
+        assert!(
+            message(with(&[("FixedScheme", scheme)]))
+                .contains("The fixed scheme must be 'http' or 'https'"),
+            "{scheme:?}"
+        );
+    }
+    let element = element(with(&[("FixedScheme", "http")]));
+    assert_eq!(element.fixed_scheme(), Some("http"));
 }
 
 /// .NET gives these as the inner message of "Exception has been thrown by
@@ -242,6 +264,35 @@ fn a_count_below_one_is_refused_with_dotnets_message() {
         element(with(&[("MaxResponseBytes", "2147483647")])).max_response_bytes(),
         2_147_483_647
     );
+}
+
+#[test]
+fn a_number_of_fetches_is_from_1_to_10000() {
+    let range = "The number of fetches must be from 1 to 10000.";
+    for setting in ["MaximumFetches", "MaximumFetchesPerSecond"] {
+        for value in ["0", "-1", "10001"] {
+            assert_eq!(
+                message(with(&[(setting, value)])),
+                failed(&format!(
+                    "{range} (Parameter 'maximum')\nActual value was {value}."
+                )),
+                "{setting} {value}"
+            );
+        }
+        for value in ["1", "10000"] {
+            assert!(with(&[(setting, value)]).is_ok(), "{setting} {value}");
+        }
+    }
+    for builder in [
+        AgentSignatureElement::builder().set_maximum_fetches(0),
+        AgentSignatureElement::builder().set_maximum_fetches_per_second(10_001),
+    ] {
+        let refused = builder
+            .build()
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        assert!(refused.is_err_and(|error| error.contains(range)));
+    }
 }
 
 #[test]
@@ -433,10 +484,13 @@ fn an_unknown_setting_lists_dotnets_settings() {
         "SetMaxLifetime (TimeSpan)",
         "SetRegistry (String)",
         "SetTrustForwardedEvidence (Boolean)",
+        "SetFixedScheme (String)",
         "SetReachabilityCheckUrl (String)",
         "SetAllowLegacySignatureAgent (Boolean)",
         "SetAllowInlineDirectory (Boolean)",
         "SetMaxResponseBytes (Int32)",
+        "SetMaximumFetches (Int32)",
+        "SetMaximumFetchesPerSecond (Int32)",
     ]
     .iter()
     .map(|s| format!("{s}\n"))
@@ -477,7 +531,7 @@ fn the_element_named_twice_is_made_twice() {
     assert_eq!(keys, ["agent-signature", "agent-signature"]);
     let trusted: Vec<bool> = elements
         .iter()
-        .map(|e| e.evidence_key_filter().include("query.signature"))
+        .map(|e| e.evidence_key_filter().include("query.host"))
         .collect();
     assert_eq!(trusted, [false, true]);
     assert_defaults(&element(Ok(pipeline)));
