@@ -73,7 +73,7 @@ enum Endpoint {
     Json,
 }
 
-/// Handle `GET /51Degrees.core.js`.
+/// Handle `GET /51Degrees.core.js`, and a `HEAD` to it.
 ///
 /// Builds evidence from the request, processes the pipeline off the runtime and
 /// returns the generated JavaScript with the caching, `Vary`, weak `ETag` and
@@ -84,7 +84,7 @@ pub async fn javascript_handler(
     State(state): State<FiftyOneState>,
     request: Request<Body>,
 ) -> Response {
-    // The GET has no meaningful body, so capture the parts with an empty body.
+    // Capture the parts with an empty body.
     serve(state, request, Vec::new(), Endpoint::JavaScript).await
 }
 

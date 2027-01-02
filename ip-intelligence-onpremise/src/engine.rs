@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
@@ -635,7 +636,7 @@ impl IpIntelligenceOnPremiseEngine {
         }
         let loaded = Arc::new(loaded);
         self.loaded.store(Arc::clone(&loaded));
-        self.evidence_key_filter.keys.store(Arc::new(evidence_keys));
+        self.evidence_key_filter.replace(evidence_keys);
         self.metadata.replace(metadata);
         // Recorded only once the new data set is in use, so the update
         // service never skips a file the engine failed to load.
@@ -670,13 +671,21 @@ impl IpIntelligenceOnPremiseEngine {
 /// so a lower order is tried first.
 struct DataFileEvidenceKeys {
     keys: ArcSwap<EvidenceKeyFilterWhitelist>,
+    /// How many times the keys were replaced.
+    replaced: AtomicU64,
 }
 
 impl DataFileEvidenceKeys {
     fn new(manager: &Manager) -> Self {
         DataFileEvidenceKeys {
             keys: ArcSwap::from_pointee(Self::whitelist(manager)),
+            replaced: AtomicU64::new(0),
         }
+    }
+
+    fn replace(&self, keys: EvidenceKeyFilterWhitelist) {
+        self.keys.store(Arc::new(keys));
+        self.replaced.fetch_add(1, Ordering::Release);
     }
 
     fn whitelist(manager: &Manager) -> EvidenceKeyFilterWhitelist {
@@ -695,6 +704,10 @@ impl EvidenceKeyFilter for DataFileEvidenceKeys {
 
     fn named_keys(&self) -> Option<Vec<String>> {
         self.keys.load().named_keys()
+    }
+
+    fn keys_version(&self) -> u64 {
+        self.replaced.load(Ordering::Acquire)
     }
 }
 

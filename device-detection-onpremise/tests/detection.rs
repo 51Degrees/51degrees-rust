@@ -335,11 +335,16 @@ fn refresh_round_trips() {
     // Detect once before the refresh.
     let before = detect(engine.clone(), MOBILE_USER_AGENT);
     assert!(*before.is_mobile().value().unwrap());
+    let keys_version = engine.evidence_key_filter().keys_version();
 
     // Refresh reloads the data file in place and hot-swaps it.
     engine
         .refresh(None)
         .expect("refresh from the on-disk file succeeds");
+    assert!(
+        engine.evidence_key_filter().keys_version() > keys_version,
+        "a refresh gives the evidence keys a new version"
+    );
 
     // The engine still detects correctly after the swap, proving the reloaded
     // data set is live.

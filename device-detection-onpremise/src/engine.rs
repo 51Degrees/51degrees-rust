@@ -33,6 +33,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
@@ -1560,18 +1561,22 @@ const JAVASCRIPT_HARDWARE_PROFILE: &str = "JavascriptHardwareProfile";
 /// data file can read different headers and override different properties.
 struct HashEvidenceKeyFilter {
     named: ArcSwap<EvidenceKeyFilterWhitelist>,
+    /// How many times the keys were replaced.
+    replaced: AtomicU64,
 }
 
 impl HashEvidenceKeyFilter {
     fn new(keys: Vec<String>) -> Self {
         HashEvidenceKeyFilter {
             named: ArcSwap::from_pointee(EvidenceKeyFilterWhitelist::new(keys)),
+            replaced: AtomicU64::new(0),
         }
     }
 
     fn replace(&self, keys: Vec<String>) {
         self.named
             .store(Arc::new(EvidenceKeyFilterWhitelist::new(keys)));
+        self.replaced.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -1586,6 +1591,10 @@ impl EvidenceKeyFilter for HashEvidenceKeyFilter {
 
     fn named_keys(&self) -> Option<Vec<String>> {
         self.named.load().named_keys()
+    }
+
+    fn keys_version(&self) -> u64 {
+        self.replaced.load(Ordering::Acquire)
     }
 }
 

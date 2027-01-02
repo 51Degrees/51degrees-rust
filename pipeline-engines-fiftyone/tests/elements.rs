@@ -464,6 +464,38 @@ impl FlowElement for LazyDeviceElement {
     fn properties(&self) -> &[PropertyMetaData] {
         self.properties.get().map_or(&[], |p| p.as_slice())
     }
+    fn properties_loaded(&self) -> bool {
+        self.properties.get().is_some()
+    }
+}
+
+/// The Set Headers element keeps its scan once every element has its
+/// properties, so the header of an element that learns them later is added to
+/// that of one which has them from the start.
+#[test]
+fn set_headers_adds_the_header_of_an_element_that_learns_its_properties_later() {
+    for (how, set_headers) in set_headers_three_ways() {
+        let device = Arc::new(LazyDeviceElement::new());
+        let pipeline = Pipeline::builder()
+            .add_element(Arc::new(HeaderElement::new("test", "X-Test")))
+            .add_element(device.clone() as Arc<dyn FlowElement>)
+            .add_element(set_headers)
+            .build()
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(accept_ch(&pipeline).as_deref(), Some("X-Test"), "{how}");
+        }
+
+        device.reveal();
+
+        for _ in 0..2 {
+            assert_eq!(
+                accept_ch(&pipeline).as_deref(),
+                Some("X-Test,SEC-CH-UA"),
+                "{how}"
+            );
+        }
+    }
 }
 
 #[test]
