@@ -396,7 +396,12 @@ fn engine_polling(url: &str, dir: &std::path::Path) -> Arc<dyn OnPremiseAspectEn
     Arc::new(TestEngine::new(Arc::new(AspectEngineDataFile::new(config))))
 }
 
-/// A poll that cannot connect fails with a message that names the configured
+/// The URL a message names for a request [`engine_polling`] makes to `url`.
+fn shown_request(url: &str) -> String {
+    format!("{url}?LicenseKeys=********************LOGS&Download=True")
+}
+
+/// A poll that cannot connect fails with a message that names the request's
 /// URL and the cause, and not the licence key the request carried.
 #[test]
 fn a_failed_connection_keeps_the_licence_key_out_of_the_error() {
@@ -418,7 +423,7 @@ fn a_failed_connection_keeps_the_licence_key_out_of_the_error() {
     let message = error.to_string();
     assert_eq!(error.status, AutoUpdateStatus::HttpsError, "{message}");
     assert!(!message.contains(LICENCE_KEY), "{message}");
-    assert!(message.contains(&url), "{message}");
+    assert!(message.contains(&shown_request(&url)), "{message}");
     assert!(message.contains("error sending request: "), "{message}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -453,7 +458,7 @@ fn assert_access_error(error: &fiftyone_pipeline_engines::DataUpdateError, url: 
 }
 
 /// A download whose body ends early fails with a message that names the
-/// configured URL, and not the licence key the request carried.
+/// request's URL, and not the licence key the request carried.
 #[test]
 fn a_failed_download_keeps_the_licence_key_out_of_the_error() {
     let (url, server) = serve_cut_short();
@@ -466,7 +471,7 @@ fn a_failed_download_keeps_the_licence_key_out_of_the_error() {
         .expect_err("the body ends early");
     server.join().unwrap();
     let message = error.to_string();
-    assert_access_error(&error, &url);
+    assert_access_error(&error, &shown_request(&url));
     assert!(!message.contains(LICENCE_KEY), "{message}");
     let _ = std::fs::remove_dir_all(&dir);
 }
